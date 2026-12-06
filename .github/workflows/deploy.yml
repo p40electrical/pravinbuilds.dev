@@ -23,6 +23,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
+          PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
       - run: pnpm test:seo
       - name: Verify New URL Indexing Cadence
         run: pnpm seo:cadence
@@ -32,7 +36,6 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Ping IndexNow for Changed URLs
-        if: ${{ secrets.INDEXNOW_KEY != '' }}
         env:
           SITE_URL: ${{ vars.SITE_URL }}
           INDEXNOW_KEY: ${{ secrets.INDEXNOW_KEY }}

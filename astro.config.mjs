@@ -2,7 +2,7 @@ import mdx from "@astrojs/mdx";
 import react from "@astrojs/react";
 import sitemap from "@astrojs/sitemap";
 import tailwindcss from "@tailwindcss/vite";
-import AstroPWA from "@vite-pwa/astro";
+import { AstroPWAIntegration as AstroPWA } from "@vite-pwa/astro";
 import { defineConfig } from "astro/config";
 
 const SITE_URL = process.env.SITE_URL || "https://pravinbuilds.dev";
@@ -27,7 +27,7 @@ export default defineConfig({
         background_color: "#FAFAFA",
         display: "standalone",
       },
-      workbox: {
+      generateSW: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
       },
     }),
