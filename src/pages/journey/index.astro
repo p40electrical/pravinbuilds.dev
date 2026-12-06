@@ -1,0 +1,51 @@
+---
+import { getCollection } from "astro:content";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+
+const entries = (await getCollection("journey")).sort(
+  (a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime(),
+);
+---
+
+<BaseLayout
+  title="Build-in-Public Journey — 100 Tools | pravinbuilds.dev"
+  description="Ship logs, architecture notes, and milestones from building 100 browser utility tools."
+>
+  <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
+    <a href="/" class="hover:text-ink">Home</a> / <span class="text-ink">Journey</span>
+  </nav>
+
+  <header class="border-b border-border-default pb-6">
+    <h1 class="text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">
+      Build-in-Public Journey
+    </h1>
+    <p class="mt-1.5 text-sm text-ink-muted">
+      Ship logs and engineering notes from building 100 browser utility tools.
+    </p>
+  </header>
+
+  <div class="mt-6 space-y-4">
+    {entries.map((entry) => (
+      <a
+        href={`/journey/${entry.id}`}
+        class="block rounded-lg border border-border-default bg-surface p-5 transition-colors hover:border-accent"
+      >
+        <div class="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+          <time
+            datetime={entry.data.pubDate.toISOString().slice(0, 10)}
+            class="font-mono tabular-nums"
+          >
+            {entry.data.pubDate.toISOString().slice(0, 10)}
+          </time>
+          {entry.data.toolNumber && (
+            <span class="rounded border border-border-default bg-subtle px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink">
+              Tool #{entry.data.toolNumber}
+            </span>
+          )}
+        </div>
+        <h2 class="mt-2 text-base font-semibold tracking-tight text-ink">{entry.data.title}</h2>
+        <p class="mt-1 text-sm text-ink-muted">{entry.data.description}</p>
+      </a>
+    ))}
+  </div>
+</BaseLayout>

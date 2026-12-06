@@ -1,0 +1,10 @@
+pre-commit:
+  parallel: true
+  commands:
+    biome:
+      glob: "*.{js,ts,jsx,tsx,json,css}"
+      run: pnpm biome check --staged
+    typecheck:
+      run: pnpm typecheck
+    gitleaks:
+      run: command -v gitleaks >/dev/null 2>&1 && gitleaks protect --staged --no-banner || echo "Install gitleaks locally for secret scanning"

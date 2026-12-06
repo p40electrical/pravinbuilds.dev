@@ -1,0 +1,14 @@
+---
+title: "Tool #1 / 100: Building a Zero-Upload JSON Formatter & Monorepo Foundation"
+description: "Kickoff of the 100-tool indie journey: decentralized meta.ts architecture, anti-AI-slop design system, and automated CI guardrails."
+pubDate: 2026-12-04
+author: aarav-mehta
+toolNumber: 1
+relatedTools: ["json-formatter"]
+---
+
+Tool #1 is live: [JSON Formatter & Validator](/tools/json-formatter).
+
+Instead of deploying separate apps, every tool now lives in its own self-contained folder with pure logic tests, strict CSP privacy headers, and compressed URL-hash state sharing.
+
+Privacy is declared on the tool itself rather than as a sitewide promise: its note says parsing, key sorting, formatting, and file reads run in the tab with native JSON APIs, and nothing is uploaded. A future tool that needs a server can say so in its own note instead of contradicting a badge in the footer.

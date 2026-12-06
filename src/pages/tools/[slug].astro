@@ -1,0 +1,18 @@
+---
+import { ToolRunner } from "@/components/ToolRunner";
+import ToolLayout from "@/layouts/ToolLayout.astro";
+import { ALL_TOOLS, type ToolMeta } from "@/lib/tools-loader";
+
+export function getStaticPaths() {
+  return ALL_TOOLS.map((tool) => ({
+    params: { slug: tool.slug },
+    props: { tool },
+  }));
+}
+
+const { tool } = Astro.props as { tool: ToolMeta };
+---
+
+<ToolLayout tool={tool}>
+  <ToolRunner client:load slug={tool.slug} />
+</ToolLayout>

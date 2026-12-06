@@ -1,0 +1,67 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { ALL_TOOLS, getCategories, getToolsByCategory } from "@/lib/tools-loader";
+
+const categories = getCategories();
+---
+
+<BaseLayout
+  title="All Utility Tools — Developer Directory | pravinbuilds.dev"
+  description="Browse every developer and utility tool. Each tool page states whether processing happens in your browser or on a server."
+>
+  <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
+    <a href="/" class="hover:text-ink">Home</a> / <span class="text-ink">Tools</span>
+  </nav>
+
+  <header class="border-b border-border-default pb-6">
+    <h1 class="text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">
+      Utility Tools Directory
+    </h1>
+    <p class="mt-1.5 text-sm text-ink-muted">
+      <span class="font-mono tabular-nums text-ink">{ALL_TOOLS.length}</span> tools across{" "}
+      <span class="font-mono tabular-nums text-ink">{categories.length}</span> categories.
+    </p>
+
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+      {categories.map((cat) => (
+        <a
+          href={`/tools/category/${cat}`}
+          class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface px-3 py-1.5 text-xs font-medium capitalize text-ink transition-colors hover:border-accent"
+        >
+          <span>{cat}</span>
+          <span class="font-mono tabular-nums text-ink-muted">{getToolsByCategory(cat).length}</span>
+        </a>
+      ))}
+    </div>
+  </header>
+
+  <div class="mt-8 space-y-10">
+    {categories.map((cat) => {
+      const catTools = getToolsByCategory(cat);
+      return (
+        <section>
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-semibold capitalize tracking-tight text-ink">{cat}</h2>
+            <a href={`/tools/category/${cat}`} class="text-xs font-medium text-accent hover:underline">
+              View category →
+            </a>
+          </div>
+          <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {catTools.map((tool) => (
+              <a
+                href={`/tools/${tool.slug}`}
+                class="flex flex-col justify-between rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+              >
+                <div>
+                  <h3 class="text-sm font-semibold text-ink">{tool.name}</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-ink-muted">{tool.tagline}</p>
+                </div>
+                <span class="mt-3 text-xs font-medium text-accent">Launch tool →</span>
+              </a>
+            ))}
+          </div>
+        </section>
+      );
+    })}
+  </div>
+</BaseLayout>

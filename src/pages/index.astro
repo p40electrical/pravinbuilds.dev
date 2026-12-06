@@ -1,0 +1,138 @@
+---
+import { getCollection } from "astro:content";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { ALL_TOOLS, getCategories, getToolsByCategory } from "@/lib/tools-loader";
+import { ArrowRight } from "lucide-react";
+
+const categories = getCategories();
+const blogPosts = (await getCollection("blog"))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime())
+  .slice(0, 4);
+const journeyLogs = (await getCollection("journey"))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime())
+  .slice(0, 4);
+---
+
+<BaseLayout
+  title="pravinbuilds.dev — Precision Utility Tools"
+  description="Free developer and everyday utility tools with instant pages, offline support, and a clear privacy note on every tool."
+>
+  <section class="border-b border-border-default pb-8">
+    <h1 class="text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">
+      Precision Utility Workshop
+    </h1>
+    <p class="mt-2 max-w-2xl text-sm text-ink-muted sm:text-[15px]">
+      Fast developer and everyday tools that open instantly, and each tool page states where your
+      data is processed. Press{" "}
+      <kbd class="rounded border border-border-default bg-subtle px-1.5 py-0.5 font-mono text-xs text-ink">
+        Ctrl+K
+      </kbd>{" "}
+      or{" "}
+      <kbd class="rounded border border-border-default bg-subtle px-1.5 py-0.5 font-mono text-xs text-ink">
+        ⌘K
+      </kbd>{" "}
+      anywhere to jump straight to a tool.
+    </p>
+
+    <div class="mt-5 flex flex-wrap items-center gap-2">
+      <a
+        href="/tools"
+        class="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        Browse All Tools
+        <ArrowRight size={16} strokeWidth={1.75} />
+      </a>
+      {categories.map((cat) => (
+        <a
+          href={`/tools/category/${cat}`}
+          class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface px-3 py-2 text-xs font-medium capitalize text-ink transition-colors hover:border-accent"
+        >
+          <span>{cat}</span>
+          <span class="font-mono tabular-nums text-ink-muted">{getToolsByCategory(cat).length}</span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="mt-8">
+    <div class="flex items-center justify-between">
+      <h2 class="text-lg font-semibold tracking-tight text-ink">Available Tools</h2>
+      <a href="/tools" class="text-xs font-medium text-accent hover:underline">
+        View directory →
+      </a>
+    </div>
+
+    <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {ALL_TOOLS.map((tool) => (
+        <a
+          href={`/tools/${tool.slug}`}
+          class="flex flex-col justify-between rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+        >
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <h3 class="text-sm font-semibold text-ink">{tool.name}</h3>
+              <span class="rounded bg-subtle px-2 py-0.5 font-mono text-[11px] capitalize text-ink-muted">
+                {tool.category}
+              </span>
+            </div>
+            <p class="mt-1.5 text-xs leading-relaxed text-ink-muted">{tool.tagline}</p>
+          </div>
+          <span class="mt-3 text-xs font-medium text-accent">Open tool →</span>
+        </a>
+      ))}
+    </div>
+  </section>
+
+  <section class="mt-10 grid grid-cols-1 gap-8 border-t border-border-default pt-8 lg:grid-cols-2">
+    <div>
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold tracking-tight text-ink">Guides & Tutorials</h2>
+        <a href="/blog" class="text-xs font-medium text-accent hover:underline">
+          All guides →
+        </a>
+      </div>
+      <div class="mt-4 space-y-3">
+        {blogPosts.map((post) => (
+          <a
+            href={`/blog/${post.id}`}
+            class="block rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+          >
+            <div class="font-mono text-[11px] tabular-nums text-ink-muted">
+              {post.data.pubDate.toISOString().slice(0, 10)}
+            </div>
+            <div class="mt-1 text-sm font-medium text-ink">{post.data.title}</div>
+            <p class="mt-1 text-xs text-ink-muted">{post.data.description}</p>
+          </a>
+        ))}
+      </div>
+    </div>
+
+    <div>
+      <div class="flex items-center justify-between">
+        <h2 class="text-lg font-semibold tracking-tight text-ink">Build-in-Public Journey</h2>
+        <a href="/journey" class="text-xs font-medium text-accent hover:underline">
+          All logs →
+        </a>
+      </div>
+      <div class="mt-4 space-y-3">
+        {journeyLogs.map((entry) => (
+          <a
+            href={`/journey/${entry.id}`}
+            class="block rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+          >
+            <div class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-ink-muted">
+              <span>{entry.data.pubDate.toISOString().slice(0, 10)}</span>
+              {entry.data.toolNumber && (
+                <span class="rounded bg-subtle px-1.5 py-0.5 text-ink">
+                  Tool #{entry.data.toolNumber}
+                </span>
+              )}
+            </div>
+            <div class="mt-1 text-sm font-medium text-ink">{entry.data.title}</div>
+            <p class="mt-1 text-xs text-ink-muted">{entry.data.description}</p>
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+</BaseLayout>

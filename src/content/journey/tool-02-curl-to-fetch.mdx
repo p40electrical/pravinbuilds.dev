@@ -1,0 +1,28 @@
+---
+title: "Tool #2 / 100: A cURL to fetch Converter That Never Uploads Your Tokens"
+description: "Ship log for a local cURL to JavaScript fetch converter: flag mapping, multi-command batches, byte-safe basic auth, and a prose overrides the CTA lesson."
+pubDate: 2026-12-06
+author: ananya-iyer
+toolNumber: 2
+relatedTools: ["curl-to-javascript-fetch", "json-formatter"]
+---
+
+Tool #2 is live: [cURL to JavaScript fetch Converter](/tools/curl-to-javascript-fetch).
+
+Every "curl to fetch" site I tested asks you to paste the command into a form and press a button on their server. That is a strange thing to do with a command that usually contains a live bearer token or a session cookie, so this one parses in the tab and makes no network request at all.
+
+## What shipped
+
+The converter maps `-X`, `-H`, `-d`, `--data-raw`, `--json`, `-F`, `-u`, `-b`, and `-G`, and it keeps restating curl's own semantics instead of guessing: `-d` stays `application/x-www-form-urlencoded` unless you pass a content type, repeated `-d` values are joined with `&`, and `-F` produces a `FormData` body with no manual `Content-Type`. Basic auth is encoded at the byte level, because `btoa("ada:passwörd")` throws while `curl -u` accepts it.
+
+Two things were worth building beyond a straight flag table: a paste containing several commands becomes one request block per command, and malformed input reports a deterministic `Line X, Col Y:` position instead of a generic "parse error".
+
+## The lesson: prose styles will beat your button
+
+The blog page rendered the "Launch Free Tool" callout as a solid teal rectangle with no visible label. The button was fine in isolation; `ArticleLayout` wraps MDX in `[&_a]:text-accent`, an arbitrary variant with higher specificity than the `text-white` utility on the anchor, so the label was painted the same colour as its background. Accessibility tooling would not have caught it as a contrast failure, because the text was present and readable in the DOM.
+
+The fix is one line (`text-white! no-underline!` on the CTA), but the takeaway is broader: any component dropped inside a prose container inherits selectors written for body copy. That is now a written rule in `AGENTS.md`, so the next tool and the next contributor check the CTA in both themes rather than trusting the component in isolation.
+
+## Progress
+
+2 of 100 tools shipped, both with a companion guide and a journey log. Next up: something that needs a Web Worker rather than more string parsing.

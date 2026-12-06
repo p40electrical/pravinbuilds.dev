@@ -1,0 +1,29 @@
+name: Weekly Full Quality Sweep
+
+on:
+  schedule:
+    - cron: "0 20 * * 0" # Sunday 20:00 UTC (Monday 1:30 AM IST)
+  workflow_dispatch:
+
+jobs:
+  full-e2e-and-links:
+    name: Full Playwright Suite & Broken Link Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm test:seo
+      - run: pnpm exec playwright install --with-deps chromium
+      - name: Run Full E2E Across ALL Tools
+        run: pnpm test:e2e
+      - name: Check Broken Links (Lychee)
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --verbose --no-progress --exclude-all-private './dist/**/*.html'
+          fail: false
