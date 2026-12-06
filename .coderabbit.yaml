@@ -1,0 +1,21 @@
+language: en-US
+reviews:
+  profile: assertive
+  request_changes_workflow: true
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/tools/**"
+      instructions: |
+        Enforce 100% client-side execution (no external fetch/XHR with user data).
+        Verify pure logic is isolated in logic.ts with Vitest edge-case coverage.
+        Verify all inputs/outputs have ph-no-capture and data-ph-no-capture.
+        Check for XSS, ReDoS regex risks, heavy npm imports (>50KB gzip), and anti-AI-slop design rules from DESIGN.md.
+        Check that meta.ts has unique SEO copy, specific FAQs, and valid relatedSlugs.
+    - path: "src/content/**"
+      instructions: |
+        Verify frontmatter matches src/content.config.ts, slug has no year numbers, and ToolCallout links to a valid tool slug.

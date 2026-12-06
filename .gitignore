@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & Framework output
+dist/
+.astro/
+public/pagefind/
+.wrangler/
+
+# Tests & Reports
+.preview/
+coverage/
+playwright-report/
+test-results/
+.lighthouseci/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+
+# Ops Task Queue
+ops/queue/queue.db*
+ops/queue/status_export.csv
+ops/queue/.runs/

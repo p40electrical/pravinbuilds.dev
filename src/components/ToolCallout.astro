@@ -1,0 +1,25 @@
+---
+import { getToolBySlug } from "@/lib/tools-loader";
+
+interface Props {
+  slug: string;
+}
+
+const { slug } = Astro.props;
+const tool = getToolBySlug(slug);
+---
+
+{tool && (
+  <aside class="my-6 flex flex-wrap items-center justify-between gap-4 rounded-lg border border-border-default bg-surface p-4">
+    <div>
+      <p class="text-sm font-semibold text-ink">Try {tool.name} directly in your browser</p>
+      <p class="mt-0.5 text-xs text-ink-muted">{tool.tagline}</p>
+    </div>
+    <a
+      href={`/tools/${tool.slug}`}
+      class="inline-flex items-center rounded-md bg-accent px-3.5 py-2 text-xs font-medium text-white! no-underline! hover:bg-accent-hover"
+    >
+      Launch Free Tool →
+    </a>
+  </aside>
+)}

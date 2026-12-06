@@ -1,0 +1,172 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { type AuthorId, getAuthor } from "@/lib/authors";
+import { publishTimeLabel, publishTimestamp } from "@/lib/publish-time";
+import { type ToolMeta, getToolBySlug } from "@/lib/tools-loader";
+
+interface Props {
+  title: string;
+  description: string;
+  pubDate: Date;
+  updatedDate?: Date;
+  section: "blog" | "journey";
+  author?: AuthorId;
+  badge?: string;
+  tags?: string[];
+  relatedTools?: string[];
+  howToSteps?: string[];
+  faqs?: { question: string; answer: string }[];
+}
+
+const {
+  title,
+  description,
+  pubDate,
+  updatedDate,
+  section,
+  author,
+  badge,
+  tags = [],
+  relatedTools = [],
+  howToSteps = [],
+  faqs = [],
+} = Astro.props;
+const sectionLabel = section === "blog" ? "Blog" : "Journey";
+const sectionHref = `/${section}`;
+const pageUrl = new URL(Astro.url.pathname, Astro.site).toString();
+const formattedDate = pubDate.toISOString().slice(0, 10);
+const formattedUpdated = updatedDate ? updatedDate.toISOString().slice(0, 10) : undefined;
+const authorProfile = author ? getAuthor(author) : undefined;
+const publishedIso = publishTimestamp(pubDate, pageUrl);
+const publishedTime = publishTimeLabel(pubDate, pageUrl);
+const publishedLabel = section === "blog" ? `${formattedDate} · ${publishedTime}` : formattedDate;
+
+const resolvedTools = relatedTools
+  .map((slug) => getToolBySlug(slug))
+  .filter((tool): tool is ToolMeta => Boolean(tool));
+
+const primaryTool = resolvedTools[0];
+const articleJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "BlogPosting",
+      headline: title,
+      description,
+      datePublished: publishedIso,
+      dateModified: formattedUpdated || publishedIso,
+      url: pageUrl,
+      mainEntityOfPage: pageUrl,
+      author: authorProfile
+        ? {
+            "@type": "Person",
+            name: authorProfile.name,
+            jobTitle: authorProfile.role,
+          }
+        : { "@type": "Organization", name: "pravinbuilds.dev" },
+      publisher: { "@type": "Organization", name: "pravinbuilds.dev" },
+      ...(primaryTool
+        ? {
+            about: {
+              "@type": "SoftwareApplication",
+              name: primaryTool.name,
+              url: new URL(`/tools/${primaryTool.slug}`, Astro.site).toString(),
+            },
+          }
+        : {}),
+    },
+    ...(howToSteps.length > 0
+      ? [
+          {
+            "@type": "HowTo",
+            name: title,
+            description,
+            step: howToSteps.map((text, index) => ({
+              "@type": "HowToStep",
+              position: index + 1,
+              name: `Step ${index + 1}`,
+              text,
+            })),
+          },
+        ]
+      : []),
+    ...(faqs.length > 0
+      ? [
+          {
+            "@type": "FAQPage",
+            mainEntity: faqs.map((faq) => ({
+              "@type": "Question",
+              name: faq.question,
+              acceptedAnswer: { "@type": "Answer", text: faq.answer },
+            })),
+          },
+        ]
+      : []),
+  ],
+};
+---
+
+<BaseLayout title={`${title} | pravinbuilds.dev`} description={description} canonical={pageUrl}>
+  <script is:inline slot="head" type="application/ld+json" set:html={JSON.stringify(articleJsonLd)} />
+  <article class="mx-auto max-w-2xl" data-pagefind-body>
+    <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
+      <a href="/" class="hover:text-ink">Home</a> /
+      <a href={sectionHref} class="hover:text-ink">{sectionLabel}</a> /
+      <span class="text-ink">{title}</span>
+    </nav>
+
+    <header class="border-b border-border-default pb-6">
+      <div class="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+        <time datetime={publishedIso} class="font-mono tabular-nums">{publishedLabel}</time>
+        {authorProfile && (
+          <span>
+            By <span class="text-ink">{authorProfile.name}</span>
+          </span>
+        )}
+        {formattedUpdated && formattedUpdated !== formattedDate && (
+          <span>
+            Updated{" "}
+            <time datetime={formattedUpdated} class="font-mono tabular-nums">
+              {formattedUpdated}
+            </time>
+          </span>
+        )}
+        {badge && (
+          <span class="rounded border border-border-default bg-subtle px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink">
+            {badge}
+          </span>
+        )}
+        {tags.map((tag) => (
+          <span class="rounded bg-subtle px-2 py-0.5 font-mono text-[11px] text-ink-muted">
+            #{tag}
+          </span>
+        ))}
+      </div>
+      <h1 class="mt-3 text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">{title}</h1>
+      <p class="mt-2 text-sm text-ink-muted">{description}</p>
+    </header>
+
+    <div
+      class="mt-8 space-y-4 text-[15px] leading-relaxed text-ink [&_a]:font-medium [&_a]:text-accent [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-accent [&_blockquote]:pl-4 [&_blockquote]:text-ink-muted [&_code]:rounded [&_code]:bg-subtle [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[13px] [&_h2]:mt-8 [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-ink [&_h3]:mt-6 [&_h3]:text-base [&_h3]:font-semibold [&_h3]:text-ink [&_li]:ml-5 [&_ol]:list-decimal [&_ol]:space-y-1.5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border-default [&_pre]:bg-subtle [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-xs [&_table]:w-full [&_table]:border-collapse [&_table]:text-sm [&_td]:border [&_td]:border-border-default [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_th]:border [&_th]:border-border-default [&_th]:bg-subtle [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_ul]:list-disc [&_ul]:space-y-1.5"
+    >
+      <slot />
+    </div>
+
+    {resolvedTools.length > 0 && (
+      <section class="mt-10 border-t border-border-default pt-6">
+        <h2 class="text-base font-semibold tracking-tight text-ink">Tools Mentioned</h2>
+        <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {resolvedTools.map((tool) => (
+            <a
+              href={`/tools/${tool.slug}`}
+              class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+            >
+              <div class="text-sm font-medium text-ink">{tool.name}</div>
+              <p class="mt-1 text-xs text-ink-muted">{tool.tagline}</p>
+            </a>
+          ))}
+        </div>
+      </section>
+    )}
+  </article>
+</BaseLayout>

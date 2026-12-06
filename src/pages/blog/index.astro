@@ -1,0 +1,46 @@
+---
+import { getCollection } from "astro:content";
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { getAuthor } from "@/lib/authors";
+
+const posts = (await getCollection("blog")).sort(
+  (a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime(),
+);
+---
+
+<BaseLayout
+  title="Blog & Guides — Browser Tooling Notes | pravinbuilds.dev"
+  description="Technical guides, format deep-dives, and practical workflows for browser utility tools."
+>
+  <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
+    <a href="/" class="hover:text-ink">Home</a> / <span class="text-ink">Blog</span>
+  </nav>
+
+  <header class="border-b border-border-default pb-6">
+    <h1 class="text-2xl font-semibold tracking-tight text-ink sm:text-[28px]">Guides & Tutorials</h1>
+    <p class="mt-1.5 text-sm text-ink-muted">
+      Practical workflows, format edge cases, and local-first developer tooling notes.
+    </p>
+  </header>
+
+  <div class="mt-6 space-y-4">
+    {posts.map((post) => (
+      <a
+        href={`/blog/${post.id}`}
+        class="block rounded-lg border border-border-default bg-surface p-5 transition-colors hover:border-accent"
+      >
+        <div class="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+          <time datetime={post.data.pubDate.toISOString().slice(0, 10)} class="font-mono tabular-nums">
+            {post.data.pubDate.toISOString().slice(0, 10)}
+          </time>
+          <span>By {getAuthor(post.data.author)?.name}</span>
+          {post.data.tags.map((tag) => (
+            <span class="rounded bg-subtle px-2 py-0.5 font-mono text-[11px]">#{tag}</span>
+          ))}
+        </div>
+        <h2 class="mt-2 text-base font-semibold tracking-tight text-ink">{post.data.title}</h2>
+        <p class="mt-1 text-sm text-ink-muted">{post.data.description}</p>
+      </a>
+    ))}
+  </div>
+</BaseLayout>

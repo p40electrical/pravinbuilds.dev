@@ -1,0 +1,42 @@
+{
+  "seed": "convert curl to fetch with headers",
+  "keywordCluster": "API & HTTP Debugging",
+  "targetAudience": "frontend developers debugging APIs",
+  "tool": {
+    "longTailName": "cURL to JavaScript fetch Converter with Auth Header Mapping",
+    "displayName": "cURL to JavaScript fetch Converter",
+    "slug": "curl-to-javascript-fetch",
+    "url": "/tools/curl-to-javascript-fetch",
+    "category": "api",
+    "primaryIntent": "convert curl command to javascript fetch online",
+    "questionIntent": "How do I convert a curl command with auth headers to JS fetch?",
+    "differentiators": [
+      "Deterministic line/column parse errors for malformed or unterminated commands",
+      "Maps -X, -H, -d, --data-raw, --json, -F multipart, -u Basic auth, -b cookies, -G query strings",
+      "Multiple curl commands in one paste are converted into separate request blocks",
+      "Compressed URL-hash state sharing and tool chaining, zero network requests"
+    ],
+    "privacy": "Client-side conversion: the command, headers, tokens, and body stay in the browser tab, and no network request is made"
+  },
+  "blog": {
+    "title": "How to Convert cURL to JavaScript fetch Without Leaking Auth Tokens",
+    "slug": "convert-curl-to-fetch-without-leaking-auth-tokens",
+    "url": "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
+    "directAnswerWords": 56,
+    "sections": [
+      "Direct answer block",
+      "Step-by-step conversion",
+      "Three real-world edge cases",
+      "Comparison table",
+      "Four FAQs"
+    ]
+  },
+  "geo": {
+    "schema": ["SoftwareApplication", "FAQPage", "HowTo", "BlogPosting", "BreadcrumbList"],
+    "citationHooks": [
+      "Explicit curl flag to fetch option mapping table",
+      "Privacy rationale for never uploading bearer tokens",
+      "Deterministic error reporting for broken commands"
+    ]
+  }
+}

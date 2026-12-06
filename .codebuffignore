@@ -1,0 +1,18 @@
+# Secrets & local environment
+.env
+.env.*
+*.pem
+*.key
+.wrangler/
+
+# Build & generated artifacts
+dist/
+.astro/
+coverage/
+playwright-report/
+test-results/
+public/pagefind/
+
+# Lockfiles & noisy assets
+pnpm-lock.yaml
+node_modules/

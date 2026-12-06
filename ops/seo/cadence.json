@@ -1,0 +1,34 @@
+{
+  "site": "https://pravinbuilds.dev",
+  "timezone": "Asia/Kolkata",
+  "stage": "new",
+  "stageStartedOn": "2026-12-06",
+  "fleet": {
+    "agents": 3,
+    "perAgentPerDay": { "tools": 1, "journeys": 1, "blogs": 3 }
+  },
+  "notes": "maxUrlsPerDay/maxUrlsPerWeek count new indexable URLs (tool page + journey log + companion guides). Caps are derived from the fleet: 3 coding agents × (1 tool + 1 journey + 2–3 blogs) = 12–15 URLs/day and up to 105/week, so they are a ceiling, not a quota. The publishing day is `timezone` (Asia/Kolkata), never the CI runner's UTC day. null means no numeric cap; the editorial gate applies. Move stage only when its gate is evidenced.",
+  "stages": {
+    "new": {
+      "label": "New domain (0–3 months)",
+      "maxUrlsPerDay": 15,
+      "maxUrlsPerWeek": 105,
+      "minIndexationRate": null,
+      "gate": "Owner-authorized fleet velocity: 3 agents, each shipping 1 tool + 1 journey + 2–3 guides per day. Pause every agent if batches land in “Discovered – not indexed” or the backlog stops shrinking."
+    },
+    "growing": {
+      "label": "Growing domain (3–12 months)",
+      "maxUrlsPerDay": 18,
+      "maxUrlsPerWeek": 126,
+      "minIndexationRate": 0.8,
+      "gate": "Raise the weekly batch by 10–30% only while indexation stays above 80–90% and new pages surface for distinct queries. The caps shown are the first ramp step above the fleet baseline."
+    },
+    "established": {
+      "label": "Established domain (12+ months)",
+      "maxUrlsPerDay": null,
+      "maxUrlsPerWeek": null,
+      "minIndexationRate": 0.9,
+      "gate": "Pace by editorial review capacity (~15–40 verified pages per full-time reviewer per month); every URL passes the uniqueness test."
+    }
+  }
+}

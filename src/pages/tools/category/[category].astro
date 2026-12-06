@@ -1,0 +1,68 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { getCategories, getToolsByCategory } from "@/lib/tools-loader";
+
+export function getStaticPaths() {
+  return getCategories().map((category) => ({
+    params: { category },
+    props: { category },
+  }));
+}
+
+const { category } = Astro.props as { category: string };
+const tools = getToolsByCategory(category);
+const otherCategories = getCategories().filter((c) => c !== category);
+const label = category.charAt(0).toUpperCase() + category.slice(1);
+---
+
+<BaseLayout
+  title={`${label} Tools — Free Browser Utilities | pravinbuilds.dev`}
+  description={`${label} developer and utility tools, each with a clear note on whether it runs in your browser or on a server.`}
+>
+  <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
+    <a href="/" class="hover:text-ink">Home</a> /
+    <a href="/tools" class="hover:text-ink">Tools</a> /
+    <span class="capitalize text-ink">{category}</span>
+  </nav>
+
+  <header class="border-b border-border-default pb-6">
+    <h1 class="text-2xl font-semibold capitalize tracking-tight text-ink sm:text-[28px]">
+      {label} Tools
+    </h1>
+    <p class="mt-1.5 text-sm text-ink-muted">
+      <span class="font-mono tabular-nums text-ink">{tools.length}</span>{" "}
+      {category} {tools.length === 1 ? "utility" : "utilities"}, each with its own privacy note.
+    </p>
+  </header>
+
+  <section class="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    {tools.map((tool) => (
+      <a
+        href={`/tools/${tool.slug}`}
+        class="flex flex-col justify-between rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+      >
+        <div>
+          <h2 class="text-sm font-semibold text-ink">{tool.name}</h2>
+          <p class="mt-1 text-xs leading-relaxed text-ink-muted">{tool.tagline}</p>
+        </div>
+        <span class="mt-3 text-xs font-medium text-accent">Launch tool →</span>
+      </a>
+    ))}
+  </section>
+
+  {otherCategories.length > 0 && (
+    <section class="mt-10 border-t border-border-default pt-6">
+      <h2 class="text-sm font-semibold text-ink">Other Categories</h2>
+      <div class="mt-3 flex flex-wrap gap-2">
+        {otherCategories.map((cat) => (
+          <a
+            href={`/tools/category/${cat}`}
+            class="rounded-md border border-border-default bg-surface px-3 py-1.5 text-xs font-medium capitalize text-ink transition-colors hover:border-accent"
+          >
+            {cat}
+          </a>
+        ))}
+      </div>
+    </section>
+  )}
+</BaseLayout>

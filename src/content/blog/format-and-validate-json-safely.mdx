@@ -1,0 +1,18 @@
+---
+title: "How to Format and Diff JSON Safely Without Uploading Sensitive Payloads"
+description: "Why pasting API tokens or customer payloads into server-backed JSON formatters is risky, and how deterministic key sorting simplifies git diffs."
+pubDate: 2026-12-04
+author: aarav-mehta
+relatedTools: ["json-formatter"]
+tags: ["json", "privacy", "developer-tools"]
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Pasting production API responses into random web formatters can expose bearer tokens, internal IDs, and PII to third-party logs.
+
+<ToolCallout slug="json-formatter" />
+
+The formatter linked above declares where it runs on its own page: parsing, key sorting, and formatting happen in your browser tab with native JSON APIs, so the payload is never uploaded to a service.
+
+## Why Deterministic Key Sorting Matters
+When comparing two API payloads in Git or a diff viewer, identical objects with reordered keys create false-positive changes. Sorting keys alphabetically before diffing strips out formatting noise immediately.

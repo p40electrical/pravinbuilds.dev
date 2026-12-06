@@ -1,0 +1,134 @@
+---
+title: "How to Convert cURL to JavaScript fetch Without Leaking Auth Tokens"
+description: "Convert curl commands to JS fetch with auth headers, JSON bodies, and multipart forms. Learn the exact flag mapping, edge cases, and privacy pitfalls."
+pubDate: 2026-12-06
+author: ananya-iyer
+relatedTools: ["curl-to-javascript-fetch", "json-formatter"]
+tags: ["curl", "fetch", "api", "privacy"]
+howToSteps:
+  - "Paste the curl command you copied from documentation, a bug report, or Chrome DevTools into the converter's input pane."
+  - "Check the generated fetch code: -X becomes method, -H entries become the headers object, and -d becomes body."
+  - "Add a Content-Type header when the body is JSON, because curl only infers application/x-www-form-urlencoded from -d."
+  - "Copy the fetch() snippet into your source file and replace hardcoded tokens with an environment variable or your auth store."
+  - "Run the request and compare the response with the original curl output to confirm headers and body were preserved."
+faqs:
+  - question: "How do I convert a curl command with an Authorization header to JS fetch?"
+    answer: "Copy every -H flag into the fetch headers object, for example headers: { \"Authorization\": \"Bearer abc123\" }. The value is passed through verbatim, so the request fails the same way a curl call would if the token is expired or scoped incorrectly."
+  - question: "Why does my fetch request return 415 after converting curl?"
+    answer: "curl sends -d payloads as application/x-www-form-urlencoded unless you add -H \"Content-Type: application/json\" or use --json. fetch behaves the same way, so an API expecting JSON rejects the body. Add the content-type header and re-run."
+  - question: "Is it safe to paste a curl command containing a live API token into an online converter?"
+    answer: "Only if the conversion happens in your browser. Server-backed converters receive your command, including bearer tokens and cookies, in an HTTP request that can be logged. This converter has no backend: parsing runs in the tab and nothing is transmitted."
+  - question: "How do I convert a curl file upload with -F to fetch?"
+    answer: "Build a FormData object, append each field with formData.append(name, value), append a File for uploads, and pass that object as body. Never set Content-Type manually for multipart requests because the browser must generate the boundary string."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Pasting a curl command into an online converter usually means uploading the exact header that authenticates you as the user. The guide below shows how to do the same conversion locally, flag by flag.
+
+> Converting a cURL command to fetch means mapping each flag onto the Fetch API: `-X` becomes `method`, every `-H` becomes a headers entry, `-d` becomes `body`, and `-u` becomes an `Authorization: Basic` header. This converter performs that mapping entirely inside your browser tab, so commands carrying live bearer tokens are never uploaded, logged, or stored by a third party.
+
+<ToolCallout slug="curl-to-javascript-fetch" />
+
+## The complete curl to fetch mapping
+
+| curl flag | fetch equivalent | What to watch for |
+| --- | --- | --- |
+| `-X POST` | `method: "POST"` | curl defaults to GET, and to POST as soon as a body is present |
+| `-H "Key: value"` | `headers: { "Key": "value" }` | repeatable; a later duplicate replaces the earlier value |
+| `-d`, `--data-raw` | `body: "..."` | multiple `-d` flags are joined with `&`, not sent as separate parts |
+| `--json '{"a":1}'` | body plus `Content-Type` and `Accept: application/json` | available since curl 7.82 |
+| `-u user:pass` | `headers: { Authorization: "Basic " + base64(user:pass) }` | fetch has no auth flag, so the base64 step is yours |
+| `-b "session=abc"` | `headers: { Cookie: "session=abc" }` | cookie jar files such as `-b @cookies.txt` are not readable in a browser |
+| `-F "avatar=@file.png"` | `body: FormData` | leave `Content-Type` unset so the browser can add the boundary |
+| `-G -d "q=term"` | URL query string | `-G` moves the payload out of the body and into the URL |
+| `-k`, `--compressed` | none | fetch always verifies TLS and negotiates gzip automatically |
+
+## Step-by-step conversion
+
+1. **Paste the command.** Multi-line commands copied with trailing backslashes are joined automatically, and several curl commands in one paste become separate request blocks.
+2. **Read the generated request.** Method, headers, and body are emitted in the same order as the original command so you can diff them visually.
+3. **Fix the content type.** Only `--json` implies JSON. A bare `-d` with a JSON string needs an explicit `-H "Content-Type: application/json"`.
+4. **Replace secrets.** Move any hardcoded token into an environment variable or your auth store before committing the snippet.
+5. **Compare responses.** Run the fetch call and compare status codes with the curl output; a difference almost always comes from a missing or duplicated header.
+
+## Three edge cases that break naive conversions
+
+### 1. A JSON body with no content type
+
+This is the most common 415 error when porting a curl call:
+
+```bash
+curl https://api.example.com/v1/users \
+  -d '{"name":"Ada"}'
+```
+
+curl sends `Content-Type: application/x-www-form-urlencoded` here, and so does a direct fetch translation. The API parses the body as JSON, fails, and returns 415. Add the header explicitly:
+
+```bash
+curl https://api.example.com/v1/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Ada"}'
+```
+
+Now the generated fetch call also includes `body: JSON.stringify(...)` with the payload pretty-printed, which is easier to review in a pull request.
+
+### 2. `-G` with `--data-urlencode`
+
+Query strings need their own encoding step:
+
+```bash
+curl -G \
+  --data-urlencode "q=solo tools" \
+  --data-urlencode "page=2" \
+  https://api.example.com/search
+```
+
+The `--data-urlencode` flag percent-encodes the value only, so the resulting URL is `https://api.example.com/search?q=solo%20tools&page=2`. If you translate `-d` by hand instead, the space survives and the request fails behind stricter proxies. The converter applies `encodeURIComponent` to the value portion and keeps the key intact.
+
+### 3. Basic auth with non-ASCII credentials
+
+`curl -u` accepts any UTF-8 string, but the browser's `btoa()` throws an `InvalidCharacterError` on characters above U+00FF:
+
+```js
+// throws for non-Latin credentials
+btoa("ada:passwörd");
+```
+
+Encode to bytes first, then base64:
+
+```js
+const bytes = new TextEncoder().encode("ada:passwörd");
+const basic = btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
+const headers = { Authorization: `Basic ${basic}` };
+```
+
+The converter's built-in encoder does this byte-level conversion, so `-u` keeps working when a password contains accented or non-Latin characters.
+
+## This converter vs. the alternatives
+
+| Approach | Where parsing happens | Token exposure | Multi-command support | Effort |
+| --- | --- | --- | --- | --- |
+| This browser converter | Your browser tab | None: no network request is made | Yes, one block per command | Paste and copy |
+| Rewriting by hand | Your editor | None | Manual | Several minutes per command |
+| Server-backed converter sites | A third-party server | The full command, headers included, is submitted and can be logged | Varies | A few seconds |
+| Running curl on a backend | Your server | Secrets live in server configuration | Scriptable | Requires infrastructure |
+
+The rule of thumb: convert locally when the command contains anything you would not paste into a support ticket.
+
+## Frequently asked questions
+
+### How do I convert a curl command with an Authorization header to JS fetch?
+
+Move each `-H` line into the headers object. `-H "Authorization: Bearer abc"` becomes `headers: { "Authorization": "Bearer abc" }`. The value is copied verbatim, so a token that is expired or scoped to another audience fails exactly as it would in curl.
+
+### Why does my fetch request return 415 after converting curl?
+
+The body was sent without a JSON content type. curl treats `-d` as form-encoded by default, and fetch only sets a content type when you tell it to. Add `-H "Content-Type: application/json"` or use `--json`, then re-convert.
+
+### Is it safe to paste a curl command containing a live API token into an online converter?
+
+Only when the conversion runs in the browser. Server-backed tools receive the command, including bearer tokens and cookies, as an HTTP request that can be logged or retained. This page has no backend: the parser is plain JavaScript and nothing leaves your device.
+
+### How do I convert a curl file upload with -F to fetch?
+
+Create a `FormData` object, call `formData.append("field", value)` for each field, append a `File` for every `name=@path` entry, and pass the object as `body`. Do not set `Content-Type` yourself; the browser must generate the multipart boundary.
