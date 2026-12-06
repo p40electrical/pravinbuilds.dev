@@ -86,7 +86,7 @@ jobs:
           SLUGS=$(git diff --name-only origin/main...HEAD | grep -oE '^src/tools/[^/]+' | cut -d/ -f3 | sort -u | paste -sd, -)
           echo "slugs=$SLUGS" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright Browsers
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
