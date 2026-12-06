@@ -33,7 +33,7 @@ importers:
         specifier: ^0.475.0
         version: 0.475.0(react@19.3.1)
       posthog-js:
-        specifier: ^1.215.0
+        specifier: ^1.457.11
         version: 1.457.11(@types/react@19.3.3)(react@19.3.1)
       react:
         specifier: ^19.0.0

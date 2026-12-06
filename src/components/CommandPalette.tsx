@@ -1,3 +1,4 @@
+import { trackSiteSearchPerformed } from "@/lib/analytics";
 import { getFavorites, getRecentTools } from "@/lib/local-prefs";
 import { Command } from "cmdk";
 import { ArrowRight, Clock, FileText, Search, Star, Wrench, X } from "lucide-react";
@@ -88,6 +89,7 @@ export function CommandPalette({
         const search = await pf.search(trimmed);
         const topResults = await Promise.all(search.results.slice(0, 5).map((r) => r.data()));
         if (!cancelled) {
+          trackSiteSearchPerformed(search.results.length);
           setPagefindHits(
             topResults.map((item) => ({
               url: item.url,

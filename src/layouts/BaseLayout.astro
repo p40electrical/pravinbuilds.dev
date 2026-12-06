@@ -3,6 +3,7 @@ import "@/styles/tokens.css";
 import { getCollection } from "astro:content";
 import { CommandPalette, type PaletteArticle } from "@/components/CommandPalette";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import PostHog from "@/components/posthog.astro";
 import { ALL_TOOLS, getCategories } from "@/lib/tools-loader";
 
 interface Props {
@@ -80,6 +81,7 @@ const isActive = (href: string) => pathname === href || pathname.startsWith(`${h
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonicalUrl} />
     <slot name="head" />
+    <PostHog />
     <script is:inline>
       const stored = localStorage.getItem("theme");
       if (stored === "dark" || (!stored && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
@@ -185,6 +187,7 @@ const isActive = (href: string) => pathname === href || pathname.startsWith(`${h
                   target="_blank"
                   rel="noopener noreferrer"
                   class="font-medium text-accent hover:underline"
+                  data-posthog-support-link
                 >
                   Buy Me a Coffee
                 </a>
@@ -202,11 +205,10 @@ const isActive = (href: string) => pathname === href || pathname.startsWith(`${h
       </div>
     </footer>
 
-    {import.meta.env.PUBLIC_POSTHOG_KEY && (
-      <script>
-        import { initPrivacySafeAnalytics } from "@/lib/analytics";
-        initPrivacySafeAnalytics();
-      </script>
-    )}
+    <script is:inline>
+      document.querySelector("[data-posthog-support-link]")?.addEventListener("click", () => {
+        window.posthog?.capture("support_link_clicked");
+      });
+    </script>
   </body>
 </html>
