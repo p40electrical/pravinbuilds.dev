@@ -1,0 +1,135 @@
+---
+title: "How to Export a Chrome HAR File and Replay Requests with cURL"
+description: "Export a Chrome or Firefox HAR capture, strip sensitive cookies and auth tokens, and turn failing API requests into runnable cURL commands in your browser."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["har-to-curl", "curl-to-javascript-fetch", "json-formatter"]
+tags: ["har", "curl", "qa", "debugging"]
+howToSteps:
+  - "Open Chrome DevTools, select the Network tab, enable Preserve log, and reproduce the failing workflow."
+  - "Click Export HAR (or right-click a request and choose Save all as HAR with content) to download the .har capture."
+  - "Load the .har file into the HAR to cURL converter and filter by API/XHR or 4xx/5xx status codes to isolate the failing call."
+  - "Enable Redact secrets before sharing the generated cURL command in a bug ticket so bearer tokens and session cookies are masked."
+  - "Run the Bash or PowerShell curl.exe command locally—or chain it into the cURL to fetch converter—to reproduce the bug outside the browser."
+faqs:
+  - question: "How do I turn a browser HAR export into cURL commands?"
+    answer: "Export a .har file from your browser's Network panel with Preserve log checked, then load it into a HAR 1.2 parser that extracts request.method, request.url, request.headers, and request.postData into quoted cURL flags. Running that conversion locally inside your browser tab keeps session cookies and bearer tokens off third-party servers."
+  - question: "Which HAR JSON keys contain sensitive tokens and cookies?"
+    answer: "Sensitive data lives in request.headers (Authorization, Cookie, X-Api-Key), request.cookies, request.queryString (api_key, token, X-Amz-Signature), request.postData.text (passwords or secrets in JSON bodies), response.headers (Set-Cookie), and response.content.text. Sanitize these fields before attaching a HAR or cURL snippet to an external ticket."
+  - question: "Why does Chrome's HAR export fail when I pass every header straight to curl?"
+    answer: "Chrome records HTTP/2 pseudo-headers such as :authority, :method, :path, and :scheme in HAR entries alongside browser telemetry headers like sec-fetch-mode. Passing pseudo-headers as -H flags causes curl to send invalid HTTP/1.1 headers or fail, so converters must skip headers starting with a colon."
+  - question: "How is a HAR file different from Chrome DevTools Copy as cURL?"
+    answer: "Copy as cURL only captures one request at a time while DevTools is still open and includes raw cookies and auth tokens verbatim. A HAR archive captures the entire request sequence with timing and status codes, letting QA teams filter failing calls, batch-export scripts, and redact secrets later."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+QA engineers often capture a bug in Chrome DevTools only to realize they cannot share raw session cookies in Jira or reproduce a single failing POST call without re-clicking ten screens.
+
+> To turn a browser HAR export into runnable cURL commands, export the Network panel capture with **Preserve log** enabled, filter `log.entries` for the failing request, and map `method`, `url`, `headers`, and `postData` onto quoted `-X`, `-H`, and `--data-raw` flags. Parsing the HAR locally in your browser tab keeps auth tokens and cookies off external servers.
+
+<ToolCallout slug="har-to-curl" />
+
+## How do you export a HAR file from Chrome DevTools?
+
+Open **DevTools** (`F12` or `Ctrl+Shift+I` / `Cmd+Opt+I`), switch to the **Network** tab, check **Preserve log**, reproduce the failing action, and click the **Export HAR** button in the Network toolbar.
+
+Chrome 130+ defaults the toolbar export button to a sanitized HAR that strips `Cookie` and `Authorization` headers; if you need full headers locally for your own replay, click the **Download** arrow dropdown (or right-click a request row) and select **Save all as HAR with content**.
+
+1. **Clear noisy background tabs** or use an incognito window so unrelated extension requests do not bloat the archive.
+2. **Check Preserve log** so redirects, OAuth callbacks, and 401/302 bounces stay in the trace.
+3. **Toggle Fetch/XHR** if you want to verify the failing API call landed before exporting.
+4. **Save the `.har` file** and open it locally; files over 100 KB parse in a background Web Worker so the tab stays responsive.
+
+## Which HAR JSON keys leak secrets before sharing with support?
+
+Every HAR 1.2 file is plain JSON, which means attaching an unredacted `.har` to a support ticket hands over live credentials in at least six places inside `log.entries[]`. Review or mask these keys before sharing captures or generated cURL snippets outside your team:
+
+<div className="overflow-x-auto">
+
+| HAR JSON path | What can leak | Recommended redaction |
+| --- | --- | --- |
+| `request.headers[]` | `Authorization`, `Cookie`, `X-Api-Key`, `X-CSRF-Token` | Keep the header name and scheme (`Bearer <REDACTED>`), mask the token value |
+| `request.cookies[]` | Session IDs and signed auth cookies | Replace each `value` with `<REDACTED>` while keeping cookie names visible |
+| `request.queryString[]` | `api_key`, `access_token`, presigned `X-Amz-Signature` | Replace parameter values with `REDACTED` in both URL and `queryString` |
+| `request.postData.text` | Passwords, OTP codes, `client_secret` in JSON/form bodies | Scrub sensitive keys inside JSON payloads before copying |
+| `response.headers[]` | `Set-Cookie` tokens issued on login | Strip or mask `Set-Cookie` values if sharing the raw `.har` archive |
+| `response.content.text` | PII, account emails, internal stack traces | Discard response bodies completely when handing over cURL replay steps |
+
+</div>
+
+Enabling **Redact secrets** in the converter masks the first four request paths automatically while reporting how many values were scrubbed, so backend developers still see which headers and cookie names were sent.
+
+## Three edge cases that break HAR-to-cURL scripts
+
+### 1. HTTP/2 pseudo-headers and browser telemetry noise
+
+Chromium writes HTTP/2 control headers (`:authority`, `:method`, `:path`, `:scheme`) directly into `request.headers`:
+
+```json
+{
+  "headers": [
+    { "name": ":authority", "value": "api.example.com" },
+    { "name": ":method", "value": "POST" },
+    { "name": "sec-ch-ua", "value": "\"Chromium\";v=\"131\"" },
+    { "name": "Authorization", "value": "Bearer live-token" }
+  ]
+}
+```
+
+Passing `-H ':authority: api.example.com'` to `curl` is invalid in HTTP/1.1 framing and triggers `400 Bad Request` behind strict proxies. Skipping any header starting with `:` plus `Content-Length`, `Host`, and `sec-fetch-*` metadata produces a clean command that replays reliably.
+
+### 2. UTF-8 BOMs, single quotes, and PowerShell's `curl` alias
+
+HAR files exported by some Windows proxies begin with a UTF-8 Byte Order Mark (`\uFEFF`), which breaks naive `JSON.parse()` calls unless stripped first. Inside the generated command, POSIX Bash requires `'\''` to escape apostrophes in JSON bodies, whereas Windows PowerShell maps plain `curl` to `Invoke-WebRequest` and uses `''` with backtick (`` ` ``) line continuations:
+
+```powershell
+curl.exe `
+  -X 'POST' `
+  'https://api.example.com/v1/notes' `
+  -H 'Content-Type: application/json' `
+  --data-raw '{"note":"O''Brien''s café"}'
+```
+
+Switching the shell dropdown to **PowerShell (`curl.exe`)** avoids alias surprises for QA engineers testing on Windows.
+
+### 3. `multipart/form-data` and `x-www-form-urlencoded` `postData`
+
+Some browsers populate `request.postData.params` instead of `request.postData.text` for form submissions. When `mimeType` is `multipart/form-data`, mapping each parameter to `-F 'name=value'` (or `-F 'file=@filename'` for uploads) lets `curl` generate a fresh boundary—just remember to drop any stale `Content-Type: multipart/form-data; boundary=...` header copied from the capture if you attach a real local file.
+
+## HAR-to-cURL workflow vs. alternatives
+
+<div className="overflow-x-auto">
+
+| Method | Captures full session | Secret redaction | Multi-request batch | Where data goes |
+| --- | --- | --- | --- | --- |
+| HAR to cURL Converter | Yes (filters API & 4xx/5xx) | Built-in toggle + count | Yes (selected or all matching) | Local browser tab & Web Worker |
+| Chrome DevTools `Copy as cURL` | Single request only | None (raw tokens copied) | No | Clipboard only |
+| Server-backed HAR viewers | Yes | Depends on vendor | Rarely | Uploaded to third-party servers |
+| Manual HAR JSON inspection | Yes | Manual editing | Manual | Local editor |
+
+</div>
+
+## A repeatable QA-to-Dev bug handoff workflow
+
+1. **Filter noise first:** Load the `.har` capture and switch to **Errors (4xx/5xx)** or **API / XHR** so static `.js`, `.css`, and `.woff2` requests disappear.
+2. **Verify the failing payload:** Inspect the status badge (`422`, `500`), check `-i headers` if you need response headers in the terminal, and run the unredacted command once locally to confirm the bug reproduces.
+3. **Sanitize before pasting:** Toggle **Redact secrets**, copy the sanitized command (or export `All matching` as `replay.sh`), and attach it to the issue with the expected vs. actual HTTP status.
+4. **Promote to a code test:** When you need a JavaScript `fetch()` snippet for an integration test, click **Send to cURL to fetch** to pipe the generated command directly into the [cURL to JavaScript fetch Converter](/tools/curl-to-javascript-fetch), or inspect complex request bodies with the [JSON Formatter & Validator](/tools/json-formatter).
+
+## Frequently asked questions
+
+### How do I turn a browser HAR export into cURL commands?
+
+Export a `.har` archive from Chrome, Edge, or Firefox DevTools with **Preserve log** checked, drop it into this converter, and select the request you want to replay. Everything runs inside your browser tab, so live cookies and authorization headers never leave your machine.
+
+### Which HAR JSON keys contain sensitive tokens and cookies?
+
+Check `request.headers` (`Authorization`, `Cookie`, `X-Api-Key`), `request.cookies`, `request.queryString`, `request.postData.text`, and `response.headers` (`Set-Cookie`). Redact those values before sharing a `.har` file or generated command in a shared tracker.
+
+### Why does Chrome's HAR export fail when I pass every header straight to curl?
+
+Chromium includes HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`) and `Content-Length` in HAR entries. Skipping pseudo-headers and letting `curl` compute `Host` and `Content-Length` prevents protocol framing errors.
+
+### How is a HAR file different from Chrome DevTools Copy as cURL?
+
+`Copy as cURL` grabs one request at the moment you right-click and copies secrets verbatim. A HAR file preserves the full sequence with response statuses and timings, allowing you to filter errors, export multiple calls, and redact credentials afterward.

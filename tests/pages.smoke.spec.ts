@@ -6,12 +6,15 @@ const routes = [
   "/tools/category/developer",
   "/tools/category/api",
   "/tools/curl-to-javascript-fetch",
+  "/tools/har-to-curl",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
+  "/blog/export-chrome-har-and-replay-with-curl",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
+  "/journey/tool-03-har-to-curl",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -47,7 +50,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
 
   test("mobile 375px layout has no horizontal overflow", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
-    for (const route of ["/", "/tools/json-formatter"]) {
+    for (const route of [
+      "/",
+      "/tools/json-formatter",
+      "/tools/har-to-curl",
+      "/blog/export-chrome-har-and-replay-with-curl",
+    ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
