@@ -1,0 +1,39 @@
+---
+title: "Tool #4 / 100: A JSON to OpenAPI 3.1 Generator That Won't Invent a Contract"
+description: "Build log for a JSON to OpenAPI 3.1 generator: sample merging rules, nullable type arrays, and the serializer assumption that failed its first test."
+pubDate: 2026-12-07
+author: kabir-nair
+toolNumber: 4
+relatedTools: ["json-to-openapi", "json-formatter", "curl-to-javascript-fetch"]
+---
+
+Tool #4 is live: [JSON to OpenAPI 3.1 Schema Generator](/tools/json-to-openapi).
+
+Most "JSON to OpenAPI" pages take one pretty-printed response and emit a schema where every field is required. That output looks convincing and is wrong the moment the API omits an optional key, so the merge rules became the main design decision here.
+
+## What shipped
+
+A complete OpenAPI 3.1 document, not a fragment. You set the method, path template, success status, title, and server URL, and the inferred schema lands under the operation's `application/json` response content. Output is YAML or JSON, with no YAML dependency — the writer is about eighty lines and handles quoted keys, type arrays, and empty containers.
+
+The inference rules are deliberately conservative:
+
+- A property is `required` only when every sample contains it.
+- Null becomes an OpenAPI 3.1 type array: `type: [string, "null"]`, never `nullable: true`.
+- An `enum` is only inferred when a value repeats across samples. Three distinct names in three captures are not an enum; three statuses drawn from four responses are.
+- Formats (`date-time`, `date`, `email`, `uuid`, `uri`) are added only when every observed string matches the same pattern.
+- Conflicting types produce `anyOf` instead of picking whichever value arrived first.
+- Samples deeper than 32 levels are described by type only, so a pathological payload cannot overflow the stack.
+
+Multiple samples are newline-delimited, one captured response per line. That makes the merge explicit: if you paste one body, everything in it is required and the output says so.
+
+## The lesson: my serializer assumptions failed the first test run
+
+Two of eighteen tests failed on the first run, and both were my expectations rather than the code. I had written assertions like `status: ["paid", "refunded"]`, assuming the YAML writer would quote every string. It quotes only when it has to, so the real output was `enum: [paid, refunded]`. Valid YAML, different text.
+
+The second failure held the more useful point. A value of `null` *must* stay quoted — `type: [string, null]` is a type array containing an actual null, which is not a valid JSON Schema type, while `type: [string, "null"]` is the nullable string. The same writer that leaves `paid` bare has to quote `null`, and the test suite is now the place that pins the distinction instead of my memory of how the serializer works.
+
+The general form of the mistake is worth keeping: when a test asserts on generated text, the assertion is a specification. Writing it from assumption rather than from observed output turns a real check into a second opinion about my own intentions.
+
+## Progress
+
+4 of 100 tools shipped, each with a companion guide and this log. The next one should be a tool that needs a Web Worker rather than more string handling. Inference over a five-thousand-element response stays on the main thread and is covered by a test rather than a benchmark; streaming payloads are where a Worker starts to earn its place.
