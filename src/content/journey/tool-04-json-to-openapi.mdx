@@ -36,4 +36,4 @@ The general form of the mistake is worth keeping: when a test asserts on generat
 
 ## Progress
 
-4 of 100 tools shipped, each with a companion guide and this log. The next one should be a tool that needs a Web Worker rather than more string handling — the parsing here never left the main thread because even a five-thousand-element response infers in a few milliseconds.
+4 of 100 tools shipped, each with a companion guide and this log. The next one should be a tool that needs a Web Worker rather than more string handling. Inference over a five-thousand-element response stays on the main thread and is covered by a test rather than a benchmark; streaming payloads are where a Worker starts to earn its place.

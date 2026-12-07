@@ -1,13 +1,13 @@
 import { ToolWorkspace } from "@/components/ToolWorkspace";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Code2, Download, Upload } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  DEFAULT_INFERENCE,
   HTTP_METHODS,
   type HttpMethod,
   type OutputFormat,
   SAMPLE_INPUT,
+  type SpecStats,
   buildSpecText,
 } from "./logic";
 import { meta } from "./meta";
@@ -44,15 +44,32 @@ export default function Tool() {
   const [input, setInput] = useState("");
   const [operation, setOperation] = useState<OperationState>(DEFAULT_OPERATION);
   const [outputFormat, setOutputFormat] = useState<OutputFormat>("yaml");
+  const [output, setOutput] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [stats, setStats] = useState<SpecStats | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const result = useMemo(() => {
-    if (!input.trim()) return null;
-    return buildSpecText(input, { ...operation, inference: DEFAULT_INFERENCE, outputFormat });
-  }, [input, operation, outputFormat]);
+  const execute = useCallback(
+    (raw: string, nextOperation: OperationState, nextFormat: OutputFormat) => {
+      const built = buildSpecText(raw, { ...nextOperation, outputFormat: nextFormat });
+      if (built.ok) {
+        setOutput(built.text);
+        setStats(built.stats);
+        setError(null);
+      } else {
+        setOutput("");
+        setStats(null);
+        setError(built.error);
+      }
+    },
+    [],
+  );
 
-  const output = result?.ok ? result.text : "";
-  const error = result && !result.ok ? result.error : null;
+  const resetResult = useCallback(() => {
+    setOutput("");
+    setStats(null);
+    setError(null);
+  }, []);
 
   const inputBytes = useMemo(() => (input ? new TextEncoder().encode(input).length : 0), [input]);
 
@@ -60,20 +77,28 @@ export default function Tool() {
     const chained = consumeChainedInput(meta.slug);
     if (chained) {
       setInput(chained);
+      execute(chained, DEFAULT_OPERATION, "yaml");
       return;
     }
     decodeStateFromHash<SharedState>().then((restored) => {
       if (!restored) return;
-      if (restored.input) setInput(restored.input);
-      if (restored.operation) setOperation({ ...DEFAULT_OPERATION, ...restored.operation });
-      if (restored.outputFormat) setOutputFormat(restored.outputFormat);
+      const nextOperation = { ...DEFAULT_OPERATION, ...restored.operation };
+      const nextFormat = restored.outputFormat ?? "yaml";
+      setOperation(nextOperation);
+      setOutputFormat(nextFormat);
+      if (restored.input) {
+        setInput(restored.input);
+        execute(restored.input, nextOperation, nextFormat);
+      }
     });
-  }, []);
+  }, [execute]);
 
   const handleFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    setInput(await file.text());
+    const text = await file.text();
+    setInput(text);
+    execute(text, operation, outputFormat);
     event.target.value = "";
   };
 
@@ -91,11 +116,14 @@ export default function Tool() {
     URL.revokeObjectURL(url);
   };
 
+  // Editing the operation re-runs only once a spec exists, so the visible document never lags the fields.
   const updateOperation = <Key extends keyof OperationState>(
     key: Key,
     value: OperationState[Key],
   ) => {
-    setOperation((previous) => ({ ...previous, [key]: value }));
+    const next = { ...operation, [key]: value };
+    setOperation(next);
+    if (stats || error) execute(input, next, outputFormat);
   };
 
   return (
@@ -108,15 +136,16 @@ export default function Tool() {
       primaryLabel="Generate Spec"
       outputText={output}
       error={error}
-      chainTargets={meta.chainTargets}
-      onRun={() => {
-        if (!input.trim()) setInput(SAMPLE_INPUT);
+      onRun={() => execute(input, operation, outputFormat)}
+      onLoadExample={() => {
+        setInput(SAMPLE_INPUT);
+        execute(SAMPLE_INPUT, operation, outputFormat);
       }}
-      onLoadExample={() => setInput(SAMPLE_INPUT)}
       onClear={() => {
         setInput("");
         setOperation(DEFAULT_OPERATION);
         setOutputFormat("yaml");
+        resetResult();
       }}
       onShareState={async () => encodeStateToHash({ input, operation, outputFormat })}
       extraToolbar={
@@ -126,7 +155,11 @@ export default function Tool() {
             <select
               aria-label="Output format"
               value={outputFormat}
-              onChange={(event) => setOutputFormat(event.target.value as OutputFormat)}
+              onChange={(event) => {
+                const next = event.target.value as OutputFormat;
+                setOutputFormat(next);
+                if (stats || error) execute(input, operation, next);
+              }}
               className="bg-transparent text-xs text-ink focus-visible:outline-none"
             >
               <option value="yaml">YAML</option>
@@ -243,7 +276,10 @@ export default function Tool() {
         <textarea
           id="json-input"
           value={input}
-          onChange={(event) => setInput(event.target.value)}
+          onChange={(event) => {
+            setInput(event.target.value);
+            resetResult();
+          }}
           spellCheck={false}
           placeholder='{"id": 1, "email": "ada@example.com", "createdAt": "2026-11-02T09:14:07Z"}'
           className="ph-no-capture min-h-[260px] w-full resize-y rounded-md border border-border-default bg-canvas p-3 font-mono text-[13px] leading-6 text-ink outline-none placeholder:text-ink-muted focus-visible:ring-2 focus-visible:ring-accent sm:min-h-[320px]"
@@ -257,10 +293,10 @@ export default function Tool() {
             OpenAPI 3.1 document
           </label>
           <div className="flex items-center gap-2 font-mono tabular-nums">
-            {result?.ok && (
+            {stats && (
               <span className="hidden sm:inline">
-                {result.stats.sampleCount} samples · {result.stats.propertyCount} properties ·{" "}
-                {result.stats.requiredCount} required
+                {stats.sampleCount} samples · {stats.propertyCount} properties ·{" "}
+                {stats.requiredCount} required
               </span>
             )}
             <button

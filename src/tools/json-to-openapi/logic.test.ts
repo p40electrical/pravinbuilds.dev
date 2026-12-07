@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_INFERENCE,
   type JsonSchemaNode,
   type OpenApiBuildOptions,
   SAMPLE_INPUT,
@@ -18,7 +17,6 @@ const BASE_OPTIONS: OpenApiBuildOptions = {
   title: "Legacy Orders API",
   apiVersion: "1.0.0",
   serverUrl: "https://api.example.com",
-  inference: DEFAULT_INFERENCE,
 };
 
 interface OperationShape {
@@ -174,7 +172,7 @@ describe("json-to-openapi document output", () => {
   it("merges the multi-sample example into one spec", () => {
     const result = buildSpecText(SAMPLE_INPUT, { ...BASE_OPTIONS, outputFormat: "yaml" });
     if (!result.ok) throw new Error(result.error);
-    expect(result.sampleCount).toBe(3);
+    expect(result.stats.sampleCount).toBe(3);
     expect(result.text).toContain("enum: [paid, refunded]");
     expect(result.text).toContain('type: [string, "null"]');
   });

@@ -16,12 +16,11 @@ export const meta: ToolMeta = {
     "infer json schema from response",
   ],
   relatedSlugs: ["json-formatter", "curl-to-javascript-fetch"],
-  chainTargets: [],
   execution: "local",
   privacyNote:
     "Sample payloads are parsed and converted inside this tab with plain JavaScript; no request body, header, or schema is uploaded.",
   howItWorks: [
-    "Paste one JSON response body, or paste several captured responses one per line, then click Load Example to see a merged schema.",
+    "Paste one JSON response body, or paste several captured responses one per line, then click Generate Spec. Load Example fills the box with three merged captures so you can see the output first.",
     "Choosing a method, path, status code, and title places the inferred schema under paths in a valid OpenAPI 3.1 document.",
     "Review the nullable type arrays and inferred enums, then copy the YAML or JSON, download it, or share the exact state through a compressed URL hash.",
   ],

@@ -1,18 +1,3 @@
-export interface SchemaInferenceOptions {
-  /** Add JSON Schema `format` when every observed string matches a known pattern. */
-  detectFormats: boolean;
-  /** Add `enum` when a string field repeats a small set of values across samples. */
-  inferEnums: boolean;
-  /** Copy the first observed primitive value into `examples`. */
-  includeExamples: boolean;
-}
-
-export const DEFAULT_INFERENCE: SchemaInferenceOptions = {
-  detectFormats: true,
-  inferEnums: true,
-  includeExamples: false,
-};
-
 /** Deeper structures are described by their type only, so huge payloads cannot overflow the stack. */
 export const MAX_SCHEMA_DEPTH = 32;
 
@@ -24,7 +9,6 @@ export type JsonSchemaNode = {
   required?: string[];
   items?: JsonSchemaNode;
   anyOf?: JsonSchemaNode[];
-  examples?: Array<string | number | boolean>;
 };
 
 type Category = "object" | "array" | "string" | "number" | "boolean" | "null";
@@ -88,33 +72,11 @@ function inferEnum(values: string[]): string[] | undefined {
   return distinct;
 }
 
-function withExample(
-  node: JsonSchemaNode,
-  values: unknown[],
-  options: SchemaInferenceOptions,
-): JsonSchemaNode {
-  if (!options.includeExamples || values.length === 0) return node;
-  const first = values[0];
-  if (typeof first === "string" && first.length > 120) return node;
-  if (typeof first === "string" || typeof first === "number" || typeof first === "boolean") {
-    return { ...node, examples: [first] };
-  }
-  return node;
+function typeOnly(categories: Category[]): JsonSchemaNode {
+  return { type: categories.length === 1 ? categories[0] : categories };
 }
 
-function shallowTypes(categories: Category[]): JsonSchemaNode {
-  const types = categories.map((category) => {
-    if (category === "number") return "number";
-    return category;
-  });
-  return types.length === 1 ? { type: types[0] } : { type: types };
-}
-
-export function inferSchema(
-  samples: unknown[],
-  options: SchemaInferenceOptions = DEFAULT_INFERENCE,
-  depth = 0,
-): JsonSchemaNode {
+export function inferSchema(samples: unknown[], depth = 0): JsonSchemaNode {
   if (samples.length === 0) return {};
 
   const groups = new Map<Category, unknown[]>();
@@ -127,15 +89,15 @@ export function inferSchema(
 
   const present = CATEGORY_ORDER.filter((category) => groups.has(category));
   if (present.length === 0) return {};
-  if (depth >= MAX_SCHEMA_DEPTH) return shallowTypes(present);
+  if (depth >= MAX_SCHEMA_DEPTH) return typeOnly(present);
   if (present.length === 1) {
-    return buildCategorySchema(present[0], groups.get(present[0]) ?? [], options, depth);
+    return buildCategorySchema(present[0], groups.get(present[0]) ?? [], depth);
   }
 
   // OpenAPI 3.1 uses JSON Schema 2020-12: a nullable value is a type array, not `nullable: true`.
   if (present.length === 2 && groups.has("null")) {
     const other = present.find((category) => category !== "null") as Category;
-    const node = buildCategorySchema(other, groups.get(other) ?? [], options, depth);
+    const node = buildCategorySchema(other, groups.get(other) ?? [], depth);
     if (typeof node.type === "string") {
       return { ...node, type: [node.type, "null"] };
     }
@@ -144,43 +106,33 @@ export function inferSchema(
 
   return {
     anyOf: present.map((category) =>
-      buildCategorySchema(category, groups.get(category) ?? [], options, depth),
+      buildCategorySchema(category, groups.get(category) ?? [], depth),
     ),
   };
 }
 
-function buildCategorySchema(
-  category: Category,
-  values: unknown[],
-  options: SchemaInferenceOptions,
-  depth: number,
-): JsonSchemaNode {
+function buildCategorySchema(category: Category, values: unknown[], depth: number): JsonSchemaNode {
   switch (category) {
     case "null":
       return { type: "null" };
     case "boolean":
-      return withExample({ type: "boolean" }, values, options);
+      return { type: "boolean" };
     case "number": {
       const allIntegers = values.every((value) => Number.isInteger(value));
-      return withExample({ type: allIntegers ? "integer" : "number" }, values, options);
+      return { type: allIntegers ? "integer" : "number" };
     }
     case "string": {
       const strings = values.filter((value): value is string => typeof value === "string");
-      const enumValues = options.inferEnums ? inferEnum(strings) : undefined;
-      const node: JsonSchemaNode = { type: "string" };
-      if (enumValues) {
-        node.enum = enumValues;
-      } else if (options.detectFormats) {
-        const format = detectFormat(strings);
-        if (format) node.format = format;
-      }
-      return withExample(node, strings, options);
+      const enumValues = inferEnum(strings);
+      if (enumValues) return { type: "string", enum: enumValues };
+      const format = detectFormat(strings);
+      return format ? { type: "string", format } : { type: "string" };
     }
     case "array": {
       const items = values.flatMap((value) => (Array.isArray(value) ? value : []));
       return {
         type: "array",
-        items: items.length > 0 ? inferSchema(items, options, depth + 1) : {},
+        items: items.length > 0 ? inferSchema(items, depth + 1) : {},
       };
     }
     case "object": {
@@ -198,7 +150,7 @@ function buildCategorySchema(
       const properties: Record<string, JsonSchemaNode> = {};
       for (const key of keys) {
         const column = objects.filter((object) => hasOwn(object, key)).map((object) => object[key]);
-        properties[key] = inferSchema(column, options, depth + 1);
+        properties[key] = inferSchema(column, depth + 1);
       }
 
       // A field is required only when every sample carried it; one sample without it makes it optional.
@@ -221,14 +173,12 @@ export interface OpenApiBuildOptions {
   title: string;
   apiVersion: string;
   serverUrl: string;
-  inference: SchemaInferenceOptions;
 }
 
 export interface SpecStats {
   sampleCount: number;
   propertyCount: number;
   requiredCount: number;
-  maxDepth: number;
 }
 
 export type GenerateSpecResult =
@@ -253,10 +203,9 @@ const STATUS_DESCRIPTIONS: Record<number, string> = {
   503: "Service unavailable",
 };
 
-function measure(schema: JsonSchemaNode): { properties: number; required: number; depth: number } {
+function measure(schema: JsonSchemaNode): { properties: number; required: number } {
   let properties = schema.properties ? Object.keys(schema.properties).length : 0;
   let required = schema.required?.length ?? 0;
-  let depth = 1;
 
   const children: JsonSchemaNode[] = [];
   if (schema.items) children.push(schema.items);
@@ -267,10 +216,9 @@ function measure(schema: JsonSchemaNode): { properties: number; required: number
     const childMeasure = measure(child);
     properties += childMeasure.properties;
     required += childMeasure.required;
-    depth = Math.max(depth, childMeasure.depth + 1);
   }
 
-  return { properties, required, depth };
+  return { properties, required };
 }
 
 export function generateOpenApiSpec(
@@ -296,7 +244,7 @@ export function generateOpenApiSpec(
     return { ok: false, error: "Status code must be an integer between 100 and 599." };
   }
 
-  const schema = inferSchema(samples, options.inference);
+  const schema = inferSchema(samples);
   const statusKey = String(options.statusCode);
   const response: Record<string, unknown> = {
     description: STATUS_DESCRIPTIONS[options.statusCode] ?? "Response",
@@ -333,7 +281,6 @@ export function generateOpenApiSpec(
       sampleCount: samples.length,
       propertyCount: measured.properties,
       requiredCount: measured.required,
-      maxDepth: measured.depth,
     },
   };
 }
@@ -503,13 +450,7 @@ export interface TextBuildOptions extends OpenApiBuildOptions {
 }
 
 export type BuildOutput =
-  | {
-      ok: true;
-      text: string;
-      stats: SpecStats;
-      schema: JsonSchemaNode;
-      sampleCount: number;
-    }
+  | { ok: true; text: string; stats: SpecStats }
   | { ok: false; error: string; line?: number; column?: number };
 
 export function buildSpecText(raw: string, options: TextBuildOptions): BuildOutput {
@@ -524,13 +465,7 @@ export function buildSpecText(raw: string, options: TextBuildOptions): BuildOutp
       ? `${JSON.stringify(built.document, null, 2)}\n`
       : toYaml(built.document);
 
-  return {
-    ok: true,
-    text,
-    stats: built.stats,
-    schema: built.schema,
-    sampleCount: parsed.samples.length,
-  };
+  return { ok: true, text, stats: built.stats };
 }
 
 /** Three captured responses for the same endpoint, one document per line. */
