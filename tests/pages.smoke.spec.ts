@@ -20,6 +20,7 @@ const routes = [
   "/journey/tool-02-curl-to-fetch",
   "/journey/tool-03-har-to-curl",
   "/journey/tool-04-json-to-openapi",
+  "/journey/tool-05-cors-preflight-tester",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {

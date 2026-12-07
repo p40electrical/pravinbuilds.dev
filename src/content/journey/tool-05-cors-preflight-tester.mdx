@@ -1,0 +1,46 @@
+---
+title: "Tool #5 / 100: A CORS Preflight Tester That Never Calls Your API"
+description: "Ship log for a local CORS simulator: Fetch rules for simple and preflighted requests, a round-trip fix test, and the header combinations browsers reject."
+pubDate: 2026-12-07
+author: kabir-nair
+toolNumber: 5
+relatedTools: ["cors-preflight-tester", "curl-to-javascript-fetch"]
+---
+
+Tool #5 is live: [CORS Preflight Tester](/tools/cors-preflight-tester).
+
+Every CORS checker I could find sends a request from a server and reports what came back. That tells you whether one origin can read one URL, but it cannot tell you which check failed inside the browser, and it requires your endpoint to accept requests from a third-party host. This one takes the opposite approach: paste the request and the response headers, and a local rules engine runs the Fetch Standard's preflight and actual-response checks against them. No request leaves the tab.
+
+## What shipped
+
+The tool takes the page origin, method, URL, request headers, credentials mode, and the `OPTIONS` status. It decides whether the request would be simple or preflighted using the real safelist: GET, HEAD, and POST; `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, and `Range`; the 128-byte per-value limit and the 1024-byte aggregate limit; the three safelisted content types.
+
+From there it runs the checks a browser runs. The preflight needs a 2xx status, an exact or wildcard `Access-Control-Allow-Origin`, the method in `Access-Control-Allow-Methods` when the method is not safelisted, and every requested name in `Access-Control-Allow-Headers`. The actual response is checked again, because a passing preflight does not guarantee a readable response. Credentials mode adds the exact-origin rule and requires `Access-Control-Allow-Credentials: true` on both responses. The output names the first failing check and reproduces the browser-style console error, which is usually the fastest way to recognize the bug.
+
+Two differentiators were worth the extra code. “Apply passing headers” replaces the response block with a generated set that satisfies the current request, so you can watch the verdict flip from blocked to allowed. And the same request produces Express, Spring Boot, or Nginx configuration, which avoids translating a header list into a framework by hand.
+
+## The lesson: test the fix, not just the diagnosis
+
+The first version of the generator produced this for the sample request:
+
+```http
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: PUT
+Access-Control-Allow-Headers: authorization, content-type, x-request-id
+Access-Control-Max-Age: 600
+Vary: Origin
+```
+
+It looks complete, and the checker correctly reported that the original wildcard response was blocked. The bug was that applying the generated headers still failed: the request used `credentials: "include"`, and the generator never added `Access-Control-Allow-Credentials: true`. Every individual check was implemented correctly; the function that built the remedy had drifted from the rules the checker enforced.
+
+A test that only asserted “the sample is blocked” would have passed. The test that caught it simulated the original request, replaced the response headers with `passingHeaders`, and asserted the second simulation was allowed with zero failures. That round trip is now one of 25 tests in `logic.test.ts`, alongside wildcard-plus-credentials, `Authorization` under an allow-headers wildcard, multiple `Access-Control-Allow-Origin` headers, non-2xx preflights, same-origin requests, `null` origins, and the 1024-byte safelist boundary.
+
+The general rule: when a tool both diagnoses a problem and generates a fix, the generator is part of the contract. Test that the fix passes the same validator, or the most confident-looking button on the page will be wrong.
+
+## Limits worth stating
+
+A header simulator cannot see redirects, TLS failures, proxy rewrites, or the browser's own preflight cache. It also models the spec, not every browser quirk, so the `Max-Age` notes mention the Chrome and Firefox caps separately. For those cases, DevTools remains the source of truth. The simulator's job is to answer “which header is wrong” without a deploy, and to make the answer explainable.
+
+## Progress
+
+5 of 100 tools shipped, each with a companion guide and a journey log. This checker stayed on the main thread because it only ever parses a handful of header values; the Worker budget belongs to tools that read whole capture files, as the HAR converter does.
