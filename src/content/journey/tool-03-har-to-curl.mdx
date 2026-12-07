@@ -1,0 +1,28 @@
+---
+title: "Tool #3 / 100: A Local HAR-to-cURL Converter with Web Worker Parsing and Secret Redaction"
+description: "Ship log for Tool #3: offloading large HAR JSON captures to a Web Worker, stripping HTTP/2 pseudo-headers, and redacting QA tokens locally."
+pubDate: 2026-12-07
+author: kabir-nair
+toolNumber: 3
+relatedTools: ["har-to-curl", "curl-to-javascript-fetch", "json-formatter"]
+---
+
+Tool #3 is live: [HAR to cURL Converter](/tools/har-to-curl).
+
+QA bug reports often stall on the same step: someone exports a 20 MB `.har` file from Chrome DevTools, pastes a piece of it into a ticket or a third-party converter, and either leaks a live session cookie or hits a browser freeze while trying to find the one `422` POST request buried under 300 static asset calls.
+
+## What shipped
+
+The tool parses HAR 1.2 JSON locally, indexes each entry with its HTTP method, status code, latency, and API/static classification, and generates quoted commands for **Bash (`\`)**, **Single-line**, or **PowerShell (`curl.exe`)**. It skips HTTP/2 pseudo-headers (`:authority`, `:method`, `:path`, `:scheme`), strips `sec-fetch-*` telemetry headers when toggled, handles `multipart/form-data` and `x-www-form-urlencoded` `postData.params`, and chains straight into [cURL to JavaScript fetch Converter](/tools/curl-to-javascript-fetch) via `sessionStorage`.
+
+Because QA teams routinely need to paste commands into shared trackers, a **Redact secrets** toggle masks `Authorization`, `Cookie`, `X-Api-Key`, sensitive query parameters (`api_key`, `token`, `X-Amz-Signature`), and sensitive JSON body fields (`password`, `token`, `secret`) while reporting the exact count of scrubbed values.
+
+## The lesson: drop `response.content.text` before crossing the worker boundary
+
+Chrome's "Save all as HAR with content" embeds every downloaded JavaScript bundle, SVG, and HTML document inside `log.entries[].response.content.text`. A 15 MB HAR capture frequently holds 14 MB of response bodies and less than 1 MB of actual request metadata.
+
+Passing that raw parsed tree back from `worker.ts` to React would duplicate megabytes across structured clone and stall the UI anyway. Instead, the Web Worker runs `parseHar()` off the main thread for captures over 100 KB and returns only normalized `HarEntryRecord` request objects—zero response body strings—so filtering 500+ requests stays instantaneous. Keeping large files out of the controlled `<textarea>` (`> 250 KB`) also avoids React re-rendering huge text blocks on every filter click.
+
+## Progress
+
+3 of 100 tools shipped, each with pure Vitest coverage, a companion guide, and a journey log. This is the first tool in the repo to pair a `worker.ts` Web Worker with tool chaining into an earlier utility.

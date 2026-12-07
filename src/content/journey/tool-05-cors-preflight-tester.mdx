@@ -1,13 +1,13 @@
 ---
-title: "Tool #3 / 100: A CORS Preflight Tester That Never Calls Your API"
+title: "Tool #5 / 100: A CORS Preflight Tester That Never Calls Your API"
 description: "Ship log for a local CORS simulator: Fetch rules for simple and preflighted requests, a round-trip fix test, and the header combinations browsers reject."
 pubDate: 2026-12-07
 author: kabir-nair
-toolNumber: 3
+toolNumber: 5
 relatedTools: ["cors-preflight-tester", "curl-to-javascript-fetch"]
 ---
 
-Tool #3 is live: [CORS Preflight Tester](/tools/cors-preflight-tester).
+Tool #5 is live: [CORS Preflight Tester](/tools/cors-preflight-tester).
 
 Every CORS checker I could find sends a request from a server and reports what came back. That tells you whether one origin can read one URL, but it cannot tell you which check failed inside the browser, and it requires your endpoint to accept requests from a third-party host. This one takes the opposite approach: paste the request and the response headers, and a local rules engine runs the Fetch Standard's preflight and actual-response checks against them. No request leaves the tab.
 
@@ -43,4 +43,4 @@ A header simulator cannot see redirects, TLS failures, proxy rewrites, or the br
 
 ## Progress
 
-3 of 100 tools shipped, each with a companion guide and a journey log. The next build should move beyond string and header parsing into something that needs a Web Worker, because the current tools all finish before the main thread has time to stutter.
+5 of 100 tools shipped, each with a companion guide and a journey log. This checker stayed on the main thread because it only ever parses a handful of header values; the Worker budget belongs to tools that read whole capture files, as the HAR converter does.
