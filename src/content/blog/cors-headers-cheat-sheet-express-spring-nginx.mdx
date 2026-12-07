@@ -1,0 +1,205 @@
+---
+title: "CORS Headers Cheat Sheet for Express, Spring Boot, and Nginx"
+description: "Copy-paste CORS configuration for Express, Spring Boot, and Nginx, with the exact headers a preflight needs and the duplicate-header mistakes to avoid."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["cors-preflight-tester", "curl-to-javascript-fetch"]
+tags: ["cors", "express", "spring-boot", "nginx"]
+howToSteps:
+  - "Pick the stack that terminates the request: Express, Spring Boot, or Nginx."
+  - "Set Access-Control-Allow-Origin to an exact origin or a validated allowlist, never a wildcard when credentials are enabled."
+  - "Return Access-Control-Allow-Methods and Access-Control-Allow-Headers on the OPTIONS response for the values the browser requests."
+  - "Answer OPTIONS with a 2xx status before auth middleware runs, usually 204 No Content."
+  - "Confirm only one layer adds the CORS headers, then re-test the preflight and the actual response."
+faqs:
+  - question: "Where should CORS headers be set when Nginx sits in front of Express or Spring Boot?"
+    answer: "Choose one layer. Setting the headers in both the proxy and the application produces duplicate Access-Control-Allow-Origin values, which browsers combine into a comma-separated string that fails the exact-match check. If Nginx owns CORS, hide the upstream headers."
+  - question: "Why does Spring Boot reject allowedOrigins(\"*\") with allowCredentials(true)?"
+    answer: "Spring refuses to start with that combination because the CORS specification forbids a wildcard origin when credentials are allowed. Use allowedOriginPatterns with explicit patterns, or list the exact origins."
+  - question: "Why does the preflight return 401 or 403 before my CORS configuration runs?"
+    answer: "Auth middleware is intercepting the OPTIONS request. Preflights do not carry cookies or authorization headers, so the request fails before CORS headers are added. Register CORS before authentication, or let OPTIONS through unauthenticated."
+  - question: "Does Nginx add CORS headers to error responses?"
+    answer: "Only when the add_header directive includes the always parameter. Without it, Nginx omits the header on 4xx and 5xx responses, so the browser reports a CORS error instead of the real status code."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+CORS configuration fails for the same handful of reasons on every stack: a wildcard where an exact origin is required, a missing header on the `OPTIONS` response, or two layers adding the same header. The snippets below set the full set once and leave a note for the failure each stack makes easy to hit.
+
+> A working CORS configuration returns `Access-Control-Allow-Origin` with the exact request origin (or `*` only when credentials are off), lists the requested method in `Access-Control-Allow-Methods`, lists every requested header name in `Access-Control-Allow-Headers`, answers `OPTIONS` with a 2xx status, and sends `Access-Control-Allow-Credentials: true` on both the preflight and the actual response when credentials are used. Set these headers in exactly one layer: the application or the reverse proxy, never both.
+
+<ToolCallout slug="cors-preflight-tester" />
+
+## Header reference
+
+| Header | Sent on | Required when | Notes |
+| --- | --- | --- | --- |
+| `Access-Control-Allow-Origin` | Preflight and actual | Always for cross-origin reads | One value only; exact origin with credentials |
+| `Access-Control-Allow-Methods` | Preflight | Method is not GET, HEAD, or POST | May list every method the API supports |
+| `Access-Control-Allow-Headers` | Preflight | Request has non-safelisted headers | Must include `Authorization` explicitly |
+| `Access-Control-Allow-Credentials` | Preflight and actual | Credentials mode is `include` | Only the lowercase string `true` is accepted |
+| `Access-Control-Max-Age` | Preflight | Optional | Default is 5 seconds; Chrome caps at 7200 |
+| `Access-Control-Expose-Headers` | Actual | JavaScript needs a non-safelisted response header | `*` is literal when credentials are on |
+| `Vary` | Preflight and actual | `Allow-Origin` reflects a specific origin | Prevents shared caches mixing origins |
+
+## Express
+
+The `cors` package handles preflight and actual responses with one configuration. Mount it before authentication middleware:
+
+```js
+import cors from "cors";
+
+const allowedOrigins = new Set([
+  "https://app.example.com",
+  "https://staging.example.com",
+]);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error(`Origin ${origin} is not allowed`));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
+    exposedHeaders: ["X-Request-Id"],
+    maxAge: 600,
+    optionsSuccessStatus: 204,
+  }),
+);
+```
+
+`origin: true` reflects the request origin, which is required for credentials, but only after the allowlist check. `origin: "*"` with `credentials: true` produces the wildcard error from the browser.
+
+For a single route, pass the same options inline:
+
+```js
+app.put("/api/orders/:id", cors(corsOptions), updateOrder);
+```
+
+If preflights return `401`, the auth middleware is running first. Either move `app.use(cors(...))` above it, or let the CORS middleware answer `OPTIONS` before auth executes. Express 5 changed wildcard route syntax, so prefer the global mount over a hand-written `app.options("*", ...)` catch-all.
+
+## Spring Boot
+
+For Spring MVC, configure a `WebMvcConfigurer`. Use `allowedOriginPatterns` rather than `allowedOrigins("*")` when credentials are enabled:
+
+```java
+@Configuration
+public class CorsConfig implements WebMvcConfigurer {
+  @Override
+  public void addCorsMappings(CorsRegistry registry) {
+    registry.addMapping("/api/**")
+      .allowedOriginPatterns("https://app.example.com", "https://staging.example.com")
+      .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE")
+      .allowedHeaders("Content-Type", "Authorization", "X-Request-Id")
+      .exposedHeaders("X-Request-Id")
+      .allowCredentials(true)
+      .maxAge(600);
+  }
+}
+```
+
+With Spring Security, CORS must also be enabled in the filter chain:
+
+```java
+@Bean
+SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+  http
+    .cors(Customizer.withDefaults())
+    .csrf(csrf -> csrf.disable());
+  return http.build();
+}
+```
+
+Without `http.cors(...)`, the security filter can reject the preflight before MVC adds the headers. `allowedOriginPatterns` allows patterns such as `https://*.example.com`, while `allowedOrigins` requires exact values and throws at startup if `*` is combined with credentials.
+
+## Nginx
+
+When Nginx terminates TLS and proxies to the application, let it own CORS and hide any upstream CORS headers:
+
+```nginx
+map $http_origin $cors_origin {
+  default "";
+  "~^https://app\.example\.com$" $http_origin;
+  "~^https://staging\.example\.com$" $http_origin;
+}
+
+server {
+  location /api/ {
+    proxy_hide_header Access-Control-Allow-Origin;
+    proxy_hide_header Access-Control-Allow-Credentials;
+
+    add_header Access-Control-Allow-Origin $cors_origin always;
+    add_header Access-Control-Allow-Credentials "true" always;
+    add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE" always;
+    add_header Access-Control-Allow-Headers "Content-Type, Authorization, X-Request-Id" always;
+    add_header Access-Control-Max-Age "600" always;
+    add_header Vary "Origin" always;
+
+    if ($request_method = OPTIONS) {
+      return 204;
+    }
+
+    proxy_pass http://app_upstream;
+  }
+}
+```
+
+The `map` reflects only allowlisted origins and leaves the header empty for everything else. `always` matters: without it Nginx omits the CORS headers on 4xx and 5xx responses, so the browser hides the real error behind a CORS message. Keep `if` to `return` statements only; `add_header` inside an `if` block does not inherit the surrounding headers.
+
+## Which layer should own CORS?
+
+| Setup | Best place | Watch for |
+| --- | --- | --- |
+| Express serving the API directly | Express middleware | Mount before auth; no catch-all route needed |
+| Spring Boot behind a load balancer | Spring MVC plus Spring Security | `http.cors(...)` and `allowedOriginPatterns` with credentials |
+| Nginx in front of either | Nginx only | `proxy_hide_header` upstream values; `always` on every `add_header` |
+| CDN in front of Nginx | One layer, documented | Cached `Vary: Origin` responses and duplicated headers |
+
+The rule is not "put CORS at the edge". It is "put CORS in one place and make sure every response path goes through it". Error responses, redirects, and static files need the headers too if JavaScript reads them.
+
+## Four failure modes that look like CORS bugs
+
+### Duplicate `Access-Control-Allow-Origin`
+
+Two layers add the header, the browser combines them into `https://app.example.com, https://app.example.com`, and the exact-match check fails. Use `proxy_hide_header` in Nginx or remove the application-level header. Check the raw response with `curl -sI` to see every value.
+
+### The preflight is unauthenticated by design
+
+`OPTIONS` requests do not carry cookies or the `Authorization` header you set on the real request. If auth middleware runs first, the preflight gets a `401`. Exempt `OPTIONS` from authentication or register CORS earlier.
+
+### The `Access-Control-Allow-Headers` list is incomplete
+
+The browser asks for every non-safelisted header, including `authorization` and any `x-*` header. A response that lists `Content-Type` but omits `Authorization` fails the preflight even though the origin and method are correct.
+
+### `Access-Control-Max-Age` is too ambitious
+
+A day-long cache makes a policy change invisible to returning users for a day. `600` seconds is a practical middle ground. Chrome ignores values above 7200 seconds and Firefox above 86400, so `86400` does not behave the same everywhere.
+
+## Test the headers before changing production
+
+Paste the intended request and response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester) to see the preflight and actual-response checks side by side. It runs locally, generates a passing header block, and produces Express, Spring Boot, or Nginx configuration from the same request. That catches a missing header name before a deploy.
+
+For the rules behind the `OPTIONS` request, read the [preflight explainer](/blog/why-browser-sends-cors-preflight-options). For the wildcard-plus-credentials error specifically, see the [credentials fix guide](/blog/fix-cors-wildcard-error-with-credentials).
+
+## Frequently asked questions
+
+### Where should CORS headers be set when Nginx sits in front of Express or Spring Boot?
+
+One layer only. If both add `Access-Control-Allow-Origin`, the browser receives a combined comma-separated value and fails the exact-match check. If Nginx owns CORS, hide the upstream headers.
+
+### Why does Spring Boot reject allowedOrigins("*") with allowCredentials(true)?
+
+The CORS specification forbids a wildcard origin when credentials are allowed, so Spring fails at startup instead of shipping an invalid configuration. Use `allowedOriginPatterns` with explicit patterns or list the exact origins.
+
+### Why does the preflight return 401 or 403 before my CORS configuration runs?
+
+The `OPTIONS` request is hitting auth middleware first. Preflights carry no cookies or authorization header, so they fail before CORS headers are added. Register CORS before authentication or exempt `OPTIONS`.
+
+### Does Nginx add CORS headers to error responses?
+
+Only with the `always` parameter on `add_header`. Without it, Nginx drops the headers on 4xx and 5xx responses, and the browser reports a CORS failure instead of the underlying status.

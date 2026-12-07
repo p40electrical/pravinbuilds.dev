@@ -1,0 +1,145 @@
+---
+title: "Why Your Browser Sends an OPTIONS Preflight Request (And How to Fix CORS)"
+description: "A preflight is triggered by a non-simple method, header, or content type. See the exact Fetch rules, the OPTIONS headers, and the server fixes."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["cors-preflight-tester", "curl-to-javascript-fetch"]
+tags: ["cors", "preflight", "http", "api"]
+howToSteps:
+  - "Open DevTools, filter Network by the request name, and look for an OPTIONS row before the real request."
+  - "Read Access-Control-Request-Method and Access-Control-Request-Headers on the OPTIONS request to see what the browser is asking permission for."
+  - "Confirm the OPTIONS response is a 2xx status and carries Access-Control-Allow-Origin for your exact page origin."
+  - "Add Access-Control-Allow-Methods and Access-Control-Allow-Headers for the values the browser requested, then repeat the request."
+faqs:
+  - question: "Why does my browser send OPTIONS before a POST request?"
+    answer: "POST is a CORS-safelisted method, but the content type can still force a preflight. A Content-Type of application/json is not safelisted, so the browser sends OPTIONS first. Any custom header, such as X-Request-Id or Authorization, has the same effect."
+  - question: "Does an OPTIONS preflight mean the server is misconfigured?"
+    answer: "No. A preflight is the browser asking permission before a cross-origin request that is not simple. It is expected behavior. The failure only happens when the OPTIONS response does not grant the origin, method, and headers the browser requested."
+  - question: "What status code should a preflight return?"
+    answer: "Any 2xx status passes, with 204 No Content being the most common. A 3xx redirect fails because preflight responses are not followed through redirects. A 401 or 403 also fails even if the CORS headers are present."
+  - question: "How long does a browser cache a preflight result?"
+    answer: "Access-Control-Max-Age sets the cache lifetime in seconds. Without the header, browsers use a 5-second default. Chrome caps the value at 7200 seconds (2 hours) and Firefox at 86400 seconds (24 hours), so larger values are clamped per browser."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A preflight is the browser asking a different origin for permission before it sends a request that could have side effects. The answer arrives as an `OPTIONS` response, and the browser refuses to send the real request unless that response grants the exact origin, method, and headers involved.
+
+> A CORS preflight is an automatic `OPTIONS` request the browser sends before a cross-origin request that is not "simple". The browser triggers it when the method is not GET, HEAD, or POST, when a request header is not CORS-safelisted, or when `Content-Type` is something other than `application/x-www-form-urlencoded`, `multipart/form-data`, or `text/plain`. The `OPTIONS` response must return a 2xx status with `Access-Control-Allow-Origin`, plus `Access-Control-Allow-Methods` and `Access-Control-Allow-Headers` for whatever was requested.
+
+<ToolCallout slug="cors-preflight-tester" />
+
+## The exact rules that trigger a preflight
+
+The Fetch Standard decides this before any network traffic happens. A request is "simple" only when all three of these conditions hold:
+
+1. **Method:** `GET`, `HEAD`, or `POST`.
+2. **Headers:** every header is CORS-safelisted. The safelisted names are `Accept`, `Accept-Language`, `Content-Language`, `Content-Type`, and `Range`.
+3. **Values:** each header value is at most 128 bytes, and the combined safelisted header bytes are at most 1024. `Content-Type` must use a safelisted essence, and `Range` must be a single byte range.
+
+Anything else makes the request non-simple, which means the browser sends a preflight. That includes `PUT`, `PATCH`, and `DELETE`, every custom header, and `Content-Type: application/json`.
+
+| Request | Preflight? | Trigger |
+| --- | --- | --- |
+| `GET /orders` with `Accept: application/json` | No | Safelisted method and header |
+| `POST /orders` with a form-encoded body | No | Safelisted method, header, and content type |
+| `POST /orders` with `Content-Type: application/json` | Yes | JSON is not a safelisted content type |
+| `GET /orders` with `X-Request-Id: 9f2c` | Yes | Custom header |
+| `GET /orders` with `Authorization: Bearer ...` | Yes | `Authorization` is not safelisted |
+| `PUT /orders/42` | Yes | Method is not safelisted |
+| `GET /orders` with a 200-byte `Accept` value | Yes | Header value exceeds 128 bytes |
+
+The 128-byte limit is per header value, not per header name, and it is measured in bytes after encoding. A long `Accept` string or a `Content-Type` with many parameters can cross it without looking unusual.
+
+## What the browser sends
+
+For `PUT https://api.example.com/v1/orders/42` from `https://app.example.com` with JSON and an auth token, the preflight looks like this:
+
+```http
+OPTIONS /v1/orders/42 HTTP/1.1
+Host: api.example.com
+Origin: https://app.example.com
+Access-Control-Request-Method: PUT
+Access-Control-Request-Headers: authorization, content-type, x-request-id
+```
+
+The browser adds `Origin`, `Access-Control-Request-Method`, and `Access-Control-Request-Headers`. Your JavaScript cannot set those headers, and it cannot skip the preflight by adding them manually.
+
+## What the server must return
+
+A passing response repeats the permission back:
+
+```http
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: PUT
+Access-Control-Allow-Headers: authorization, content-type, x-request-id
+Access-Control-Max-Age: 600
+Vary: Origin
+```
+
+Each header has one job:
+
+- `Access-Control-Allow-Origin` must be the exact origin, or `*` when the request does not use credentials.
+- `Access-Control-Allow-Methods` must include the requested method. You can return a fixed list of every method the API supports.
+- `Access-Control-Allow-Headers` must include every name from `Access-Control-Request-Headers`, compared case-insensitively.
+- `Access-Control-Max-Age` is optional and controls how long the result is cached.
+- `Vary: Origin` matters when the response reflects a specific origin, because shared caches must not reuse it for a different origin.
+
+After a passing preflight, the browser sends the real request. That actual response is checked again for `Access-Control-Allow-Origin`, and for `Access-Control-Allow-Credentials` when credentials mode is `include`. A preflight can pass while the real response still fails, which is why CORS debugging often shows two separate header sets in DevTools.
+
+## Five edge cases that produce confusing failures
+
+### 1. `Access-Control-Allow-Headers: *` does not cover `Authorization`
+
+`Authorization` is a CORS non-wildcard request-header name in the Fetch Standard. The `*` wildcard matches ordinary header names but never `Authorization`, so you must list it explicitly. The same wildcard is ignored entirely when credentials mode is `include`.
+
+### 2. A 200 response with the wrong status still fails
+
+The preflight check requires an ok status, which means 200 through 299. A `302` redirect fails because preflight responses are not followed through redirects. A `401` from an auth middleware fails even if the CORS headers are present, because the check runs on the response status first.
+
+### 3. Duplicate `Access-Control-Allow-Origin` headers fail
+
+If both your application and a proxy add the header, browsers combine them into one comma-separated value. `https://app.example.com, https://app.example.com` does not equal an origin, so the check fails. Send exactly one value. In Nginx, `proxy_hide_header Access-Control-Allow-Origin;` before adding your own prevents the duplicate.
+
+### 4. The preflight cache is shorter than you think
+
+Without `Access-Control-Max-Age`, browsers cache the preflight for 5 seconds. Chrome caps the header at 7200 seconds and Firefox at 86400 seconds. A value of `600` is usually a better trade-off than `86400`, because it lets you change CORS policy without waiting a day for old clients.
+
+### 5. `Origin: null` needs deliberate handling
+
+Sandboxed iframes, `file://` pages, and some redirect chains send `Origin: null`. If you echo the origin dynamically, make sure `null` is not silently accepted for authenticated endpoints. Wildcard-plus-credentials is rejected by the browser, but an explicit `Access-Control-Allow-Origin: null` is not, and it can expose data to any sandboxed document.
+
+## How to debug the preflight in DevTools
+
+1. Open the Network panel and reproduce the request.
+2. Find the `OPTIONS` row immediately before the real request. If it is missing, the request was simple and the failure is on the actual response.
+3. Open the OPTIONS request headers and read `Access-Control-Request-Method` and `Access-Control-Request-Headers`. Those are the values the response must grant.
+4. Open the OPTIONS response headers and compare them with the request. Missing origin, method, or a single header name is enough to block the real request.
+5. Check the response status. Anything outside 200–299 fails before the headers are considered.
+
+If the real request is missing entirely, the preflight failed. If the real request appears and returns data but JavaScript cannot read it, the actual response failed the CORS check instead.
+
+## Check both responses before you deploy
+
+A local simulator helps because most CORS bugs are visible from the headers alone. Paste the request details and the response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester) to see which check fails, then apply the generated passing headers and compare. The tool runs the Fetch rules in your tab and sends no request to your API, so it is safe to use with production header values.
+
+If the failure mentions the wildcard and credentials, read the [wildcard-with-credentials fix](/blog/fix-cors-wildcard-error-with-credentials). If you need the server-side configuration, the [Express, Spring Boot, and Nginx cheat sheet](/blog/cors-headers-cheat-sheet-express-spring-nginx) has copy-paste blocks for each stack.
+
+## Frequently asked questions
+
+### Why does my browser send OPTIONS before a POST request?
+
+`POST` is safelisted, but the content type is not. `Content-Type: application/json` forces a preflight, and so does any custom header such as `Authorization` or `X-Request-Id`. A form-encoded `POST` with only safelisted headers skips the preflight.
+
+### Does an OPTIONS preflight mean the server is misconfigured?
+
+No. It is the browser asking permission for a non-simple cross-origin request. The server only needs to answer with a 2xx status and the matching `Access-Control-Allow-*` headers.
+
+### What status code should a preflight return?
+
+Any 2xx passes. `204 No Content` is the common choice because there is no body to send. Redirects and 4xx/5xx responses fail the check regardless of their CORS headers.
+
+### How long does a browser cache a preflight result?
+
+`Access-Control-Max-Age` sets the lifetime in seconds, with a 5-second default when the header is absent. Chrome clamps the value to 7200 seconds and Firefox to 86400 seconds.

@@ -12,6 +12,7 @@ const routes = [
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
+  "/journey/tool-03-cors-preflight-tester",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
