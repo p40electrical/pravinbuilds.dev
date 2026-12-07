@@ -6,16 +6,19 @@ const routes = [
   "/tools/category/developer",
   "/tools/category/api",
   "/tools/curl-to-javascript-fetch",
+  "/tools/har-to-curl",
   "/tools/json-to-openapi",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
+  "/blog/export-chrome-har-and-replay-with-curl",
   "/blog/reverse-engineer-legacy-rest-api-openapi-3-1",
   "/blog/openapi-3-0-vs-3-1-nullable",
   "/blog/document-third-party-webhooks-openapi",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
+  "/journey/tool-03-har-to-curl",
   "/journey/tool-04-json-to-openapi",
 ];
 
@@ -52,7 +55,13 @@ if (!process.env.TOOLS_FILTER?.trim()) {
 
   test("mobile 375px layout has no horizontal overflow", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
-    for (const route of ["/", "/tools/json-formatter", "/tools/json-to-openapi"]) {
+    for (const route of [
+      "/",
+      "/tools/json-formatter",
+      "/tools/har-to-curl",
+      "/tools/json-to-openapi",
+      "/blog/export-chrome-har-and-replay-with-curl",
+    ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
