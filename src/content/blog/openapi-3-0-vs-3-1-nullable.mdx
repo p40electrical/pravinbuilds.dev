@@ -1,0 +1,154 @@
+---
+title: "OpenAPI 3.0 vs 3.1: What Changed for JSON Schema Nullable Types?"
+description: "Compare nullable fields in OpenAPI 3.0 and 3.1 with exact YAML diffs, plus the JSON Schema 2020-12 changes that break generators during migration."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["json-to-openapi", "json-formatter"]
+tags: ["openapi", "json-schema", "api-documentation", "migration"]
+howToSteps:
+  - "Find every nullable: true in the 3.0 document, including ones nested inside allOf, anyOf, and array items."
+  - "Rewrite each one as a type array whose last member is \"null\", keeping every other constraint of the field."
+  - "Search for OpenAPI 3.0 boolean forms of exclusiveMinimum and exclusiveMaximum and convert them to numeric bounds."
+  - "Move example values into the examples array, because 3.1 follows JSON Schema for that keyword."
+  - "Re-validate the document with a 3.1-aware linter and regenerate client code before merging."
+faqs:
+  - question: "What replaced nullable: true in OpenAPI 3.1?"
+    answer: "A type array that includes null, for example type: [string, \"null\"]. OpenAPI 3.1 uses JSON Schema 2020-12, which has no nullable keyword, so validators ignore nullable and treat the field as non-nullable."
+  - question: "Does nullable: true still work in a 3.1 document?"
+    answer: "No. It is an unknown keyword that most 3.1 tools ignore rather than reject, which is worse than an error: the spec parses, generated clients insist on a string, and a real null response fails validation at runtime."
+  - question: "How do I make a field nullable and still restrict it to an enum?"
+    answer: "Add null to the enum list and keep the type array, for example type: [string, \"null\"] with enum: [paid, refunded, null]. A type array without null in the enum still rejects null in strict validators."
+  - question: "Is OpenAPI 3.1 a breaking change for existing 3.0 documents?"
+    answer: "Mostly compatible for simple schemas, but not guaranteed. Nullable handling, the exclusiveMinimum and exclusiveMaximum forms, example versus examples, and the license identifier all differ, and any of them can change generated code or validation results."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Version numbers in a spec header look harmless until a null response fails validation in a client that was generated from a document claiming to be 3.1.
+
+> OpenAPI 3.1 replaces the 3.0 `nullable: true` keyword with a JSON Schema type array that includes `null`, such as `type: [string, "null"]`. The rest of the schema's constraints stay in place, so the migration is usually a mechanical rewrite — but tools that still emit `nullable` produce 3.1 documents that do not describe null at all.
+
+<ToolCallout slug="json-to-openapi" />
+
+## The exact diff for one nullable field
+
+OpenAPI 3.0:
+
+```yaml
+components:
+  schemas:
+    Order:
+      type: object
+      properties:
+        notes:
+          type: string
+          nullable: true
+          description: Free-text delivery instructions.
+```
+
+OpenAPI 3.1:
+
+```yaml
+openapi: 3.1.0
+components:
+  schemas:
+    Order:
+      type: object
+      properties:
+        notes:
+          type: [string, "null"]
+          description: Free-text delivery instructions.
+```
+
+Two lines change: the version string and the field type. The `type` value becomes an array, and `"null"` is quoted so YAML does not fold it into a null literal. Forgetting the quotes is a subtle failure: `[string, null]` parses as an array containing the string `string` and an actual null, and validators will not treat it as a nullable string.
+
+## Why the keyword disappeared
+
+OpenAPI 3.0 defined its own schema dialect: a subset of JSON Schema Draft 4 plus vendor keywords such as `nullable`, `discriminator`, and `xml`. `nullable` only worked next to a `type`, did not compose with `$ref`, and behaved differently from every JSON Schema validator in existence.
+
+OpenAPI 3.1 drops the custom dialect and adopts JSON Schema 2020-12 outright. Null is expressed the way JSON Schema always expressed it — as a member of the type union — which means the same schema can be validated by a general JSON Schema validator without translation.
+
+## What else moved alongside it
+
+| Feature | OpenAPI 3.0 | OpenAPI 3.1 | Migration action |
+| --- | --- | --- | --- |
+| Nullable field | `nullable: true` | `type: [string, "null"]` | Rewrite every occurrence, including nested ones |
+| Exclusive bounds | `minimum: 0` plus `exclusiveMinimum: true` | `exclusiveMinimum: 0` | Convert the boolean flag to the numeric bound |
+| Example on a schema | `example: "abc"` | `examples: ["abc"]` | Swap the keyword and wrap the value in a list |
+| License | `license: { name: MIT }` | adds `identifier: MIT` | Use the SPDX identifier for tooling |
+| Top-level webhooks | not expressible | `webhooks:` section | Move inbound callbacks out of `paths` |
+| `$ref` siblings | ignored next to `$ref` | allowed and applied | Remove workaround `allOf` wrappers |
+
+## Edge cases that survive a naive migration
+
+### 1. Nullable plus a ref
+
+3.0 forced a workaround because `nullable` was ignored next to `$ref`:
+
+```yaml
+# OpenAPI 3.0 workaround
+customer:
+  nullable: true
+  allOf:
+    - $ref: "#/components/schemas/Customer"
+```
+
+In 3.1 the sibling keywords apply to `$ref`, but the cleanest expression is still a type union with the reference in one branch:
+
+```yaml
+# OpenAPI 3.1
+customer:
+  anyOf:
+    - $ref: "#/components/schemas/Customer"
+    - type: "null"
+```
+
+### 2. Nullable arrays versus arrays of nullable items
+
+These are different schemas and a mechanical rewrite gets them confused:
+
+```yaml
+lineItems:
+  type: [array, "null"]   # the list itself can be null
+  items:
+    type: [object, "null"] # elements can be null
+```
+
+Decide which one the API actually returns. A response with `"lineItems": null` proves the first; a response with `"lineItems": [null]` proves the second. A generator that converts the outer `nullable` into an inner item type produces a schema that validates the wrong payloads.
+
+### 3. Nullable enum values
+
+If a nullable field is also constrained by an enum, the type union alone is not enough:
+
+```yaml
+status:
+  type: [string, "null"]
+  enum: [paid, refunded, null]
+```
+
+Without `null` in the enum list, strict validators reject a null value even though the type allows it. This is the case most likely to fail only in production, because the null branch rarely appears in test fixtures.
+
+## Migration checklist
+
+1. Rewrite `nullable: true` to a type array, and quote `"null"`.
+2. Convert `exclusiveMinimum` / `exclusiveMaximum` booleans to numeric bounds.
+3. Replace schema-level `example` with `examples`.
+4. Re-run the document through a 3.1 linter, then regenerate any client code.
+5. Add a test that feeds the null case through the generated client; that is the only way to prove the rewrite took.
+
+## Frequently asked questions
+
+### What replaced nullable: true in OpenAPI 3.1?
+
+A type array that includes `null`, for example `type: [string, "null"]`. OpenAPI 3.1 uses JSON Schema 2020-12, which has no `nullable` keyword.
+
+### Does nullable: true still work in a 3.1 document?
+
+No. It is an unknown keyword that most 3.1 tooling silently ignores. The document still parses, which is exactly why stale `nullable` lines survive migrations: nothing fails until a null response reaches a generated client.
+
+### How do I make a field nullable and still restrict it to an enum?
+
+Keep the type array and add `null` to the enum list: `type: [string, "null"]` with `enum: [paid, refunded, null]`.
+
+### Is OpenAPI 3.1 a breaking change for existing 3.0 documents?
+
+For simple object schemas it is close to compatible, but nullable handling, exclusive bounds, `example`, and license fields all differ. Anything generating types or validating responses should be re-tested after the version string changes.

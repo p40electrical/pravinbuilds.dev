@@ -1,0 +1,128 @@
+---
+title: "Reverse-Engineering Legacy REST APIs into OpenAPI 3.1 Specs in 5 Minutes"
+description: "Infer an OpenAPI 3.1 document from captured JSON responses: merged schemas, required-field intersection, nullable type arrays, and where inference stops."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["json-to-openapi", "json-formatter"]
+tags: ["openapi", "json", "api-documentation", "legacy-apis"]
+howToSteps:
+  - "Capture two or three real responses from the endpoint, ideally including an error-free case and one where optional fields are absent."
+  - "Paste them into the generator one response per line so the JSON bodies are merged into a single schema."
+  - "Set the HTTP method, the path template (for example /api/v1/orders/{orderId}), the success status code, and the API title."
+  - "Review the generated required array and nullable type arrays, then correct anything the samples could not prove."
+  - "Copy the YAML into an openapi.yaml file, add security schemes and error responses by hand, and commit it next to the service."
+faqs:
+  - question: "How do I generate an OpenAPI 3.1 spec from a JSON response?"
+    answer: "Capture the response body, infer a JSON Schema from it, and place that schema under the operation's response content for application/json. This tool does the inference and wraps it in a complete 3.1 document with info and paths, so the only manual work left is descriptions, security, and error responses."
+  - question: "How many sample responses do I need for accurate inference?"
+    answer: "Two or three is usually enough to expose nullable fields and optional properties, and roughly five before enum inference has anything to compare. More samples describe the payload you captured, not the contract, so review the output instead of assuming completeness."
+  - question: "Why does the generated spec mark so few fields as required?"
+    answer: "A property is only required when every sample contains it. That is the safest reading of incomplete evidence, but it means one deliberately sparse capture will make the whole payload optional. Use samples from the same success path when you want a strict schema."
+  - question: "Should the inferred schema be committed as-is?"
+    answer: "No. Inference captures types and structure, not intent. Add descriptions, examples, security schemes, 4xx responses, and pagination parameters, and treat the generated schema as a reviewed first draft rather than a generated contract."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A legacy service returns JSON that nobody documented, and the upstream team has moved on. The fastest honest path to a spec is to capture real responses, infer the schema from them, and then review the parts a machine cannot know.
+
+> Generating an OpenAPI 3.1 spec from JSON means inferring a JSON Schema from a captured response: object properties, array items, nullable type arrays, and required fields. Paste the response into this browser-only generator, set the method and path, and copy the YAML — no sample payload leaves the tab.
+
+<ToolCallout slug="json-to-openapi" />
+
+## What "reverse-engineering" an API actually means
+
+There is no way to recover a contract from traffic. What you can recover is a *description*: which fields appeared, what types they held, which ones were sometimes null, and which ones were missing from some responses. That description is exactly what a JSON Schema expresses, and OpenAPI 3.1 embeds JSON Schema directly, so the structural work is mechanical.
+
+Everything else — authentication, idempotency, rate limits, error semantics, pagination — has to come from a human who reads the code, the gateway config, or the support tickets. Inference gets you past the tedious part so you can spend your time on the parts that matter.
+
+## The five-minute workflow
+
+1. **Capture two or three responses.** Use the browser network panel, `curl -s`, or your test fixtures. Include at least one response where optional fields are absent; that is the only way to learn they are optional.
+2. **Paste them one per line.** Each line is parsed as a separate sample and merged. A single pretty-printed body works too, but it carries less evidence.
+3. **Describe the operation.** Set the method, path template, success status, and title. This tool puts the inferred schema under `paths → <method> → responses → <status> → content → application/json`.
+4. **Read the inferred `required` list.** This is the line most likely to be wrong, and the one that will reject real traffic if it is.
+5. **Copy the YAML and finish it by hand.** Add `security`, `components`, `4xx` responses, and descriptions. Commit it next to the service so the next person finds it.
+
+A merged example from three order responses produces a schema with sorted keys, so regenerating after a payload change yields a readable diff instead of a reshuffled file:
+
+```yaml
+data:
+  type: object
+  properties:
+    id:
+      type: string
+    notes:
+      type: [string, "null"]
+    refundedAt:
+      type: string
+      format: date-time
+    status:
+      enum: [paid, refunded]
+  required: [id, status, total, createdAt, customer, lineItems, notes]
+```
+
+## Where inference stops being trustworthy
+
+| Question | What samples can tell you | What you must decide |
+| --- | --- | --- |
+| Is this field ever null? | Yes, if a captured response sent `null` | Whether null is legal or a bug |
+| Is this field required? | Only that it appeared in every sample | Whether the API rejects the request without it |
+| Is this an enum? | Only when values repeat | Whether new values are allowed |
+| Is a string a date? | Format pattern matches | Whether the API parses or just returns text |
+| Which errors exist? | Nothing | Status codes, error body shape, retry rules |
+
+Treat the merge as evidence, not proof. If a field only ever held `"paid"`, that is one observation, not a closed enum — the generator deliberately requires a repeat before it writes an `enum`.
+
+## Three edge cases that break naive inference
+
+### 1. Null is a type, not an empty string
+
+A field that is sometimes null needs an explicit `null` type in OpenAPI 3.1. Writing `type: string` refuses the payload; writing the 3.0 keyword `nullable: true` is not valid in a 3.1 document. The generated schema uses the 3.1 form:
+
+```yaml
+notes:
+  type: [string, "null"]
+```
+
+This is a type array from JSON Schema 2020-12, which OpenAPI 3.1 adopts. Validators that only understand 3.0 will reject it by design.
+
+### 2. One missing field makes a property optional
+
+Given these two captures:
+
+```
+{"id":"ord_1","status":"paid","total":49,"notes":null}
+{"id":"ord_2","status":"paid"}
+```
+
+`notes` and `total` become optional because the second response omitted them. This is the correct reading of the evidence, and it is also how a schema quietly stops catching regressions. Decide which response represents the happy path and merge only those samples when you want a strict contract.
+
+### 3. Arrays of objects with different shapes
+
+An array merges its items across every element in every sample. A list endpoint where the first order has `lineItems: []` and the second has three entries produces one item schema, not two: properties seen anywhere land in `properties`, and properties missing anywhere leave `required`. When an element is a different type entirely — an ID as a string in one response and an integer in another — the field becomes `anyOf` with both branches instead of silently picking one.
+
+## A migration checklist before you commit
+
+- Replace the generated `info.title` and `version` with the real service name and semver.
+- Add `security` and `components.securitySchemes`; inference cannot see your auth headers.
+- Add error responses with their real bodies, even if the body is `{"error":"..."}`.
+- Confirm every `format` the generator added is enforced by the API, not just observed once.
+- Keep the samples next to the spec as fixtures so the inference can be re-run after a deploy.
+
+## Frequently asked questions
+
+### How do I generate an OpenAPI 3.1 spec from a JSON response?
+
+Capture the body, infer a JSON Schema from it, and place that schema under the operation's response content for `application/json`. This generator wraps the result in a complete 3.1 document with `openapi`, `info`, `servers`, and `paths`, so you only add the parts that require human knowledge.
+
+### How many sample responses do I need for accurate inference?
+
+Two or three responses expose nullable fields and optional properties; around five give enum inference something to compare. Beyond that, marginal value comes from *different* cases — an empty list, an absent optional block — rather than more copies of the same payload.
+
+### Why does the generated spec mark so few fields as required?
+
+Because a property is required only when every sample contained it. That is the conservative reading of partial evidence. Merge samples from one success path for a strict schema, or promote fields to `required` manually once you have confirmed the API enforces them.
+
+### Should the inferred schema be committed as-is?
+
+No. Types and structure are mechanical; intent is not. Add descriptions, examples, security schemes, and error responses, and review the diff like any other code change. A spec that lies is worse than no spec, because clients generate code from it.
