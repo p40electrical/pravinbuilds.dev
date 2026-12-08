@@ -35,14 +35,14 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.10",
     "@playwright/test": "^1.50.0",
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "lefthook": "^1.10.0",
+    "lefthook": "^2.2.4",
     "pagefind": "^1.3.0",
-    "typescript": "^5.7.3",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.171.0"
   }
