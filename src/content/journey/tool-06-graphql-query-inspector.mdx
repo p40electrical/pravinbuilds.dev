@@ -28,7 +28,7 @@ Custom input objects and scalars are marked **Needs schema** rather than guessed
 
 The UI keeps the query and variables editors on the left and the output tabs on the right at desktop widths, collapsing to one column on mobile. Share stores the query, variables, indentation, and location preference in the URL hash. The AST and Variables tabs can send their JSON to the [JSON Formatter](/tools/json-formatter), which is the natural next step when a binding preview is too small to read.
 
-No Web Worker was added. The parser makes one pass over the input, caps documents at 1 MB and selection nesting at 128 levels, and typical queries are a few kilobytes. Moving that to a worker would add latency and message-copying overhead without protecting the main thread from anything realistic. The Worker budget is still reserved for file-scale tools such as the HAR converter.
+No Web Worker was added. The parser makes one pass over the input, caps documents at 1,000,000 characters and selection nesting at 128 levels, and typical queries are a few kilobytes. Moving that to a worker would add latency and message-copying overhead without protecting the main thread from anything realistic. The Worker budget is still reserved for file-scale tools such as the HAR converter.
 
 ## The lesson: give every diagnostic one owner
 

@@ -92,11 +92,11 @@ There is no `query` field. The server looks up the hash in its registry. If you 
 
 1. Open **Network**, filter by `graphql`, and reproduce the action.
 2. Select the request. Open **Payload** (Chrome) or **Request** (Firefox).
-3. Use **Copy** or select the whole body. If the panel offers **Copy as fetch**, that also works because the inspector accepts a raw body pasted from the `body:` line.
+3. Use **Copy** or select the whole body. If the panel offers **Copy as fetch**, copy the value after `body:` rather than the entire snippet; the inspector accepts that body string.
 4. Paste into the [GraphQL Query Inspector](/tools/graphql-query-inspector). The mode badge should read **HTTP body** or **URL-encoded**.
 5. Read the **Formatted** tab. Switch to **Variables** to confirm the values the server received, and **AST** when you need exact line and column locations.
 
-If the request is a `GET`, the query lives in the URL. Copy the query string or the full URL; both are accepted. The URL path itself is ignored.
+If the request is a `GET`, the query lives in the URL. Copy the query string or the full absolute URL; both are accepted. The URL path itself is ignored.
 
 ## The escaping traps
 
@@ -109,7 +109,7 @@ The most common failure is double-encoding. Consider a body where `variables` is
 }
 ```
 
-This is valid GraphQL-over-HTTP: the specification permits `variables` as either an object or a JSON-encoded string. The inspector handles both. It parses the inner string before checking types, so `$id` is not reported as missing.
+Some clients send `variables` as a JSON-encoded string instead of an object. The inspector handles both shapes. It parses the inner string before checking types, so `$id` is not reported as missing.
 
 The second trap is a block string. GraphQL block strings use triple quotes and may contain real newlines. A naive line-based extractor splits them in the middle and produces a parse error at the next line. A real lexer consumes the whole block and preserves it, which is why the formatted output can contain multi-line string values without corrupting them.
 

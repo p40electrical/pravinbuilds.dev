@@ -113,7 +113,7 @@ A common shortcut is to count braces or search for `$variable` with a regular ex
 - A variable name inside a comment is not a use.
 - Nested selection sets require a stack or recursion; a flat regex has neither.
 
-The parser here tokenizes first, then builds nodes with an explicit depth cap. That makes the expensive operations predictable: one pass over the input, one array of tokens, and a recursion limit of 128 selection levels. The 1 MB input ceiling stops a pathological paste before it becomes a memory problem.
+The parser here tokenizes first, then builds nodes with an explicit depth cap. That makes the expensive operations predictable: one pass over the input, one array of tokens, and a recursion limit of 128 selection levels. The 1,000,000-character input ceiling stops a pathological paste before it becomes a memory problem.
 
 ## The lint rules the tree enables
 

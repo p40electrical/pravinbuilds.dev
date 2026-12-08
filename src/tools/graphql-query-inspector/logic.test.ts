@@ -159,7 +159,7 @@ describe("graphql-query-inspector logic", () => {
     );
   });
 
-  it("tracks fragment usage and warns about an unused fragment", () => {
+  it("tracks fragment usage and reports an unused fragment as an error", () => {
     const query = [
       "query Team { team { ...Header } }",
       "fragment Header on Team { id name }",
