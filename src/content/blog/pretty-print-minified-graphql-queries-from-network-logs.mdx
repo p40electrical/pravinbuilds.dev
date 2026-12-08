@@ -1,0 +1,160 @@
+---
+title: "Pretty-Print Minified GraphQL Queries From Network Logs"
+description: "A 307-byte GraphQL document becomes 379 bytes of readable query. Decode the DevTools payload, keep variables, and avoid the JSON escaping traps."
+pubDate: 2026-12-08
+author: kabir-nair
+relatedTools: ["graphql-query-inspector", "har-to-curl", "json-formatter"]
+tags: ["graphql", "devtools", "debugging", "api"]
+howToSteps:
+  - "Open DevTools, go to Network, reproduce the request, and select the GraphQL call."
+  - "Open the Payload or Request Body panel and copy the whole JSON object, including query, variables, and operationName."
+  - "Paste that object into the GraphQL Query Inspector; it detects the request shape and extracts the query for formatting."
+  - "Compare the formatted query with the variables panel, then copy the readable document into your editor or bug report."
+faqs:
+  - question: "Why is my GraphQL query minified in the Network panel?"
+    answer: "GraphQL clients send the document as a single string to save bytes. Whitespace and commas are insignificant to the parser, so Apollo Client, urql, and hand-written fetch calls often send one long line with no line breaks. The server parses it the same way."
+  - question: "Can I format a persisted query that only sends a hash?"
+    answer: "No. A persisted query request contains extensions.persistedQuery.sha256Hash and operationName, but not the document text. You need the original query from your source code or the build artifact that registered the hash; no formatter can recover it from the hash alone."
+  - question: "How do I keep the variables when I reformat a query?"
+    answer: "Copy the entire request body rather than only the query string. The inspector reads query, variables, and operationName together, then shows the extracted variables separately so you can check the exact values that produced the response."
+  - question: "Does reformatting change what the server receives?"
+    answer: "No. GraphQL treats whitespace, commas, and comments as ignored tokens. Reformatting changes only presentation. Reordering fields or arguments can change selection order, but the formatter preserves the order it parsed."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A minified GraphQL query is the same document with ignored whitespace removed, so you can reformat it without changing behavior. Copy the whole request body from DevTools, not just the query string, so the variables and operation name survive the round trip. A 307-byte query document inside a 410-byte sample request expands to 379 bytes of readable GraphQL while keeping all 11 fields, two fragments, and three variable bindings.
+
+<ToolCallout slug="graphql-query-inspector" />
+
+## Why the Network panel shows one long line
+
+GraphQL's grammar treats spaces, tabs, newlines, commas, and comments as insignificant. A client can send this:
+
+```graphql
+query TeamOverview($teamId: ID!, $limit: Int = 10) { team(id: $teamId) { ...TeamHeader members(first: $limit) { nodes { ...MemberCard } } } } fragment TeamHeader on Team { id name } fragment MemberCard on User { id name }
+```
+
+or this:
+
+```graphql
+query TeamOverview($teamId: ID!, $limit: Int = 10) {
+  team(id: $teamId) {
+    ...TeamHeader
+    members(first: $limit) {
+      nodes {
+        ...MemberCard
+      }
+    }
+  }
+}
+
+fragment TeamHeader on Team {
+  id
+  name
+}
+
+fragment MemberCard on User {
+  id
+  name
+}
+```
+
+The server produces the same result. The second version is for humans: it exposes nesting, makes fragment boundaries obvious, and gives reviewers a line number to point at. The first version is what ships because bytes are cheap to remove and the client never needs to read its own query.
+
+There is a second reason the payload looks worse than it is. In the Network panel, the request body is JSON. The query is a JSON string inside that object, so every newline appears as `\n` and every quote as `\"`. Copying the rendered tree often produces an escaped string that no editor will format correctly. Copying the raw payload avoids that.
+
+## The four payload shapes you will meet
+
+GraphQL over HTTP has a small number of common encodings. The inspector detects them automatically because the first characters are enough to tell them apart.
+
+| What you copied | Example start | What the tool does |
+| --- | --- | --- |
+| JSON request body | `{"query":"query Viewer...` | Reads `query`, `variables`, and `operationName` |
+| JSON string | `"query Viewer { ... }"` | Unwraps the string and formats the document |
+| URL-encoded GET | `query=query+Viewer...` | Percent-decodes the parameters, then reads the query |
+| Raw document | `query Viewer { ... }` | Formats it directly; treats the variables box as empty |
+
+A persisted-query request is the one shape that cannot be recovered. It looks like this:
+
+```json
+{
+  "operationName": "TeamOverview",
+  "extensions": {
+    "persistedQuery": { "version": 1, "sha256Hash": "5f2b..." }
+  }
+}
+```
+
+There is no `query` field. The server looks up the hash in its registry. If you control the client, the original document is in the source bundle. If you do not, the request is intentionally opaque and a formatter cannot help.
+
+## Step by step in DevTools
+
+1. Open **Network**, filter by `graphql`, and reproduce the action.
+2. Select the request. Open **Payload** (Chrome) or **Request** (Firefox).
+3. Use **Copy** or select the whole body. If the panel offers **Copy as fetch**, that also works because the inspector accepts a raw body pasted from the `body:` line.
+4. Paste into the [GraphQL Query Inspector](/tools/graphql-query-inspector). The mode badge should read **HTTP body** or **URL-encoded**.
+5. Read the **Formatted** tab. Switch to **Variables** to confirm the values the server received, and **AST** when you need exact line and column locations.
+
+If the request is a `GET`, the query lives in the URL. Copy the query string or the full URL; both are accepted. The URL path itself is ignored.
+
+## The escaping traps
+
+The most common failure is double-encoding. Consider a body where `variables` is itself a string:
+
+```json
+{
+  "query": "query Viewer($id: ID!) { viewer(id: $id) { id } }",
+  "variables": "{\"id\":\"user_42\"}"
+}
+```
+
+This is valid GraphQL-over-HTTP: the specification permits `variables` as either an object or a JSON-encoded string. The inspector handles both. It parses the inner string before checking types, so `$id` is not reported as missing.
+
+The second trap is a block string. GraphQL block strings use triple quotes and may contain real newlines. A naive line-based extractor splits them in the middle and produces a parse error at the next line. A real lexer consumes the whole block and preserves it, which is why the formatted output can contain multi-line string values without corrupting them.
+
+The third trap is a comment. Comments start with `#` and end at a line break. If you paste a query with comments into a formatter that only collapses whitespace, the comment can swallow the rest of the document. The parser here drops comments as ignored tokens and prints the executable document without them.
+
+## What the measured output looks like
+
+The sample request in the tool is a real-shaped Team overview: one operation, two fragments, three variables, one alias, one directive, and 11 fields. Measured with the inspector:
+
+| Metric | Value |
+| --- | --- |
+| Request body (JSON) | 410 bytes |
+| Decoded query document | 307 bytes |
+| Formatted query | 379 bytes |
+| Lines after formatting | 25 |
+| Operations / fragments | 1 / 2 |
+| Fields / maximum depth | 11 / 4 |
+| AST nodes | 43 |
+
+The formatted query is 23% larger than the decoded document, but still smaller than the 410-byte JSON body that wrapped it. The win is not byte count; it is the 25 lines of structure. If you paste the same document into a ticket, the reader gets fragment boundaries and nesting instead of a single 307-character line.
+
+## A checklist before you share the query
+
+- Remove authorization headers and cookies; they are not part of the GraphQL payload, but they are easy to copy by accident.
+- Check the variables for tokens, emails, and internal IDs before pasting into a public issue.
+- Keep `operationName` when the document has more than one operation; without it, servers are allowed to reject the request.
+- Prefer the AST tab when you need to cite a location. Line and column numbers are stable for the exact text you pasted.
+- Re-run the formatted query against your own endpoint only after you understand the variables; formatting is safe, but replaying a mutation is not.
+
+If the query fails before formatting, the parser reports the first unexpected token with a line and column, plus the source line. That is usually enough to spot an unclosed selection set or a missing argument value. For a deeper look at the tree the parser builds, see [what GraphQL AST nodes cost and why linting needs them](/blog/graphql-ast-nodes-linting-cost-analysis). If the request looks valid but the server rejects a value, the [variable type mismatch guide](/blog/debug-graphql-variable-type-mismatches) covers the exact coercion rules.
+
+## Frequently asked questions
+
+### Why is my GraphQL query minified in the Network panel?
+
+GraphQL clients send the document as a single string to save bytes. Whitespace and commas are insignificant to the parser, so Apollo Client, urql, and hand-written `fetch` calls often send one long line. The server parses it identically.
+
+### Can I format a persisted query that only sends a hash?
+
+No. A persisted-query request contains `extensions.persistedQuery.sha256Hash` and `operationName`, but not the document text. You need the original query from your source code or the build artifact that registered the hash.
+
+### How do I keep the variables when I reformat a query?
+
+Copy the entire request body rather than only the query string. The inspector reads `query`, `variables`, and `operationName` together, then shows the extracted variables separately.
+
+### Does reformatting change what the server receives?
+
+No. GraphQL treats whitespace, commas, and comments as ignored tokens. Reformatting changes only presentation. Field and argument order are preserved.

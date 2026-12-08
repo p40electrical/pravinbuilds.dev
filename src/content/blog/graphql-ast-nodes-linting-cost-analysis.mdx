@@ -1,0 +1,164 @@
+---
+title: "GraphQL AST Nodes: What They Cost and Why Linting Needs Them"
+description: "Measured AST node counts for four queries, why a 41-level query formats 9.9× larger, and the lint rules a parser enables that regex cannot."
+pubDate: 2026-12-08
+author: kabir-nair
+relatedTools: ["graphql-query-inspector", "json-formatter", "json-to-openapi"]
+tags: ["graphql", "ast", "performance", "linting"]
+howToSteps:
+  - "Paste a query into the GraphQL Query Inspector and open the AST tab to inspect node kinds and locations."
+  - "Compare the node count with the field count: selection sets, arguments, variables, and type wrappers are nodes too."
+  - "Toggle AST locations off when you need a smaller tree; locations account for most of the JSON size."
+  - "Use the Checks tab for the lint rules that need structure: undefined variables, fragment cycles, and unused fragments."
+faqs:
+  - question: "Why does a query with 11 fields have 43 AST nodes?"
+    answer: "A field is only one node kind. The tree also contains a document node, an operation definition, variable definitions, variable uses, type wrappers, string and integer values, arguments, directives, fragment definitions, fragment spreads, and a selection set for every brace pair. Counting fields undercounts the tree by roughly four times in the sample."
+  - question: "Why is the formatted query larger than the minified input?"
+    answer: "Indentation is repeated on every line. A chain of 41 nested fields adds two spaces per level, so deeper lines carry more whitespace. The 377-byte input in the measurement became 3,739 bytes when formatted, while the token content stayed the same."
+  - question: "Do source locations belong in a serialized GraphQL AST?"
+    answer: "Include them when you need editor diagnostics, error mapping, or stable references in a bug report. Omit them when the AST is only an intermediate representation: in the measured sample, locations increased the JSON from 5,830 to 15,655 bytes, a 2.69× increase."
+  - question: "Can regex replace an AST for GraphQL linting?"
+    answer: "No. Regex cannot balance nested selection sets, distinguish a brace inside a string from a selection boundary, or tell a comment from a field. A lexer and parser handle all three, and they give every node a line and column instead of a character offset you have to map by hand."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A GraphQL AST is a tree of typed nodes, not a list of fields. Every brace pair becomes a `SelectionSet`, every argument becomes an `Argument` with a value node, every `!` becomes a `NonNullType`, and every variable use becomes a `Variable` node. That extra structure is what makes precise linting possible, and it is also why node counts run several times higher than field counts.
+
+<ToolCallout slug="graphql-query-inspector" />
+
+## What the nodes look like
+
+This query:
+
+```graphql
+query Viewer { viewer { id } }
+```
+
+produces seven nodes: `Document`, `OperationDefinition`, `SelectionSet`, `Field`, `SelectionSet`, `Field`, `SelectionSet`. The first field's serialized node includes its location:
+
+```json
+{
+  "kind": "Field",
+  "name": "viewer",
+  "arguments": [],
+  "directives": [],
+  "selectionSet": { "kind": "SelectionSet", "selections": [] },
+  "loc": {
+    "start": 15,
+    "end": 28,
+    "line": 1,
+    "column": 16,
+    "endLine": 1,
+    "endColumn": 29
+  }
+}
+```
+
+`start` and `end` are zero-based character offsets, and `end` is exclusive. `line` and `column` are one-based, which is what an editor gutter expects. `endLine` and `endColumn` point just past the closing brace. Keeping both representations means an error can be highlighted without re-scanning the source.
+
+For the 11-field Team overview sample, the node kinds break down like this:
+
+| Node kind | Count | What it represents |
+| --- | --- | --- |
+| `Document` | 1 | The whole file |
+| `OperationDefinition` | 1 | `query TeamOverview` |
+| `FragmentDefinition` | 2 | `TeamHeader`, `MemberCard` |
+| `SelectionSet` | 7 | One per brace pair |
+| `Field` | 11 | Actual fields, including the alias |
+| `VariableDefinition` | 3 | `$teamId`, `$limit`, `$withTasks` |
+| `Variable` | 6 | Three definitions plus three uses |
+| `NamedType` | 3 | `ID`, `Int`, `Boolean` |
+| `NonNullType` | 2 | `ID!`, `Boolean!` |
+| `Argument` | 3 | `id`, `first`, `if` |
+| `IntValue` | 1 | The default `10` |
+| `Directive` | 1 | `@include` |
+| `FragmentSpread` | 2 | `...TeamHeader`, `...MemberCard` |
+| **Total** | **43** | |
+
+The count is 43, not 11, because fields are the leaves people care about, not the only nodes in the tree. A tool that reports "11 fields" and calls it a day is measuring the output shape, not the document structure.
+
+## Measured node and formatting costs
+
+I ran four documents through the inspector and recorded the output. All values are UTF-8 bytes.
+
+| Query | Query bytes | Formatted bytes | Fields | Selections | AST nodes | Max depth |
+| --- | --- | --- | --- | --- | --- | --- |
+| `query Viewer { viewer { id name } }` | 35 | 47 | 3 | 3 | 7 | 2 |
+| Team overview sample (two fragments) | 307 | 379 | 11 | 13 | 43 | 4 |
+| Paginated feed (three variables) | 225 | 345 | 14 | 14 | 38 | 5 |
+| 41-level nested chain | 377 | 3,739 | 41 | 41 | 84 | 41 |
+
+Two costs stand out.
+
+**Formatting grows with depth, not just length.** The 41-level query is 377 bytes minified and 3,739 bytes formatted, a 9.9× increase. The token content is unchanged; the growth is indentation. Each level adds two spaces to every line below it, so a chain of 41 fields spends roughly 3,360 of those 3,739 bytes on leading spaces alone. The node count only doubles from 43 to 84 because the structure is a chain, not a wide tree.
+
+**Locations are the largest optional field.** Serializing the same trees with and without locations produced:
+
+| Query | AST JSON without locations | With locations | Ratio |
+| --- | --- | --- | --- |
+| Simple viewer | 923 B | 2,264 B | 2.45× |
+| Team overview sample | 5,830 B | 15,655 B | 2.69× |
+| 41-level chain | 64,079 B | 158,351 B | 2.47× |
+
+Every node carries six location numbers plus their keys. For a 43-node tree that is 258 numbers, which is why the option to hide locations cuts the AST tab size by more than half. Keep locations when you are debugging; hide them when you are comparing tree shapes.
+
+## Why regex cannot do this job
+
+A common shortcut is to count braces or search for `$variable` with a regular expression. Both fail on valid GraphQL:
+
+- A `}` inside a string value is not a selection boundary: `{ search(text: "}") { id } }`.
+- A `#` inside a string is not a comment, and a `#` outside one is.
+- A block string can contain braces, quotes, and newlines.
+- A variable name inside a comment is not a use.
+- Nested selection sets require a stack or recursion; a flat regex has neither.
+
+The parser here tokenizes first, then builds nodes with an explicit depth cap. That makes the expensive operations predictable: one pass over the input, one array of tokens, and a recursion limit of 128 selection levels. The 1 MB input ceiling stops a pathological paste before it becomes a memory problem.
+
+## The lint rules the tree enables
+
+Once the tree exists, these checks are local and exact:
+
+| Rule | What it needs from the tree | Why a regex misses it |
+| --- | --- | --- |
+| Undefined variable | Argument value nodes of kind `Variable` vs operation definitions | Must ignore strings, comments, and fragment scopes |
+| Unused variable | Every use, including uses inside spread fragments | A variable can be used only in a fragment |
+| Unused fragment | Spread nodes vs fragment definitions | Spreads can be nested |
+| Fragment cycle | Recursive spread graph | Requires visited/active sets, not text search |
+| Duplicate operation or fragment | Definition names | Names can appear in strings |
+| `operationName` required | Count of operation definitions | Depends on document structure, not text |
+
+The fragment rules are the ones that benefit most. A variable used only inside `MemberCard` is still used by the operation that spreads it. A fragment that spreads itself is a cycle, and a recursive text search would either miss it or loop forever. The inspector walks the graph with an active set, reports the cycle path, and stops at a depth limit.
+
+## What the AST does not prove
+
+Structure is not schema. This tree can tell you that `$teamId` is declared as `ID!` and used once; it cannot tell you whether the `team` field exists, whether it accepts an `id` argument, or whether `Team` has a `name` field. Those checks require the schema, either through introspection or the SDL. The inspector is explicit about that boundary: custom input types are marked **Needs schema**, not "valid."
+
+The same limit applies to field selection. A query can be structurally perfect and still fail validation because it selects a field that does not exist on the type. AST linting catches the mechanical errors cheaply; schema validation catches the semantic ones.
+
+## When to keep the AST
+
+- **Editor diagnostics:** keep locations so errors map to the exact token.
+- **Query comparison:** drop locations and compare node kinds, names, and arguments.
+- **Request size work:** count nodes and depth before and after a refactor; a fragment can reduce repeated selections without changing the response shape.
+- **Bug reports:** paste the AST tab when a reviewer needs to see structure without reading minified text.
+
+If you are formatting a query copied from DevTools, the [network-log guide](/blog/pretty-print-minified-graphql-queries-from-network-logs) covers the extraction step. If the tree is valid but a value is rejected, the [variable type mismatch guide](/blog/debug-graphql-variable-type-mismatches) covers the binding rules. The [API tools category](/tools/category/api) lists the rest of the request-debugging utilities.
+
+## Frequently asked questions
+
+### Why does a query with 11 fields have 43 AST nodes?
+
+A field is one node kind. The tree also contains a document node, an operation definition, variable definitions and uses, type wrappers, values, arguments, directives, fragment definitions, spreads, and a selection set per brace pair. Counting fields undercounts the tree by roughly four times in the sample.
+
+### Why is the formatted query larger than the minified input?
+
+Indentation repeats on every line. A chain of 41 nested fields adds two spaces per level, so deeper lines carry more whitespace. The measured 377-byte input became 3,739 bytes, while the token content stayed the same.
+
+### Do source locations belong in a serialized GraphQL AST?
+
+Include them for editor diagnostics, error mapping, and stable bug-report references. Omit them when the AST is only an intermediate representation: in the sample, locations grew the JSON from 5,830 to 15,655 bytes.
+
+### Can regex replace an AST for GraphQL linting?
+
+No. Regex cannot balance nested selection sets, distinguish a brace inside a string from a selection boundary, or tell a comment from a field. A lexer and parser handle all three and assign line and column numbers.

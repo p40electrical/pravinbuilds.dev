@@ -1,0 +1,161 @@
+---
+title: "Debug GraphQL Variable Type Mismatches Before the Server Does"
+description: "Why Int rejects 2147483648, ID needs strings for big values, and a single value becomes a list. A practical binding table for GraphQL variables."
+pubDate: 2026-12-08
+author: kabir-nair
+relatedTools: ["graphql-query-inspector", "json-formatter", "har-to-curl"]
+tags: ["graphql", "variables", "type-safety", "api"]
+howToSteps:
+  - "Copy the operation's variable definitions and the variables JSON from the failing request."
+  - "Paste both into the GraphQL Query Inspector and open the Checks tab."
+  - "Compare each row's declared type with the provided value; fix missing required values and scalar mismatches first."
+  - "Treat list coercion and custom input types separately: one is legal coercion, the other needs schema introspection."
+faqs:
+  - question: "Why does GraphQL reject 2147483648 for an Int variable?"
+    answer: "GraphQL Int is a signed 32-bit integer, so the valid range is -2147483648 to 2147483647. JavaScript can represent larger numbers exactly up to 2^53, but a spec-compliant GraphQL server rejects anything outside the 32-bit range. Use Float, String, or a custom scalar for larger values."
+  - question: "Can I send a number for an ID variable?"
+    answer: "Yes, GraphQL ID input accepts either a string or an integer. Use a string for identifiers that exceed JavaScript's safe integer range. A JSON number above 9007199254740991 loses precision before the request is sent, so the server may receive a different ID than you intended."
+  - question: "Is passing one value where a list is expected an error?"
+    answer: "No. GraphQL list input coercion wraps a single value into a one-item list. If the variable is [String!]! and you send \"graphql\", the server receives [\"graphql\"]. The inspector flags this as a coercion warning, not an error, because it is valid but often accidental."
+  - question: "Why can't the tool validate my custom input object?"
+    answer: "An input object's fields and required flags are defined in the server schema, not in the query document. Without introspection or the SDL, the tool can only check that the value is present. It marks the binding as needing a schema instead of pretending the shape is valid."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+GraphQL variables are validated against the types declared in the operation, before the resolver runs. Most failures come from four mismatches: a number outside the 32-bit `Int` range, a string sent where a boolean or number is expected, a missing non-null value, or a custom input object the query cannot describe. Checking those four cases against the variables JSON catches the error before it reaches the server.
+
+<ToolCallout slug="graphql-query-inspector" />
+
+## The error the server would have sent
+
+A spec-compliant GraphQL server rejects a bad variable with a validation error and does not execute the operation. The wording varies by implementation, but the shape is stable:
+
+```text
+Variable "$limit" got invalid value 2147483648; Int cannot represent non 32-bit signed integer value: 2147483648
+Variable "$enabled" got invalid value "true"; Boolean cannot represent a non boolean value: "true"
+Variable "$id" of required type "ID!" was not provided.
+```
+
+These are request errors, not resolver errors. No database query runs. That is useful: a variable check is cheaper than reproducing the mutation.
+
+## The binding table
+
+Here is how the built-in GraphQL input types treat common JSON values. The inspector applies the same rules locally.
+
+| Declared type | JSON value | Result | Reason |
+| --- | --- | --- | --- |
+| `Int!` | `5` | OK | Inside the signed 32-bit range |
+| `Int!` | `2147483648` | Error | One above the maximum `Int` |
+| `Int!` | `"5"` | Error | Strings are not coerced to `Int` |
+| `Float` | `3` | OK | Integer input is accepted for `Float` |
+| `String!` | `42` | Error | No numeric-to-string coercion |
+| `Boolean!` | `"true"` | Error | Strings are not booleans |
+| `ID!` | `"user_42"` | OK | String form of an ID |
+| `ID!` | `9007199254740993` | Error | Unsafe JavaScript integer; send a string |
+| `[String!]!` | `"graphql"` | Coerced | Single value becomes a one-item list |
+| `UserInput!` | `{ "email": "..." }` | Unchecked | Field shape lives in the schema |
+| `String` | omitted | OK | Nullable variable receives `null` |
+| `String!` | omitted | Error | Non-null with no default value |
+
+The two rows people misread most often are `ID` and `[String!]!`.
+
+`ID` accepts an integer, which is why `{"id": 42}` works for many APIs. The problem is JavaScript itself: `9007199254740993` cannot be represented exactly as a double, so `JSON.parse` turns it into `9007199254740992` before GraphQL sees it. Sending the same value as the string `"9007199254740993"` avoids the loss. The inspector flags unsafe integers rather than silently accepting the rounded value.
+
+`[String!]!` accepts a bare string because GraphQL's list input coercion wraps non-list values. That is legal, not a type error. It is still worth flagging: a client that meant to send three tags but sent one string will succeed with a one-item list and produce the wrong query result. The inspector calls this **Coerced**, not **OK**, so the behavior is visible.
+
+## Missing is not the same as null
+
+A non-null variable with no default must be provided. A non-null variable with a default is optional, because the default fills the gap:
+
+```graphql
+query Feed($limit: Int! = 10, $after: String) {
+  feed(limit: $limit, after: $after) {
+    id
+  }
+}
+```
+
+For this operation, `$limit` is optional (`Int!` with a default) and `$after` is optional (`String` is nullable). Sending `{}` is valid. Sending `{"limit": null}` is not, because `null` is an explicit value and `Int!` rejects it. The inspector distinguishes the two cases in the binding table: **not provided** versus **null, but Int! is non-null**.
+
+The same distinction explains why a nullable variable with no default is not an error when omitted. The server binds it to `null`. If the resolver requires a value, that is a schema design problem, not a transport error.
+
+## Lists, nested lists, and item types
+
+List checking is recursive, so `[Int!]!` validates every item and rejects a `null` inside the list. Two details matter:
+
+- A single value is wrapped into a one-item list. This applies at any nesting level.
+- The item type still has to match. `[Int!]!` with `["1", "2"]` fails because the items are strings, even though the outer value is an array.
+
+When the variable type is a custom input object, the tool stops at the boundary and says it needs a schema. It does not guess that `email` is required or that `role` is an enum. That restraint is deliberate: a false "valid" is worse than an explicit "unchecked."
+
+## The three variable sets that cause confusion
+
+A GraphQL request has three different sets of variable names, and they can disagree:
+
+1. **Declared** in the operation: `query Feed($limit: Int!)`.
+2. **Used** in arguments or directives: `feed(limit: $limit)`, `@include(if: $withTasks)`.
+3. **Provided** in the variables JSON: `{"limit": 5, "extra": true}`.
+
+The inspector compares all three:
+
+- **Used but not declared** is an error. The document fails validation with `Variable "$x" is not defined`.
+- **Declared but not used** is an error under the `NoUnusedVariables` rule. Remove it from the operation.
+- **Provided but not declared** is a warning. The GraphQL specification ignores extra variables, but some servers and gateways reject them, and they make the request harder to audit.
+
+A variable used only inside a fragment counts as used, because fragments are expanded into the operation that spreads them. That is why the tool resolves fragment spreads before counting uses; otherwise a variable referenced only in a shared fragment would be reported as unused.
+
+## A two-error example, measured
+
+Take this document:
+
+```graphql
+query Page($limit: Int!, $enabled: Boolean!) {
+  feed(limit: $limit, on: $enabled) {
+    id
+  }
+}
+```
+
+and these variables:
+
+```json
+{ "limit": 2147483648, "enabled": "true" }
+```
+
+The inspector reports two errors, one per binding:
+
+| Variable | Type | Provided | Result |
+| --- | --- | --- | --- |
+| `$limit` | `Int!` | `2147483648` | Error: outside signed 32-bit range |
+| `$enabled` | `Boolean!` | `"true"` | Error: expected Boolean, got string |
+
+Both values look plausible in JavaScript. Neither survives GraphQL's input coercion. Fixing them is a one-line change: use a smaller page size or a `Float`/custom scalar, and send `true` instead of `"true"`.
+
+## Fix order that avoids rework
+
+1. Fix **missing required** values first; they block the request before any value is checked.
+2. Fix **scalar mismatches** next; they are unambiguous.
+3. Review **list coercion** warnings; decide whether the single value was intentional.
+4. Review **undeclared** values; remove leftovers from a previous operation.
+5. Only then investigate **custom input types** against the schema.
+
+The inspector keeps the formatted query visible while you fix variables, so a typo in the operation does not erase the variable context. If the request came from DevTools, the [network-log formatting guide](/blog/pretty-print-minified-graphql-queries-from-network-logs) shows how to extract both halves from the payload. For the tree behind the checks, see [GraphQL AST nodes and their cost](/blog/graphql-ast-nodes-linting-cost-analysis).
+
+## Frequently asked questions
+
+### Why does GraphQL reject 2147483648 for an Int variable?
+
+GraphQL `Int` is a signed 32-bit integer, so the valid range is `-2147483648` to `2147483647`. JavaScript can represent larger numbers exactly up to 2^53, but a spec-compliant GraphQL server rejects anything outside the 32-bit range.
+
+### Can I send a number for an ID variable?
+
+Yes, GraphQL `ID` input accepts a string or an integer. Use a string for identifiers above `9007199254740991`, because a JSON number that large loses precision before the request is sent.
+
+### Is passing one value where a list is expected an error?
+
+No. GraphQL list input coercion wraps a single value into a one-item list. The inspector flags it as a coercion warning because it is valid but often accidental.
+
+### Why can't the tool validate my custom input object?
+
+An input object's fields and required flags live in the server schema, not in the query document. Without introspection or the SDL, the tool marks the binding as needing a schema instead of guessing.
