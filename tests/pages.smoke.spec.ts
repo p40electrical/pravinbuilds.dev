@@ -8,6 +8,7 @@ const routes = [
   "/tools/curl-to-javascript-fetch",
   "/tools/har-to-curl",
   "/tools/json-to-openapi",
+  "/tools/graphql-query-inspector",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -15,12 +16,16 @@ const routes = [
   "/blog/reverse-engineer-legacy-rest-api-openapi-3-1",
   "/blog/openapi-3-0-vs-3-1-nullable",
   "/blog/document-third-party-webhooks-openapi",
+  "/blog/pretty-print-minified-graphql-queries-from-network-logs",
+  "/blog/debug-graphql-variable-type-mismatches",
+  "/blog/graphql-ast-nodes-linting-cost-analysis",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
   "/journey/tool-03-har-to-curl",
   "/journey/tool-04-json-to-openapi",
   "/journey/tool-05-cors-preflight-tester",
+  "/journey/tool-06-graphql-query-inspector",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -61,6 +66,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-formatter",
       "/tools/har-to-curl",
       "/tools/json-to-openapi",
+      "/tools/graphql-query-inspector",
       "/blog/export-chrome-har-and-replay-with-curl",
     ]) {
       await page.goto(route);

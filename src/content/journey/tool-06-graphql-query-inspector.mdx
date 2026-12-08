@@ -1,0 +1,56 @@
+---
+title: "Tool #6 / 100: A GraphQL Inspector That Checks Variables Locally"
+description: "Ship log for a query formatter with request-body decoding, an AST viewer, and binding checks for Int limits, IDs, lists, and fragments."
+pubDate: 2026-12-08
+author: kabir-nair
+toolNumber: 6
+relatedTools: ["graphql-query-inspector", "json-formatter", "cors-preflight-tester"]
+---
+
+Tool #6 is live: [GraphQL Query & Variables Inspector](/tools/graphql-query-inspector).
+
+Most GraphQL formatters stop at whitespace. That is useful when a Network panel gives you a 300-character line, but it leaves the harder questions unanswered: which operation is selected, which variables are declared but missing, and why the server rejected a value that looks fine in JavaScript. This tool does the formatting and then keeps going, using the parsed tree to check variables, fragments, and operation names.
+
+## What shipped
+
+The input side accepts four shapes without asking which one you have: a raw GraphQL document, a GraphQL-over-HTTP JSON body with `query`, `variables`, and `operationName`, a URL-encoded GET request, or a JSON string containing a query. The mode badge reports which decoder ran. A persisted-query body that only contains a SHA-256 hash is rejected with an explanation, because there is no document to format.
+
+The parser is a hand-written lexer and recursive-descent parser. It handles block strings, escapes, comments, commas as ignored tokens, and type wrappers. The printer emits a stable two-space format with optional four-space or tab indentation. The AST tab serializes every node with zero-based offsets and one-based line and column numbers; the locations toggle removes the location objects when the tree is only being used for comparison.
+
+The analysis layer reports:
+
+- Operations with type, name, line, field count, depth, aliases, directives, and fragment spreads.
+- Fragments with their type condition, use sites, and unused status.
+- Variable bindings against the variables JSON: missing required values, `Int` outside the signed 32-bit range, `Float`, `String`, `Boolean`, and `ID` mismatches, non-null violations, list item checks, and single-value list coercion.
+- Undefined variables, unused variables, undeclared variables, unknown fragments, fragment cycles, duplicate operations or fragments, and a missing `operationName` when more than one operation exists.
+
+Custom input objects and scalars are marked **Needs schema** rather than guessed at. Built-in scalars and lists are checked exactly. Diagnostics are capped at 100 and bindings at 200 so a hostile or accidental paste cannot lock the tab.
+
+The UI keeps the query and variables editors on the left and the output tabs on the right at desktop widths, collapsing to one column on mobile. Share stores the query, variables, indentation, and location preference in the URL hash. The AST and Variables tabs can send their JSON to the [JSON Formatter](/tools/json-formatter), which is the natural next step when a binding preview is too small to read.
+
+No Web Worker was added. The parser makes one pass over the input, caps documents at 1,000,000 characters and selection nesting at 128 levels, and typical queries are a few kilobytes. Moving that to a worker would add latency and message-copying overhead without protecting the main thread from anything realistic. The Worker budget is still reserved for file-scale tools such as the HAR converter.
+
+## The lesson: give every diagnostic one owner
+
+The first draft reported unused variables twice. One pass built the operation summary and added an `unused-variable` diagnostic for any declaration with zero uses. A later pass built the binding table and added the same diagnostic again, because the binding row knew the same fact. Both passes were correct in isolation. Together they produced two identical warnings for one declaration:
+
+```text
+[WARNING] line 1, column 21: Variable "$unused" is declared but never used in this operation.
+[WARNING] line 1, column 21: Variable "$unused" is declared but never used in this operation.
+```
+
+The sample request has no unused variables, so the first end-to-end run looked clean. The duplicate only appeared in a test fixture that declared `$unused` deliberately. That is the useful part of the story: a happy-path sample cannot catch a rule that fires twice, because the rule never fires at all.
+
+The fix was not to deduplicate the diagnostics array at the end. That would have hidden the ownership problem and made severity changes ambiguous. Instead, each rule got exactly one owner: document and operation rules live in the analysis pass, binding rules live in the binding builder, and the binding builder no longer emits document-level warnings. The binding table still shows the zero-use count because it reads the use map, but it does not write the diagnostic. A test now asserts that a query with one unused variable produces one `unused-variable` entry, not two.
+
+There is a related decision in the same area. Unused variables and unused fragments are reported as errors, not warnings, because the GraphQL validation rules `NoUnusedVariables` and `NoUnusedFragments` reject them on a spec-compliant server. Extra variables in the JSON are a warning, because the specification permits servers to ignore them. The distinction matters when the tool is used as a pre-flight check: an error should mean the request will fail, and a warning should mean it might be rejected or is merely untidy.
+
+## Limits worth stating
+
+The inspector validates structure and built-in scalar bindings, not the schema. It cannot tell you that `team` is not a field on `Query`, that `Team.name` was renamed, or that `UserInput.email` is required. Those checks need introspection or the SDL, and pretending otherwise would produce confident false positives.
+
+It also cannot recover a persisted query from its hash, cannot execute a query, and cannot see server-side coercion rules that differ from the specification. If a gateway rewrites variables before validation, the tool sees only what the client sent.
+
+## Progress
+
+6 of 100 tools shipped, each with a companion guide and a journey log. The bundle for this one is three guides: formatting a minified query from Network logs, debugging variable type mismatches, and understanding what AST nodes cost. The tool is the start of a small API-debugging cluster alongside the CORS tester, the cURL converters, and the JSON formatter. Next up is whatever the queue claims, with the same rule as always: if the tool cannot explain a failure better than the server's own error message, it is not worth shipping.
