@@ -10,6 +10,14 @@ const SITE_URL = process.env.SITE_URL || "https://pravinbuilds.dev";
 export default defineConfig({
   site: SITE_URL,
   output: "static",
+  markdown: {
+    shikiConfig: {
+      themes: {
+        light: "github-light",
+        dark: "github-dark",
+      },
+    },
+  },
   integrations: [
     react(),
     mdx(),

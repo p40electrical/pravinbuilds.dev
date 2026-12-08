@@ -1,0 +1,165 @@
+---
+title: "How to Document Undocumented Third-Party Webhooks with OpenAPI 3.1"
+description: "Document third-party webhooks in OpenAPI 3.1: webhooks section templates, signature headers, retry semantics, and the delivery details bodies miss."
+pubDate: 2026-12-07
+author: kabir-nair
+relatedTools: ["json-to-openapi", "json-formatter"]
+tags: ["openapi", "webhooks", "api-documentation", "integrations"]
+howToSteps:
+  - "Capture two or three real webhook deliveries from the provider, with their full body and headers, using a request bin you control."
+  - "Infer the payload schema from those captured bodies, then move it under a top-level webhooks entry instead of paths."
+  - "Document the signature header, the timestamp tolerance, and the retry policy in the webhook's description so the next reader does not have to find them in a support article."
+  - "Add the delivery-level properties the body omits, such as event type, delivery id, and retry attempt, and state which of them are idempotency keys."
+  - "Publish the document next to your integration code and test it against a replayed delivery."
+faqs:
+  - question: "What is the difference between paths and webhooks in OpenAPI 3.1?"
+    answer: "paths describes endpoints your server exposes that clients call. A top-level webhooks entry describes a request your server receives from a provider, where your server is the consumer rather than the producer of the API. The payload shape and security model are usually different, which is why keeping webhooks in paths misleads code generators."
+  - question: "How do I document webhook signature verification?"
+    answer: "Describe the signature header as a required header parameter with a short description of the scheme and the timestamp tolerance, and link to the provider's signing algorithm. The schema cannot verify a signature, but it can tell an implementer that skipping verification is a bug."
+  - question: "Should I document retry behaviour in an OpenAPI document?"
+    answer: "Yes, in the webhook description and in a structured extension if your tooling supports it. Retries, backoff windows, and at-least-once delivery change how the receiver must behave, and they are the details most often lost when integrations are handed to a new team."
+  - question: "How do I model a webhook body that has several event types with different shapes?"
+    answer: "Model the envelope once and use anyOf on the payload field for the event variants, or define one schema per event and reference it from a discriminator on the event type field. A single flat schema with every possible field marked optional will parse, but it will not tell a receiver which fields arrive together."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Third-party webhooks are the least documented part of most integrations: the provider publishes a page with one sample payload, and your code ends up encoding the rest.
+
+> Documenting a third-party webhook in OpenAPI 3.1 means describing an inbound request under the top-level `webhooks` section: the payload schema, the signature headers, the retry semantics, and the delivery properties the body does not carry. Infer the payload from captured deliveries, then add the operational details that a schema cannot prove.
+
+<ToolCallout slug="json-to-openapi" />
+
+## Why webhooks do not belong in paths
+
+`paths` describes what your server offers. A provider webhook is the opposite direction: a request your server must accept, authenticate, deduplicate, and acknowledge quickly. Putting it in `paths` produces client generators that publish an endpoint your server never exposes, and it hides the operations that matter — verifying a signature, deduplicating by delivery id, and returning a 2xx before doing slow work.
+
+OpenAPI 3.1 added a top-level `webhooks` object for exactly this case. It is a map of webhook names to path items, so the schema machinery is identical to `paths` and the direction is explicit.
+
+## A reusable webhooks section
+
+```yaml
+openapi: 3.1.0
+info:
+  title: Acme Payments — inbound events
+  version: 1.0.0
+webhooks:
+  paymentSucceeded:
+    post:
+      summary: Acme sends this when a payment settles
+      description: >
+        Delivered at least once, retried with exponential backoff for up to 24 hours.
+        Verify the Acme-Signature header against the raw request body before parsing it.
+        Store the delivery id and ignore repeats.
+      parameters:
+        - name: Acme-Signature
+          in: header
+          required: true
+          description: HMAC-SHA256 of the timestamp and raw body, hex encoded.
+          schema:
+            type: string
+        - name: Acme-Delivery-Id
+          in: header
+          required: true
+          description: Stable per delivery; use it as the idempotency key.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                event:
+                  type: string
+                  enum: [payment.succeeded, payment.refunded]
+                data:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    amount:
+                      type: integer
+                    currency:
+                      type: string
+                    createdAt:
+                      type: string
+                      format: date-time
+                  required: [id, amount, currency, createdAt]
+              required: [event, data]
+      responses:
+        "200":
+          description: Acknowledged. Any non-2xx response triggers a retry.
+```
+
+The response here is counter-intuitive at first: you are documenting a response *you* send, to a provider. That is why `200` means "I have stored the event", not "I have finished processing it".
+
+## Building the payload schema from real deliveries
+
+1. Capture three deliveries with a request bin, including one where optional fields are missing.
+2. Paste the bodies into the [JSON to OpenAPI generator](/tools/json-to-openapi) one per line to merge them into a single schema.
+3. Move the inferred `schema` object under `webhooks → <event> → post → requestBody`.
+4. Review `required`: a field missing from one delivery is optional, and a field that is sometimes `null` becomes a 3.1 type array.
+
+Inference gives you the body. The parts it cannot see are the ones that break integrations:
+
+| Detail | In the body? | Where to document it |
+| --- | --- | --- |
+| Signature header and algorithm | No | `parameters` with a description |
+| Delivery id for idempotency | Usually a header | `parameters`, marked required |
+| Retry policy and backoff | No | Operation `description` |
+| Ordering guarantees | No | Operation `description` |
+| Event type discriminator | Yes, usually `event` | `enum` on the discriminator field |
+| Expected response codes | No | `responses` |
+
+## Three edge cases worth writing down
+
+### 1. At-least-once delivery means duplicates
+
+A provider that retries will resend an event when your server is slow to acknowledge, and a network partition can duplicate a delivery that was actually received. Document the delivery id as an idempotency key and say plainly that receivers must tolerate repeats. This is the single most common integration bug after signature verification.
+
+### 2. The signature covers the raw body, not the parsed object
+
+Most providers sign a timestamp concatenated with the raw bytes. Re-serialising the parsed JSON changes key order and whitespace and invalidates the signature. The spec cannot enforce byte handling, but the parameter description can say "raw body" so an implementer does not reach for their framework's parsed payload.
+
+### 3. Several event types in one endpoint
+
+If all events arrive at one URL with a shared envelope, use `anyOf` on the payload or one schema per event with a discriminator:
+
+```yaml
+data:
+  anyOf:
+    - $ref: "#/components/schemas/PaymentSucceeded"
+    - $ref: "#/components/schemas/PaymentRefunded"
+  discriminator:
+    propertyName: event
+```
+
+A flat schema where every field is optional is worse than the union: it validates almost anything, so it cannot catch a receiver that assumes `refundedAt` is always present.
+
+## A short publishing checklist
+
+- Every webhook has a `description` covering retries, ordering, and idempotency.
+- Signature and delivery-id headers are `required: true` parameters.
+- The success response documented is the one the provider treats as an acknowledgement.
+- The payload schema is inferred from more than one delivery, with `required` reviewed by hand.
+- A replayed delivery passes your receiver before the document is published.
+
+## Frequently asked questions
+
+### What is the difference between paths and webhooks in OpenAPI 3.1?
+
+`paths` describes endpoints your server exposes for clients. `webhooks` describes inbound requests from a provider, where your server is the consumer. The direction changes the security model and the meaning of every response code.
+
+### How do I document webhook signature verification?
+
+Document the signature header as a required header parameter with the algorithm and the timestamp tolerance in its description. Signatures cannot be validated by a schema, but the document can make verification an explicit part of the contract.
+
+### Should I document retry behaviour in an OpenAPI document?
+
+Yes, in the operation description. Retries and at-least-once delivery dictate idempotency handling in the receiver, and they are exactly the details missing from a provider's single sample payload.
+
+### How do I model a webhook body with several event types?
+
+Model the shared envelope once, then use `anyOf` or a discriminator on the event type field for the variants. A single flat schema with everything optional parses but documents nothing useful.

@@ -6,12 +6,26 @@ const routes = [
   "/tools/category/developer",
   "/tools/category/api",
   "/tools/curl-to-javascript-fetch",
+  "/tools/har-to-curl",
+  "/tools/json-to-openapi",
+  "/tools/graphql-query-inspector",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
+  "/blog/export-chrome-har-and-replay-with-curl",
+  "/blog/reverse-engineer-legacy-rest-api-openapi-3-1",
+  "/blog/openapi-3-0-vs-3-1-nullable",
+  "/blog/document-third-party-webhooks-openapi",
+  "/blog/pretty-print-minified-graphql-queries-from-network-logs",
+  "/blog/debug-graphql-variable-type-mismatches",
+  "/blog/graphql-ast-nodes-linting-cost-analysis",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
+  "/journey/tool-03-har-to-curl",
+  "/journey/tool-04-json-to-openapi",
+  "/journey/tool-05-cors-preflight-tester",
+  "/journey/tool-06-graphql-query-inspector",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -47,7 +61,14 @@ if (!process.env.TOOLS_FILTER?.trim()) {
 
   test("mobile 375px layout has no horizontal overflow", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
-    for (const route of ["/", "/tools/json-formatter"]) {
+    for (const route of [
+      "/",
+      "/tools/json-formatter",
+      "/tools/har-to-curl",
+      "/tools/json-to-openapi",
+      "/tools/graphql-query-inspector",
+      "/blog/export-chrome-har-and-replay-with-curl",
+    ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
         () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -86,5 +107,113 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       document.documentElement.classList.contains("dark"),
     );
     expect(afterDark).toBe(!initiallyDark);
+  });
+
+  test("article code blocks and inline code stay legible in light and dark themes", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    const measureArticleCode = async () =>
+      page.evaluate(() => {
+        const parseRgb = (color: string) => {
+          const match = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+          if (!match) return { r: 0, g: 0, b: 0, a: 0 };
+          return {
+            r: Number(match[1]),
+            g: Number(match[2]),
+            b: Number(match[3]),
+            a: match[4] === undefined ? 1 : Number(match[4]),
+          };
+        };
+
+        const luminance = ({ r, g, b }: { r: number; g: number; b: number }) => {
+          const toLinear = (c: number) => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+        };
+
+        const contrast = (fg: ReturnType<typeof parseRgb>, bg: ReturnType<typeof parseRgb>) => {
+          const l1 = luminance(fg);
+          const l2 = luminance(bg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+
+        const pres = [...document.querySelectorAll("article pre.astro-code")];
+        const inlineCode = document.querySelector("article p code");
+        if (pres.length === 0 || !inlineCode) {
+          throw new Error("Expected pre.astro-code and inline code elements");
+        }
+
+        const blockMetrics = pres.map((pre) => {
+          const blockCode = pre.querySelector("code");
+          if (!blockCode) throw new Error("Expected code inside pre.astro-code");
+          const preStyle = getComputedStyle(pre);
+          const blockCodeStyle = getComputedStyle(blockCode);
+          const preBg = parseRgb(preStyle.backgroundColor);
+          const blockCodeBg = parseRgb(blockCodeStyle.backgroundColor);
+          const effectiveBlockBg = blockCodeBg.a > 0 ? blockCodeBg : preBg;
+          const tokenContrasts = [...pre.querySelectorAll("span")]
+            .filter((span) => span.textContent && span.textContent.trim().length > 0)
+            .map((span) => contrast(parseRgb(getComputedStyle(span).color), effectiveBlockBg));
+
+          return {
+            preBgLum: luminance(preBg),
+            preContrast: contrast(parseRgb(preStyle.color), preBg),
+            blockCodeAlpha: blockCodeBg.a,
+            blockCodePaddingTop: blockCodeStyle.paddingTop,
+            minTokenContrast: Math.min(...tokenContrasts),
+          };
+        });
+
+        const inlineStyle = getComputedStyle(inlineCode);
+        const inlineBg = parseRgb(inlineStyle.backgroundColor);
+        const inlineFg = parseRgb(inlineStyle.color);
+
+        return {
+          isDark: document.documentElement.classList.contains("dark"),
+          blockMetrics,
+          inlineBgAlpha: inlineBg.a,
+          inlineContrast: contrast(inlineFg, inlineBg),
+        };
+      });
+
+    const assertCodeTheme = (
+      metrics: Awaited<ReturnType<typeof measureArticleCode>>,
+      expectedDark: boolean,
+    ) => {
+      expect(metrics.isDark).toBe(expectedDark);
+      for (const block of metrics.blockMetrics) {
+        if (expectedDark) {
+          expect(block.preBgLum).toBeLessThan(0.1);
+        } else {
+          expect(block.preBgLum).toBeGreaterThan(0.8);
+        }
+        expect(block.blockCodeAlpha).toBe(0);
+        expect(block.blockCodePaddingTop).toBe("0px");
+        expect(block.preContrast).toBeGreaterThanOrEqual(10);
+        expect(block.minTokenContrast).toBeGreaterThanOrEqual(3.0);
+      }
+      expect(metrics.inlineBgAlpha).toBeGreaterThan(0);
+      expect(metrics.inlineContrast).toBeGreaterThanOrEqual(10);
+    };
+
+    for (const route of [
+      "/blog/cors-headers-cheat-sheet-express-spring-nginx",
+      "/journey/tool-05-cors-preflight-tester",
+    ]) {
+      await page.goto(route);
+      await page.evaluate(() => localStorage.removeItem("theme"));
+      await page.reload();
+
+      assertCodeTheme(await measureArticleCode(), false);
+
+      await page.getByRole("button", { name: /switch to dark mode/i }).click();
+
+      assertCodeTheme(await measureArticleCode(), true);
+    }
   });
 }
