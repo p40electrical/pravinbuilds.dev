@@ -1,0 +1,138 @@
+---
+title: "Why Your Stripe or GitHub Webhook HMAC Verification Fails (Raw Body Pitfall)"
+description: "Fix webhook HMAC failures caused by parsed instead of raw JSON bodies in Express, Next.js, and FastAPI, with byte-level proof and a local verifier."
+pubDate: 2026-12-08
+author: ananya-iyer
+relatedTools: ["webhook-hmac-verifier", "json-formatter", "json-to-openapi"]
+tags: ["webhooks", "hmac", "security", "api"]
+howToSteps:
+  - "Capture the exact request body your endpoint received before any body parser converts it to an object."
+  - "Paste the body, signing secret, and signature header into the Webhook HMAC Signature Verifier to recompute the expected digest."
+  - "Compare the raw body SHA-256 and byte count with the provider's delivery log; a one-byte difference explains the mismatch."
+  - "If the bytes match but the signature does not, confirm the secret, the digest algorithm, and whether the provider signs a timestamp prefix."
+  - "Fix the handler to verify the raw buffer first, then parse it for business logic."
+faqs:
+  - question: "Why does webhook HMAC verification fail after JSON parsing?"
+    answer: "HMAC covers bytes, not objects. JSON.parse followed by JSON.stringify re-encodes the payload: it removes indentation, normalizes escapes such as \\u00e9 to é, may change number formatting, and can reorder keys. The provider signed the original bytes, so the recomputed digest differs even though the data looks identical."
+  - question: "How do I get the raw body in Express without breaking JSON parsing?"
+    answer: "Register express.raw({ type: 'application/json' }) for the webhook route, verify the signature against the Buffer, then call JSON.parse(req.body.toString('utf8')) yourself. With express.json() you can pass a verify callback, but the buffer is only available inside that callback, so the raw route is easier to reason about."
+  - question: "Does GitHub sign the body with SHA-1 or SHA-256?"
+    answer: "X-Hub-Signature-256 carries a sha256= hex digest of the raw body and is the header to use. X-Hub-Signature is the legacy sha1= variant and should be ignored unless you support old integrations. Both are HMACs over the unmodified body."
+  - question: "Why does a correct signature fail with a Stripe timestamp error?"
+    answer: "Stripe signs the string `${timestamp}.${rawBody}` and your server must reject timestamps outside its tolerance, normally 300 seconds. A matching v1= with a stale t= is a replay-window rejection, not a secret mismatch, so check clock synchronization before rotating keys."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Webhook verification bugs rarely start in the crypto library. They start one layer above it, where a framework quietly converts a byte sequence into an object and throws the original bytes away. This guide shows exactly where that happens and how to prove it in under a minute.
+
+> Webhook HMAC verification fails when your framework hands you a parsed object instead of the bytes the provider signed. GitHub and Stripe both compute the digest over the raw HTTP body, so calling `JSON.stringify` on `req.body` — even with identical data — changes whitespace, escaping, or key order and produces a different signature. Hash the raw buffer.
+
+<ToolCallout slug="webhook-hmac-verifier" />
+
+## Why does JSON.stringify(req.body) change the signature?
+
+HMAC-SHA256 is a function of a secret and a byte string. It has no concept of JSON, field names, or semantic equality. Two byte strings that parse to the same object are still two different messages.
+
+Here is one small event payload measured three ways. Every digest below was recomputed over the literal bytes shown, using the same demo secret:
+
+<div className="overflow-x-auto">
+
+| Body variant | Bytes | SHA-256 of body | HMAC-SHA256 |
+| --- | --- | --- | --- |
+| Compact JSON as sent | 142 | `d897e76b…fdff6e43` | `d73b6ef5…9281c4659` |
+| Same data, 2-space indent | 201 | `6acb0371…3a3cfe071` | `d6ac5b15…f36439d95` |
+| Compact JSON plus `\n` | 143 | `b8f62a54…a6b676a` | `5f82ef62…305c0864` |
+
+</div>
+
+One newline is enough. The parsed values are identical in all three rows, but only the first row matches the signature a provider would have sent. This is the entire "raw body pitfall" in one table.
+
+## How does each framework hand you the body?
+
+The fix is always the same shape — read bytes, verify, then parse — but the API differs:
+
+<div className="overflow-x-auto">
+
+| Runtime | What to call | Common mistake |
+| --- | --- | --- |
+| Express | `express.raw({ type: "application/json" })` on the webhook route | Global `express.json()` consumed the body first |
+| Next.js App Router | `await req.text()` before parsing | `await req.json()`, or reading the stream twice |
+| FastAPI | `await request.body()` with no `Body` model | Typed model parameters parse the payload first |
+| Rails | `request.raw_post` | `params` triggers JSON parsing and logs redaction |
+| Go `net/http` | `io.ReadAll(r.Body)` | `json.NewDecoder(r.Body)` consumes the stream |
+| Cloudflare Workers | `await request.text()` | `await request.json()` then re-stringify |
+
+</div>
+
+In Express, the route-scoped pattern below keeps JSON parsing intact for the rest of the app:
+
+```js
+import express from "express";
+import crypto from "node:crypto";
+
+const app = express();
+app.post(
+  "/webhooks/github",
+  express.raw({ type: "application/json" }),
+  (req, res) => {
+    const raw = req.body; // Buffer, byte-for-byte
+    const expected = crypto
+      .createHmac("sha256", process.env.GITHUB_WEBHOOK_SECRET)
+      .update(raw)
+      .digest("hex");
+    const received = (req.get("x-hub-signature-256") ?? "").replace("sha256=", "");
+
+    const ok =
+      received.length === expected.length &&
+      crypto.timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(received, "hex"));
+
+    if (!ok) return res.status(401).send("bad signature");
+    const event = JSON.parse(raw.toString("utf8"));
+    res.status(202).json({ received: event.id });
+  },
+);
+```
+
+Note the order: verify bytes, return early, then parse. If you parse first and verify second, you have already lost the bytes you need.
+
+## Three edge cases that still fail after you fix the parser
+
+### 1. A trailing newline from the tool that produced the request
+
+`curl -d @payload.json` strips newlines. `curl --data-binary @payload.json` preserves them. Editors add a final newline when you save, so signatures generated from a saved file can differ from signatures generated from a shell variable by exactly one byte. Compare byte counts, not visual similarity: 142 bytes versus 143 bytes is a completely different digest.
+
+### 2. Unicode escapes and number normalization
+
+A payload that arrives as `{"name":"caf\u00e9"}` may be stored or logged as `{"name":"café"}`. Both parse to the same string; the UTF-8 bytes differ (6 versus 5 bytes for that value). The same happens with `4200.0` becoming `4200`, `1e3` becoming `1000`, and large integers that lose precision in a JavaScript number. Any re-encoding step can change these, which is why the verifier reports the first differing character index.
+
+### 3. Proxies, compression, and API gateways
+
+A gateway may decompress a body and forward the decoded bytes, add or trim a trailing newline, or re-encode form data. If the signature was computed upstream, verify against the same representation the provider used, which usually means disabling body transformation on the route. Also confirm the body was not truncated by a size limit: a 413 that still reaches your handler with a partial body produces a clean mismatch, not an error.
+
+## How do you prove the body is the problem in under a minute?
+
+1. Add a temporary log of the raw byte length and SHA-256 of the body in your handler.
+2. Send one real delivery, then open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier) and paste that exact body.
+3. Enter the signing secret and the signature header from the provider's delivery log, and select the matching preset.
+4. Compare the report's `rawBody.sha256` and `bytes` with your log. If they differ, your handler is not seeing the provider's bytes. If they match but the verdict is `mismatch`, the secret, algorithm, or signed-prefix rule is wrong.
+5. Fix the handler, replay the same delivery, and confirm `status: "match"` before removing the log line.
+
+The report is JSON, so you can paste it into a ticket or send it to the JSON Formatter when you need to inspect a nested field.
+
+## Frequently asked questions
+
+### Why does webhook HMAC verification fail after JSON parsing?
+
+Because the signature covers the original byte sequence. Parsing and re-serializing changes indentation, escape sequences, and sometimes key order or number format, which changes the digest even when the data is semantically identical.
+
+### How do I get the raw body in Express without breaking JSON parsing?
+
+Mount `express.raw({ type: "application/json" })` only on the webhook route, verify the Buffer, then parse it yourself. Leave `express.json()` for the rest of the application.
+
+### Does GitHub sign the body with SHA-1 or SHA-256?
+
+`X-Hub-Signature-256` is the current sha256= hex header. `X-Hub-Signature` is the legacy SHA-1 variant. Use the 256 header unless you must support an old integration.
+
+### Why does a correct signature fail with a Stripe timestamp error?
+
+Stripe signs `timestamp.body` and expects you to reject old timestamps. A valid `v1=` with an expired `t=` is a replay-window failure, so check the server clock and the tolerance setting rather than the secret.

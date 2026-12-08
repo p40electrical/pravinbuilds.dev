@@ -1,0 +1,172 @@
+---
+title: "How to Test Signed Webhooks Locally Without Exposing Your Machine"
+description: "Sign a test webhook locally, replay it with curl --data-binary, and verify the signature without opening a public tunnel to your laptop."
+pubDate: 2026-12-08
+author: ananya-iyer
+relatedTools: ["webhook-hmac-verifier", "curl-to-javascript-fetch", "har-to-curl"]
+tags: ["webhooks", "hmac", "curl", "local-development", "testing"]
+howToSteps:
+  - "Write the exact webhook body to payload.json with printf so no editor adds a trailing newline."
+  - "Compute the HMAC SHA256 hex digest of that file with openssl using your local test secret."
+  - "Send the request to your local server with curl --data-binary so the bytes are preserved."
+  - "Inspect the response and server log, then paste the same body, secret, and header into the verifier to confirm the expected digest."
+  - "For Stripe-style providers, prepend the timestamp and a dot before hashing, and keep the timestamp inside the replay window."
+faqs:
+  - question: "How do I generate a webhook signature locally?"
+    answer: "Hash the exact request bytes with HMAC-SHA256 and your test secret, then hex-encode the digest. In a shell, printf '%s' \"$BODY\" | openssl dgst -sha256 -hmac \"$SECRET\" -r produces the hex value; prefix it with sha256= for a GitHub-compatible header."
+  - question: "Why use curl --data-binary instead of curl -d?"
+    answer: "curl -d strips newlines from the payload, while --data-binary sends the file byte-for-byte. A signature computed over a file with a trailing newline will not match a request sent with -d, and that one-byte difference is easy to miss."
+  - question: "Do I need ngrok or a public tunnel to test webhooks?"
+    answer: "Not for signature logic. Sign a payload yourself and POST it to localhost; no inbound connection from the internet is required. Tunnels are only useful when you need the provider's own delivery infrastructure, and they expose a public URL to your development machine."
+  - question: "How do I test a Stripe signature locally?"
+    answer: "Build the signed payload as the timestamp, a literal dot, and the raw body. Set t= and v1= in the Stripe-Signature header, keep the timestamp within your tolerance window, and let your handler reject stale values so you also exercise the replay check."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Most webhook signature bugs are testable without a public URL. You do not need a tunnel, a provider account, or a real event: you need the exact bytes, the secret, and a header that matches them.
+
+> To test a signed webhook locally, write the payload to a file, compute HMAC-SHA256 over those exact bytes with your test secret, and POST it to localhost with `curl --data-binary`. No tunnel is required because you control both the sender and the receiver. This exercises raw-body handling, header parsing, timestamp tolerance, and the 401 path.
+
+<ToolCallout slug="webhook-hmac-verifier" />
+
+## Why avoid a public tunnel for signature testing?
+
+A tunnel gives the provider a public URL that reaches your laptop. That is useful for end-to-end delivery tests, but it is a poor first step for signature debugging:
+
+- You cannot choose the body, so you cannot test a specific edge case on demand.
+- Every request traverses the public internet, and the URL is reachable by anyone who learns it.
+- Provider retries can arrive after you have stopped the tunnel, leaving you unsure which delivery caused a failure.
+- Delivery logs show the header, but not necessarily the exact bytes, so a mismatch stays unexplained.
+
+A local `curl` request is deterministic, offline, and repeatable. Use a tunnel only when you specifically need to prove that the provider's delivery pipeline reaches your endpoint.
+
+## What is the shortest reliable local workflow?
+
+**1. Write the body without a trailing newline.**
+
+```bash
+printf '%s' '{"id":"evt_local_1","type":"payment_intent.succeeded","data":{"object":{"amount":4200,"currency":"usd"}}}' > payload.json
+wc -c payload.json   # know the exact byte count
+```
+
+`printf '%s'` writes no newline. If you use an editor, check the byte count afterwards; many editors add one on save.
+
+**2. Compute the signature over the file.**
+
+```bash
+SECRET="whsec_test_local_only"
+SIG="sha256=$(openssl dgst -sha256 -hmac "$SECRET" -r payload.json | cut -d' ' -f1)"
+printf '%s\n' "$SIG"
+```
+
+`-r` prints the digest in coreutils format so `cut` can take the hex field. The resulting header value looks like `sha256=9f2c…`.
+
+**3. Send the exact bytes.**
+
+```bash
+curl -i -X POST http://localhost:3000/webhooks/github \
+  -H "Content-Type: application/json" \
+  -H "X-Hub-Signature-256: $SIG" \
+  --data-binary @payload.json
+```
+
+Expect `202` or `200` from a correct handler. Then repeat the request with a one-character change in the body and no header change; a correct handler returns `401`, and that negative test matters as much as the positive one.
+
+**4. Cross-check the digest in the browser.**
+
+Open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier), paste the file contents, the same secret, and `$SIG`, and confirm `status: "match"`. The report gives you the expected hex and base64 digest plus the raw body SHA-256, which is the value to compare with any server-side log.
+
+## How do you test a Stripe-style timestamped signature?
+
+Stripe signs `${timestamp}.${rawBody}`, not the body alone. In a shell:
+
+```bash
+SECRET="whsec_test_local_only"
+TS=$(date +%s)
+BODY=$(cat payload.json)
+SIGNED="$TS.$BODY"
+V1=$(printf '%s' "$SIGNED" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)
+
+curl -i -X POST http://localhost:4242/webhooks/stripe \
+  -H "Content-Type: application/json" \
+  -H "Stripe-Signature: t=$TS,v1=$V1" \
+  --data-binary @payload.json
+```
+
+Now you can test the replay path deliberately: send the same command with `TS=$(( $(date +%s) - 3600 ))` and the same body. The HMAC will be valid for that older timestamp, and the handler should still return `401` because the timestamp is outside its tolerance. That is the test most teams skip.
+
+## What about running the receiver and signer in one script?
+
+When you want repeatable tests rather than shell history, generate the signature in Node and assert on the response:
+
+```js
+import crypto from "node:crypto";
+
+const secret = "whsec_test_local_only";
+const body = JSON.stringify({ id: "evt_local_1", type: "ping" });
+const signature = crypto.createHmac("sha256", secret).update(body).digest("hex");
+
+const response = await fetch("http://localhost:3000/webhooks/github", {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "x-hub-signature-256": `sha256=${signature}`,
+  },
+  body,
+});
+
+console.log(response.status); // expect 202, then assert 401 with a tampered body
+```
+
+Keep `body` as the exact string you send. Serializing once and signing that same string is the point; signing one object and sending a re-serialized copy is how the raw-body bug gets reintroduced in tests.
+
+## Local signing vs. provider tooling vs. a tunnel
+
+<div className="overflow-x-auto">
+
+| Approach | Public exposure | Can choose exact bytes | Tests replay window | Setup cost |
+| --- | --- | --- | --- | --- |
+| Local `curl` + HMAC script | None | Yes | Yes | One shell command |
+| Provider CLI (`stripe listen`, `gh webhook forward`) | Outbound connection only | No | Indirectly | Install and authenticate CLI |
+| Public tunnel (ngrok, cloudflared) | Public URL to your machine | No | No | Tunnel process and URL management |
+| Browser verifier | None | Yes (paste any body) | Yes, with a chosen timestamp | None |
+
+</div>
+
+Provider CLIs are the right tool for integration testing against real event shapes. Local signing is the right tool for debugging why one specific delivery fails.
+
+## Three edge cases that bite during local testing
+
+### 1. Shell quoting changes the bytes
+
+`BODY=$(cat payload.json)` strips trailing newlines, so the variable and the file can differ. When you pipe the variable into openssl but send the file with `curl`, the two byte strings differ and the signature fails. Pick one representation: either send `--data-binary "$BODY"` after verifying the byte count, or sign the file and send the file.
+
+### 2. Windows line endings
+
+A file saved with CRLF is one byte longer per line than the same file with LF. Signatures computed on Windows and replayed from a Linux container will not match if the file crossed a checkout with line-ending conversion. Check `wc -c` or `xxd | head` before blaming the crypto.
+
+### 3. Content-Type and body parsers
+
+`Content-Type: application/json` triggers `express.json()` and may consume the body before your raw route runs if the middleware order is wrong. Send the header you actually expect in production, then confirm the handler reads raw bytes first. A test that omits `Content-Type` can pass while production fails.
+
+## Frequently asked questions
+
+### How do I generate a webhook signature locally?
+
+Hash the exact request bytes with HMAC-SHA256 and your test secret, then hex-encode the digest. `printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -r` prints the hex value; prefix it with `sha256=` for a GitHub-compatible header.
+
+### Why use curl --data-binary instead of curl -d?
+
+`-d` strips newlines; `--data-binary` sends the file byte-for-byte. A signature over a file with a trailing newline will not match a request sent with `-d`.
+
+### Do I need ngrok or a public tunnel to test webhooks?
+
+No, not for signature logic. Sign a payload and POST it to localhost. Tunnels are for testing the provider's delivery path, and they expose a public URL to your development machine.
+
+### How do I test a Stripe signature locally?
+
+Build the signed payload as `timestamp + "." + rawBody`, send `t=` and `v1=` in the `Stripe-Signature` header, and keep the timestamp inside the tolerance window. Then send an old timestamp with a valid digest to test the replay rejection.
+
+### Where can I confirm the expected digest without writing code?
+
+Paste the body, secret, and header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier); it reports the expected hex and base64 values, the timestamp age, and whether JSON re-serialization changed the signed bytes.

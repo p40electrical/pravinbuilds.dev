@@ -8,6 +8,7 @@ const routes = [
   "/tools/curl-to-javascript-fetch",
   "/tools/har-to-curl",
   "/tools/json-to-openapi",
+  "/tools/webhook-hmac-verifier",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -15,11 +16,15 @@ const routes = [
   "/blog/reverse-engineer-legacy-rest-api-openapi-3-1",
   "/blog/openapi-3-0-vs-3-1-nullable",
   "/blog/document-third-party-webhooks-openapi",
+  "/blog/webhook-hmac-verification-fails-raw-body",
+  "/blog/timing-safe-hmac-verification-node-java",
+  "/blog/test-signed-webhooks-locally",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
   "/journey/tool-03-har-to-curl",
   "/journey/tool-04-json-to-openapi",
+  "/journey/tool-06-webhook-hmac-verifier",
   "/journey/tool-05-cors-preflight-tester",
 ];
 
@@ -61,6 +66,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-formatter",
       "/tools/har-to-curl",
       "/tools/json-to-openapi",
+      "/tools/webhook-hmac-verifier",
       "/blog/export-chrome-har-and-replay-with-curl",
     ]) {
       await page.goto(route);
