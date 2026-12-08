@@ -9,6 +9,7 @@ const routes = [
   "/tools/har-to-curl",
   "/tools/json-to-openapi",
   "/tools/webhook-hmac-verifier",
+  "/tools/graphql-query-inspector",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -19,13 +20,17 @@ const routes = [
   "/blog/webhook-hmac-verification-fails-raw-body",
   "/blog/timing-safe-hmac-verification-node-java",
   "/blog/test-signed-webhooks-locally",
+  "/blog/pretty-print-minified-graphql-queries-from-network-logs",
+  "/blog/debug-graphql-variable-type-mismatches",
+  "/blog/graphql-ast-nodes-linting-cost-analysis",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
   "/journey/tool-03-har-to-curl",
   "/journey/tool-04-json-to-openapi",
-  "/journey/tool-06-webhook-hmac-verifier",
+  "/journey/tool-07-webhook-hmac-verifier",
   "/journey/tool-05-cors-preflight-tester",
+  "/journey/tool-06-graphql-query-inspector",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -67,6 +72,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/har-to-curl",
       "/tools/json-to-openapi",
       "/tools/webhook-hmac-verifier",
+      "/tools/graphql-query-inspector",
       "/blog/export-chrome-har-and-replay-with-curl",
     ]) {
       await page.goto(route);

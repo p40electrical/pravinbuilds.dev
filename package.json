@@ -27,7 +27,7 @@
     "@vite-pwa/astro": "^2.0.5",
     "astro": "^7.4.14",
     "cmdk": "^1.0.4",
-    "lucide-react": "^0.475.0",
+    "lucide-react": "^1.87.0",
     "posthog-js": "^1.215.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
