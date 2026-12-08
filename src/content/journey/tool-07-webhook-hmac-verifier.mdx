@@ -1,13 +1,13 @@
 ---
-title: "Tool #6 / 100: A Webhook HMAC Verifier That Explains the Mismatch"
-description: "Ship log for Tool #6: recomputing GitHub and Stripe signatures with Web Crypto, comparing in constant time, and diagnosing raw-body drift."
+title: "Tool #7 / 100: A Webhook HMAC Verifier That Explains the Mismatch"
+description: "Ship log for Tool #7: recomputing GitHub and Stripe signatures with Web Crypto, comparing in constant time, and diagnosing raw-body drift."
 pubDate: 2026-12-08
 author: ananya-iyer
-toolNumber: 6
+toolNumber: 7
 relatedTools: ["webhook-hmac-verifier", "json-formatter", "cors-preflight-tester"]
 ---
 
-Tool #6 is live: [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier).
+Tool #7 is live: [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier).
 
 Signature debugging usually goes the same way: a delivery fails with a 401, someone checks the secret, redeploys, and the next delivery fails identically. The secret was never the problem. The bytes were.
 
@@ -38,4 +38,4 @@ HMAC is cheap, so there is no Web Worker here: 200 KB of body hashes in a few mi
 
 ## Progress
 
-6 of 100 tools shipped, each with pure Vitest coverage, a companion guide, and this log. This is the first security-focused tool in the workshop, and the first where the JSON report is designed to be pasted into an incident ticket rather than read in the browser.
+7 of 100 tools shipped, each with pure Vitest coverage, a companion guide, and this log. This is the first security-focused tool in the workshop, and the first where the JSON report is designed to be pasted into an incident ticket rather than read in the browser.
