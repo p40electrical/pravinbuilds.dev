@@ -10,6 +10,7 @@ const routes = [
   "/tools/json-to-openapi",
   "/tools/webhook-hmac-verifier",
   "/tools/graphql-query-inspector",
+  "/tools/postman-to-http",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -23,6 +24,9 @@ const routes = [
   "/blog/pretty-print-minified-graphql-queries-from-network-logs",
   "/blog/debug-graphql-variable-type-mismatches",
   "/blog/graphql-ast-nodes-linting-cost-analysis",
+  "/blog/migrate-postman-to-vscode-http-files",
+  "/blog/rest-client-environments-and-secrets",
+  "/blog/plain-text-http-files-vs-postman",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -31,6 +35,7 @@ const routes = [
   "/journey/tool-07-webhook-hmac-verifier",
   "/journey/tool-05-cors-preflight-tester",
   "/journey/tool-06-graphql-query-inspector",
+  "/journey/tool-08-postman-to-http",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -73,7 +78,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-to-openapi",
       "/tools/webhook-hmac-verifier",
       "/tools/graphql-query-inspector",
+      "/tools/postman-to-http",
       "/blog/export-chrome-har-and-replay-with-curl",
+      "/blog/migrate-postman-to-vscode-http-files",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(

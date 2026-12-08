@@ -1,0 +1,167 @@
+---
+title: "Migrating from Postman to Git-Friendly VS Code .http Files"
+description: "Export a Postman collection as v2.1, convert it into .http blocks with folders, auth, and environments, and avoid the traps that break a migration."
+pubDate: 2026-12-08
+author: ananya-iyer
+relatedTools: ["postman-to-http", "har-to-curl", "curl-to-javascript-fetch"]
+tags: ["postman", "vscode", "rest-client", "api-testing", "migration", "git"]
+howToSteps:
+  - "Export the collection from Postman as Collection v2.1 and save the JSON, plus an environment export if you have one."
+  - "Convert the collection into .http blocks, keeping folder paths in the ### headings and enabling variable substitution."
+  - "Paste the generated rest-client.environmentVariables block into VS Code settings and keep secret values in a git-ignored .env file."
+  - "Open the .http file with the REST Client extension, send the login request first, then any request that references its response."
+  - "Review the conversion report for scripts, OAuth2 tokens, and file uploads that need a manual port."
+faqs:
+  - question: "Can VS Code REST Client open a Postman collection directly?"
+    answer: "No. REST Client reads .http or .rest files, not Postman collection JSON. You convert the collection into request blocks, or run the collection with Newman. There is no import menu, which is why a converter that preserves folders and auth is the practical path."
+  - question: "Do Postman tests run in .http files?"
+    answer: "Not as assertions. REST Client has no scripting runtime, so pm.test blocks become comments. Only variable extraction translates: pm.environment.set with pm.response.json() becomes a file variable such as @token = {{Login.response.body.$.token}}."
+  - question: "Where do .http environment variables live in VS Code?"
+    answer: "In VS Code settings under rest-client.environmentVariables, not in a file next to the .http file. The http-client.env.json and http-client.private.env.json files are read by JetBrains HTTP Client and Visual Studio, so a VS Code migration needs the settings block if you want switching to work."
+  - question: "What happens to disabled query parameters during conversion?"
+    answer: "Postman leaves disabled rows inside url.raw even though they are unchecked. A converter should rebuild the query string from url.query and skip disabled entries, then report what it dropped. Otherwise a debug parameter you turned off gets sent again from the .http file."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Moving API calls from Postman into a `.http` file is not a format conversion in the usual sense. Postman stores a tree of requests with inheritance, three variable scopes, and JavaScript hooks. A `.http` file stores blocks of text separated by `###`. The migration is a decision about which of those Postman features you actually need.
+
+> To migrate a Postman collection to VS Code, export it as Collection v2.1, convert each request into an `.http` block separated by `###` with `# @name` labels, move variable values into `rest-client.environmentVariables` in VS Code settings, and keep secrets in a git-ignored `.env` referenced as `{{$dotenv NAME}}`. Folders become comments, not directories.
+
+<ToolCallout slug="postman-to-http" />
+
+## What actually changes?
+
+The two tools share one idea — a named request with a method, URL, headers, and body — and almost nothing else. This is the mapping that matters:
+
+<div className="overflow-x-auto">
+
+| Postman concept | `.http` equivalent | Notes |
+| --- | --- | --- |
+| Collection → folder → request | `###` blocks with folder names in the heading | Flat file; ordering replaces nesting |
+| Request name | `# @name login` | Required before referencing the response |
+| `{{variable}}` | `{{variable}}` | Same syntax, different storage |
+| Environment (collection/env/global) | `rest-client.environmentVariables` or `http-client.env.json` | No per-request scope, but file variables exist |
+| Pre-request script | File variable or `# @prompt name` | No JavaScript runs |
+| Test script | `# Postman test …` comment | No assertion runtime |
+| `pm.response.json().token` | `{{login.response.body.$.token}}` | JSONPath, evaluated on send |
+| Disabled query row | Omitted entirely | Report the drop; Postman's `raw` keeps it |
+| Auth inheritance | Repeated `Authorization` header | Resolve it once, at conversion time |
+| Form-data file upload | multipart body with `< ./file.png` | Put the real file next to the `.http` file |
+
+</div>
+
+## How do you migrate a collection step by step?
+
+**1. Export from Postman as v2.1.** Collection → `⋯` → Export → **Collection v2.1**. The v2.1 schema carries auth objects and body modes that the v1 export flattens away. Export each environment you use as well; without one, every `{{variable}}` arrives empty and you will fill in values by hand.
+
+**2. Convert before you copy.** Run the collection through the [Postman to .http converter](/tools/postman-to-http). It resolves inherited auth, rewrites path variables such as `:orderId` into `{{orderId}}`, and produces six files: the `.http` file, public and private environment files, a VS Code settings block, a `.env`, and a conversion report.
+
+A single request comes out looking like this:
+
+```http
+### Orders / Create order
+# @name CreateOrder
+POST {{baseUrl}}/v1/orders?include=items
+Content-Type: application/json
+Authorization: Bearer {{$dotenv ACCESS_TOKEN}}
+
+{
+  "customer": "Ada Lovelace",
+  "note": "Deliver to café ☕",
+  "items": [{ "sku": "SKU-1", "qty": 2 }]
+}
+```
+
+**3. Put the environment where VS Code looks.** The VS Code REST Client reads environments from settings, not from `http-client.env.json`:
+
+```json
+{
+  "rest-client.environmentVariables": {
+    "$shared": { "apiVersion": "v1" },
+    "dev": { "baseUrl": "https://api.staging.example.com" }
+  }
+}
+```
+
+Switch environments with `Ctrl+Alt+E` (`Cmd+Alt+E` on macOS). `$shared` values are available in every environment, and an environment can override them.
+
+**4. Keep secrets out of the repository.** Add `http-client.private.env.json` and `.env` to `.gitignore` before the first commit. The `.http` file should reference `{{$dotenv ACCESS_TOKEN}}`, never a literal token.
+
+**5. Send the login request first.** Request references only resolve after the named request has run in the current session:
+
+```http
+# @name Login
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/x-www-form-urlencoded
+
+email=ada%40example.com
+&password=correct%20horse%20battery%20staple
+
+###
+
+# Evaluated after Login succeeds
+@accessToken = {{Login.response.body.$.token}}
+
+###
+
+# @name GetCurrentUser
+GET {{baseUrl}}/v1/me
+Authorization: Bearer {{accessToken}}
+```
+
+If you send `GetCurrentUser` first, the unexpanded `{{Login.response.body.$.token}}` text goes on the wire and the server answers 401 — a failure that looks like a bad secret and is really an ordering problem.
+
+## Three edge cases that break naive conversions
+
+### 1. Disabled rows survive in `url.raw`
+
+A Postman export can contain both a `raw` URL with `?verbose=true` and a `query` array where that row is `"disabled": true`. Copying `raw` re-enables a parameter someone deliberately turned off. Rebuild from `query` and confirm the report lists the drop.
+
+### 2. Auth inherited from the collection disappears
+
+Most requests have no `auth` object of their own. If the converter only reads `request.auth`, nine of ten requests lose their `Authorization` header and every call fails with 401. Resolve inheritance — request, then folder, then collection — before writing headers.
+
+### 3. Scripts that build values cannot be converted
+
+`pm.environment.set("orderId", pm.response.json().orders[0].id)` maps cleanly to JSONPath. `pm.response.json().orders.find(o => o.status === "open").id` does not, and neither does `pm.sendRequest`. A converter that silently drops them produces a file that 404s on the next request with no explanation. The report is the deliverable there, not the `.http` file.
+
+## Postman vs VS Code REST Client
+
+<div className="overflow-x-auto">
+
+| | Postman | VS Code REST Client (`.http`) |
+| --- | --- | --- |
+| Storage | Workspace database or cloud | Plain text in the repository |
+| Review in a pull request | Not reviewable | Diff shows added endpoints |
+| Scripts and assertions | Full JavaScript runtime | None; comments only |
+| Environments | Collection, environment, global scopes | Environment plus file variables |
+| Secret handling | Environment variables, often shared | `.env` or settings, filtered by `.gitignore` |
+| Install size | Desktop app with an account | Extension, no account |
+| Binary uploads | File picker | `< ./path` reference on disk |
+| CI | Newman | Not a runner; export to code or use a CLI |
+
+</div>
+
+The honest summary: `.http` files win on reviewability and Git hygiene, and lose on scripting. If your collection is 60 requests with 40 assertions, converting every assertion to a comment costs more than it saves. If your collection is a shared API surface that changes weekly, having it in code review is worth more than the runner.
+
+## Frequently asked questions
+
+### Can VS Code REST Client open a Postman collection directly?
+
+No. REST Client reads `.http` and `.rest` files. There is no import dialog, so conversion or Newman is the only route in.
+
+### Do Postman tests run in .http files?
+
+No. `pm.test` becomes a comment. The one translation that works is variable extraction into a `@name = {{request.response.body.$.path}}` file variable.
+
+### Where do environment variables live for VS Code?
+
+In settings under `rest-client.environmentVariables`. The `http-client.env.json` file belongs to JetBrains HTTP Client and Visual Studio, so keep both if your team uses more than one editor.
+
+### What breaks first after migration?
+
+Request ordering. Response references only resolve after the named request has run, so a file whose login appears at the bottom fails on every derived request until you reorder it.
+
+### Can I keep using Postman and .http files at the same time?
+
+Yes, and it is the low-risk path: convert read-only debugging endpoints into `.http` files for review, keep the scripted collection for CI with Newman, and stop adding new requests to both.

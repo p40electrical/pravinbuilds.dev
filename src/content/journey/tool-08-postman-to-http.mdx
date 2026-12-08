@@ -1,0 +1,58 @@
+---
+title: "Tool #8 / 100: Turning Postman Collections Into .http Files"
+description: "Ship log for Tool #8: a converter that keeps folders, resolves inherited auth, splits secrets out of environments, and explains what it cannot port."
+pubDate: 2026-12-08
+author: ananya-iyer
+toolNumber: 8
+relatedTools: ["postman-to-http", "har-to-curl", "json-formatter"]
+---
+
+Tool #8 is live: [Postman Collection to .http File Converter](/tools/postman-to-http).
+
+A collection export is a graph, not a list. Requests inherit auth from folders and the collection root, variables live in three scopes, bodies switch between five modes, and scripts read from responses that have not happened yet. Flattening that into a plain-text file is mostly a question of deciding what to throw away, loudly.
+
+## What shipped
+
+The converter walks the collection tree and emits one `###` block per request, keeping the folder path in the heading so `Auth / Login` does not collide with a different `Login` in another folder.
+
+Three things it does that a find-and-replace script cannot:
+
+- **Auth inheritance.** A request with no `auth` object inherits from its nearest folder and then from the collection. The walk carries the inherited spec down and resolves it at the leaf, so a collection-level bearer token does not vanish on the nine requests that never mention auth.
+- **Enabled rows only.** Postman exports `url.raw` with disabled query parameters still inside it, and disabled headers as `disabled: true`. The converter rebuilds the query string from `url.query` and drops disabled headers, then lists every dropped parameter in the report. A naive converter silently sends `?debug=true`.
+- **Secrets out of the file.** Values that look like tokens, keys, or passwords go to `http-client.private.env.json`, and the `.http` file references them through `{{$dotenv ACCESS_TOKEN}}` instead of embedding a literal. The generated environment files include the real values so the migration works on the first send.
+
+Bodies map to real `.http` syntax rather than a JSON blob: form-data becomes a multipart body with a fixed boundary and `< ./receipt.png` file references, GraphQL becomes a query plus variables with `X-Request-Type: GraphQL`, urlencoded becomes `key=value` lines with `&` continuations, and raw JSON is pretty-printed only when it still parses.
+
+Scripts are where honesty matters. REST Client has no assertion runtime, so `pm.test` blocks become `# Postman test expects status 200` comments instead of fake assertions. One pattern does translate exactly: `pm.environment.set("accessToken", pm.response.json().token)` becomes a file variable, `@accessToken = {{Login.response.body.$.token}}`, which REST Client evaluates after you send `Login`. Anything using `pm.response.json().items.find(...)` is reported as needing a manual port, because JSONPath cannot express it.
+
+## The lesson: two sources of truth for one URL
+
+The bug that took the longest was not parsing. It was deciding which URL to trust.
+
+A Postman UUID-style export gives you both `url.raw` and a decomposed `protocol` / `host` / `path` / `query`. They are supposed to agree. They do not always, and the disagreement is invisible until something breaks:
+
+```json
+"url": {
+  "raw": "https://api.example.com/v1/orders?include=items&verbose=true",
+  "query": [
+    { "key": "include", "value": "items" },
+    { "key": "verbose", "value": "true", "disabled": true }
+  ]
+}
+```
+
+`raw` still contains `verbose=true` after a developer unchecks that row. Taking `raw` at face value sends a debug parameter to production; taking `query` always means reimplementing scheme, host, and path assembly for malformed exports. The converter now takes `raw` as the structural source, strips its query string, and rebuilds the query from the enabled rows — and when `query` is absent it keeps `raw` untouched rather than guessing.
+
+The first version of the sample collection had no disabled parameters, so every test passed. The failing case only appeared when I added a deliberately unchecked `verbose=true` row to the example, which is also why the sample exists: a happy-path fixture cannot catch a rule that never fires.
+
+## Limits worth stating
+
+The tool converts structure, not behavior. Postman pre-request scripts, collection-level test scripts, runner iteration data, and OAuth2 token stores live outside the collection JSON, so they are listed as manual ports instead of being silently dropped. Basic auth with variables cannot be base64-encoded at conversion time either — the report tells you to encode it once and set `basicAuth`.
+
+It also does not merge files. One collection becomes one `.http` file plus its environment files; splitting by folder is a decision left to the reader, who knows which endpoints belong together.
+
+## Progress
+
+8 of 100 tools shipped, each with a companion guide and this log.
+
+The bundle for this one is three guides: a migration guide with a Postman-to-REST-Client concept table, a guide to environments and secrets that does not get committed, and an honest comparison of plain-text `.http` files against a full API client. Together they cover the question the tool page cannot: whether the migration is worth doing at all.
