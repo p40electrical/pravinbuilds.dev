@@ -1,4 +1,4 @@
-import { trackToolAction } from "@/lib/analytics";
+import { trackToolAction, trackToolChainStarted, trackToolFavoriteToggled } from "@/lib/analytics";
 import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
 import { sendToTool } from "@/lib/share-state";
 import type { ToolExecution } from "@/lib/tools-loader";
@@ -107,7 +107,11 @@ export function ToolWorkspace({
               aria-pressed={isFavorite}
               aria-label={isFavorite ? "Remove from favorites" : "Pin to favorites"}
               title={isFavorite ? "Pinned to favorites" : "Pin to favorites"}
-              onClick={() => setIsFavorite(toggleFavorite(slug))}
+              onClick={() => {
+                const favorited = toggleFavorite(slug);
+                setIsFavorite(favorited);
+                trackToolFavoriteToggled(slug, favorited);
+              }}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-ink-muted transition-colors hover:border-border-default hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Star
@@ -197,7 +201,10 @@ export function ToolWorkspace({
                 <button
                   key={target.slug}
                   type="button"
-                  onClick={() => sendToTool(target.slug, outputText)}
+                  onClick={() => {
+                    trackToolChainStarted(slug, target.slug);
+                    sendToTool(target.slug, outputText);
+                  }}
                   className="inline-flex h-8 items-center gap-1 rounded-md border border-border-default bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
                 >
                   Send to {target.label}

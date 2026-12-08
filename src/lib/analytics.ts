@@ -1,27 +1,40 @@
-import type { PostHog } from "posthog-js";
+type EventProperties = Record<string, string | number | boolean>;
 
-let posthogClient: PostHog | null = null;
+type PostHogClient = {
+  capture: (event: string, properties?: EventProperties) => void;
+  logger?: {
+    info: (message: string, attributes?: EventProperties) => void;
+  };
+};
 
-export async function initPrivacySafeAnalytics() {
-  if (posthogClient || typeof window === "undefined") return;
-  const key = import.meta.env.PUBLIC_POSTHOG_KEY;
-  if (!key) return;
+function getPostHog() {
+  return (window as Window & { posthog?: PostHogClient }).posthog;
+}
 
-  const { default: posthog } = await import("posthog-js");
-  posthog.init(key, {
-    api_host: import.meta.env.PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
-    autocapture: false,
-    capture_pageview: true,
-    disable_session_recording: false,
-    session_recording: {
-      maskAllInputs: true,
-      maskTextSelector: ".ph-no-capture",
-    },
-  });
-  posthogClient = posthog;
+function capture(event: string, properties: EventProperties) {
+  getPostHog()?.capture(event, properties);
+}
+
+function logInfo(message: string, attributes: EventProperties) {
+  getPostHog()?.logger?.info(message, attributes);
 }
 
 export function trackToolAction(slug: string, action: "run" | "example" | "copy" | "share") {
-  if (!posthogClient) return;
-  posthogClient.capture("tool_interaction", { tool_slug: slug, action });
+  const properties = { tool_slug: slug, action };
+  capture("tool_interaction", properties);
+  logInfo("tool interaction completed", properties);
+}
+
+export function trackToolFavoriteToggled(slug: string, favorited: boolean) {
+  capture("tool_favorite_toggled", { tool_slug: slug, favorited });
+}
+
+export function trackToolChainStarted(sourceSlug: string, targetSlug: string) {
+  capture("tool_chain_started", { source_tool_slug: sourceSlug, target_tool_slug: targetSlug });
+}
+
+export function trackSiteSearchPerformed(resultCount: number) {
+  const properties = { result_count: resultCount };
+  capture("site_search_performed", properties);
+  logInfo("site search completed", properties);
 }
