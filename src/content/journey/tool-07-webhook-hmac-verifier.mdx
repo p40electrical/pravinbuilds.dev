@@ -1,0 +1,41 @@
+---
+title: "Tool #6 / 100: A Webhook HMAC Verifier That Explains the Mismatch"
+description: "Ship log for Tool #6: recomputing GitHub and Stripe signatures with Web Crypto, comparing in constant time, and diagnosing raw-body drift."
+pubDate: 2026-12-08
+author: ananya-iyer
+toolNumber: 6
+relatedTools: ["webhook-hmac-verifier", "json-formatter", "cors-preflight-tester"]
+---
+
+Tool #6 is live: [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier).
+
+Signature debugging usually goes the same way: a delivery fails with a 401, someone checks the secret, redeploys, and the next delivery fails identically. The secret was never the problem. The bytes were.
+
+## What shipped
+
+The tool recomputes HMAC digests with Web Crypto and compares them in constant time, entirely inside the tab. It supports three presets:
+
+- **GitHub**, which signs the raw body and sends `X-Hub-Signature-256: sha256=<hex>`.
+- **Stripe**, which signs `timestamp.body` and sends `t=…,v1=…`, often with several `v1` candidates during secret rotation.
+- **Generic**, for any endpoint that sends a hex or base64 HMAC, with or without a prefix.
+
+Alongside the match verdict, the report includes the expected hex and base64 digest, a ready-to-paste header value, the decoded byte length of every candidate, timestamp age against a configurable replay window, and the SHA-256 of the raw body.
+
+The unusual part is the raw-body fingerprint. The tool parses the pasted body, re-serializes it, and reports the first character where the round-trip diverges. That is the exact failure mode in [the raw-body pitfall guide](/blog/webhook-hmac-verification-fails-raw-body): a handler that signs `JSON.stringify(req.body)` produces a different digest from a provider that signed the original stream.
+
+## The lesson: a boolean is the least useful output of a verifier
+
+A verifier that prints "invalid signature" answers only one question and sends the developer back to guessing. The information that resolves the incident is: did the secret produce a different digest, or did the same secret produce the expected digest over different bytes?
+
+That distinction changes the fix completely. If the expected digest matches the provided one but the server rejected the request, the comparison code, body parser, or clock is wrong. If the expected digest differs, the secret or the signed-byte construction is wrong. The tool states both facts separately instead of collapsing them into one red badge.
+
+Two decisions follow from that:
+
+1. **Report the byte count and SHA-256 of the input**, so it can be compared with a server log without re-deriving anything.
+2. **Detect re-serialization drift by actually doing the round-trip**, not by pattern-matching for whitespace. Parsing and re-stringifying reveals escapes, number normalization, and indentation in one comparison, and the first differing index is precise enough to find the culprit in a 40 KB payload.
+
+HMAC is cheap, so there is no Web Worker here: 200 KB of body hashes in a few milliseconds on the main thread, and keeping the logic synchronous makes the tests deterministic. Large file handling is deliberately out of scope; a webhook body should be small, and if it is not, that is the incident.
+
+## Progress
+
+6 of 100 tools shipped, each with pure Vitest coverage, a companion guide, and this log. This is the first security-focused tool in the workshop, and the first where the JSON report is designed to be pasted into an incident ticket rather than read in the browser.

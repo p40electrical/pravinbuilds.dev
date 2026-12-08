@@ -1,0 +1,184 @@
+---
+title: "Implementing Timing-Safe HMAC SHA256 Verification in Node.js and Java"
+description: "Copy timing-safe HMAC SHA256 verification for Node.js crypto.timingSafeEqual and Java MessageDigest.isEqual, including encoding and length pitfalls."
+pubDate: 2026-12-08
+author: ananya-iyer
+relatedTools: ["webhook-hmac-verifier", "json-formatter", "curl-to-javascript-fetch"]
+tags: ["webhooks", "hmac", "node", "java", "security"]
+howToSteps:
+  - "Compute the HMAC over the raw request bytes, never over a parsed object."
+  - "Decode the provided signature from its hex or base64 encoding into bytes."
+  - "Compare the two byte arrays with a constant-time function such as crypto.timingSafeEqual or MessageDigest.isEqual."
+  - "Reject length mismatches before comparing, and reject stale Stripe timestamps before accepting a matching digest."
+  - "Return 401 for every failure path so the response does not reveal which check failed."
+faqs:
+  - question: "Is a normal string comparison of HMAC digests a security bug?"
+    answer: "Yes. Comparing hex strings with === stops at the first differing character, so the response time leaks how many leading characters were correct. An attacker who can send many requests can reconstruct a valid signature byte by byte. Compare fixed-length byte arrays with a constant-time primitive instead."
+  - question: "Why does crypto.timingSafeEqual throw an error?"
+    answer: "It throws when the two buffers have different lengths, which happens when a signature is truncated, decoded from the wrong encoding, or still includes a sha256= prefix. Check lengths first and return 401, then call timingSafeEqual on equal-length buffers."
+  - question: "Is Java MessageDigest.isEqual constant time?"
+    answer: "For equal-length arrays it compares every byte without an early exit, so it does not leak the position of the first mismatch. Length differences are observable, which is not secret information. Use it instead of Arrays.equals, which short-circuits."
+  - question: "Should the timestamp be compared before or after the HMAC?"
+    answer: "Verify the HMAC first, then enforce the timestamp window. A timestamp is attacker-controlled until the signature proves it came from the provider, so rejecting on timestamp before verifying can let unauthenticated traffic probe your clock logic."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A webhook handler that compares signature strings with `===` works in every test and still leaks information in production. The fix is a few lines in Node.js and Java, but both standard libraries have sharp edges around length and encoding that turn a correct idea into a 500 at 2 a.m.
+
+> Timing-safe verification compares the full digest in constant time so an attacker cannot learn a valid signature byte by byte from response timing. In Node.js, decode both sides to Buffers and call `crypto.timingSafeEqual` after a length check; in Java, call `MessageDigest.isEqual` on decoded byte arrays. Always HMAC the raw request body, not a parsed object.
+
+<ToolCallout slug="webhook-hmac-verifier" />
+
+## What does a timing attack on a signature comparison actually leak?
+
+`"sha256=abc123" === "sha256=abc124"` returns as soon as two characters differ. Over enough requests, the difference between failing at character 1 and failing at character 60 is measurable, and an attacker can extend a guessed prefix until the whole digest is known. The secret itself is never recovered, but the valid signature for that payload is, which is enough to forge that delivery.
+
+Constant-time comparison removes the early exit: every byte is combined, and only the final accumulator decides equality.
+
+## How do you verify a GitHub signature in Node.js?
+
+```js
+import crypto from "node:crypto";
+
+export function verifyGitHubSignature(rawBody, signatureHeader, secret) {
+  if (!signatureHeader?.startsWith("sha256=")) return false;
+
+  const received = signatureHeader.slice("sha256=".length).trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(received)) return false;
+
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest();
+
+  const receivedBytes = Buffer.from(received, "hex");
+  if (receivedBytes.length !== expected.length) return false;
+
+  return crypto.timingSafeEqual(expected, receivedBytes);
+}
+```
+
+Three details matter:
+
+- `rawBody` must be the Buffer from `express.raw()` or `await req.text()`, not a parsed object.
+- The length check must happen before `timingSafeEqual`, because it throws on unequal lengths.
+- `Buffer.from(value, "hex")` silently truncates at the first non-hex character, so validate the shape first instead of trusting it.
+
+## How do you verify a Stripe signature with a replay window?
+
+Stripe sends `Stripe-Signature: t=timestamp,v1=signature` and signs the string `${timestamp}.${rawBody}`. It may send more than one `v1` during secret rotation, so accept a match on any of them:
+
+```js
+import crypto from "node:crypto";
+
+export function verifyStripeSignature(rawBody, header, secret, toleranceSeconds = 300) {
+  const parts = (header ?? "").split(",").reduce((acc, part) => {
+    const index = part.indexOf("=");
+    if (index === -1) return acc;
+    const key = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (!value) return acc;
+    if (key === "t") acc.t = Number(value);
+    if (key === "v1") acc.v1.push(value);
+    return acc;
+  }, { t: Number.NaN, v1: [] });
+
+  if (!Number.isFinite(parts.t) || parts.v1.length === 0) return false;
+
+  const signedPayload = Buffer.concat([
+    Buffer.from(`${parts.t}.`, "utf8"),
+    Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody, "utf8"),
+  ]);
+  const expected = crypto.createHmac("sha256", secret).update(signedPayload).digest();
+
+  const signatureMatches = parts.v1.some((value) => {
+    if (!/^[0-9a-f]{64}$/i.test(value)) return false;
+    const received = Buffer.from(value, "hex");
+    return received.length === expected.length && crypto.timingSafeEqual(expected, received);
+  });
+
+  if (!signatureMatches) return false;
+
+  const ageSeconds = Math.abs(Math.floor(Date.now() / 1000) - parts.t);
+  return toleranceSeconds <= 0 || ageSeconds <= toleranceSeconds;
+}
+```
+
+Verify the HMAC before checking the age. Until the signature validates, `t` is just a number an attacker chose.
+
+## How do you do the same in Java?
+
+```java
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+
+public final class WebhookVerifier {
+    private static final HexFormat HEX = HexFormat.of();
+
+    public static boolean verifyGitHub(String rawBody, String header, String secret) throws Exception {
+        if (header == null || !header.startsWith("sha256=")) return false;
+
+        String receivedHex = header.substring("sha256=".length()).trim();
+        if (!receivedHex.matches("[0-9a-fA-F]{64}")) return false;
+
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        byte[] expected = mac.doFinal(rawBody.getBytes(StandardCharsets.UTF_8));
+        byte[] received = HEX.parseHex(receivedHex);
+
+        return MessageDigest.isEqual(expected, received);
+    }
+}
+```
+
+`MessageDigest.isEqual` compares every byte of equal-length arrays. Do not replace it with `Arrays.equals` (short-circuits) or `String.equalsIgnoreCase` (also short-circuits, and ignores the encoding).
+
+## How do the common comparison APIs stack up?
+
+<div className="overflow-x-auto">
+
+| API | Constant time | Fails on length mismatch | Notes |
+| --- | --- | --- | --- |
+| Node `crypto.timingSafeEqual` | Yes | Throws | Buffers must be equal length; guard first |
+| Java `MessageDigest.isEqual` | Yes, for equal lengths | Returns false | Works on byte arrays only |
+| Python `hmac.compare_digest` | Yes | Returns false | Accepts str or bytes, not mixed |
+| Go `hmac.Equal` | Yes | Returns false | Byte slices only |
+| `===` / `String.equals` | No | n/a | Leaks matching prefix length |
+
+</div>
+
+## Three edge cases that break otherwise correct code
+
+### 1. Decoding the signature twice
+
+A header value of `sha256=abc…` passed straight to `Buffer.from(value, "hex")` produces an empty or truncated buffer, because the prefix is not hex. Strip a known prefix once, validate the remaining shape, then decode. Base64 signatures need the same discipline: `-` and `_` must be translated before decoding, and padding is often missing.
+
+### 2. Multiple signatures during rotation
+
+Stripe can include several `v1=` entries when you roll a signing secret. Checking only the first one rejects valid traffic mid-rotation. Iterate every candidate and accept if any matches in constant time; avoid `break`-on-first-failure logic that skips the rest.
+
+### 3. Using a string secret with the wrong encoding
+
+`SecretKeySpec(secret.getBytes(), "HmacSHA256")` uses the platform default charset, which is not always UTF-8. Two servers in the same cluster can disagree on the key bytes for a secret containing non-ASCII characters. Always pass `StandardCharsets.UTF_8` in Java and supply a Buffer or explicit UTF-8 string in Node.
+
+## How do you check a failing comparison locally?
+
+Paste the raw body, the secret, and the header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier). The report shows the expected hex and base64 digest, the decoded byte length of every candidate, whether the timestamp is inside the window, and whether a JSON round-trip changed the signed bytes. If the expected digest matches but your server rejects the request, the difference is in your comparison code or in what your server thinks the body is — not in the secret.
+
+## Frequently asked questions
+
+### Is a normal string comparison of HMAC digests a security bug?
+
+Yes. It returns at the first differing character, so response timing reveals how much of a guessed signature was correct. Compare fixed-length byte arrays with a constant-time primitive.
+
+### Why does crypto.timingSafeEqual throw an error?
+
+The two Buffers have different lengths, usually because the signature was truncated, decoded from the wrong encoding, or still carries a prefix. Validate the shape and length before comparing.
+
+### Is Java MessageDigest.isEqual constant time?
+
+For equal-length arrays it examines every byte without an early exit. A length difference is observable but not secret, so return false for mismatched lengths rather than throwing.
+
+### Should the timestamp be compared before or after the HMAC?
+
+After. Verify the HMAC first so the timestamp is authenticated, then enforce the replay window. Rejecting on an unauthenticated timestamp first exposes your clock logic to arbitrary traffic.
