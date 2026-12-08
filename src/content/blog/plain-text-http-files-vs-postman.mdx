@@ -1,0 +1,119 @@
+---
+title: "Why Teams Replace Heavy API Clients With Plain-Text .http Files"
+description: "A pros and cons comparison of git-versioned .http files against Postman, including where a full API client still wins and how to migrate incrementally."
+pubDate: 2026-12-08
+author: ananya-iyer
+relatedTools: ["postman-to-http", "har-to-curl", "curl-to-javascript-fetch"]
+tags: ["api-testing", "rest-client", "postman", "git", "tooling", "workflow"]
+howToSteps:
+  - "Audit the collection: count requests that only read data versus requests that assert behavior in scripts."
+  - "Commit a .http file for the read-only debugging surface, with environments and secrets split out of the file."
+  - "Keep scripted collections and CI runs on the existing runner for the endpoints that need assertions."
+  - "Review the .http diff in pull requests and stop adding new requests to both places."
+  - "Revisit the split each quarter, moving endpoints once their scripts are no longer the reason they exist."
+faqs:
+  - question: "Are .http files a full replacement for Postman?"
+    answer: "No. They replace the request composition and sharing layer, not the assertion runtime, mock servers, monitors, or history. Teams that need scripted tests in CI keep a runner for those and use .http files for the endpoints people actually poke at during development."
+  - question: "What are the main advantages of .http files over Postman collections?"
+    answer: "They are plain text, so they are reviewed in pull requests, diffed per request, and versioned with the code they call. There is no account, no workspace sync, and no application to install beyond an editor extension."
+  - question: "What do I lose by moving off Postman?"
+    answer: "Scripts and assertions, mock servers, monitoring, collection-level test runs, and the generated documentation Postman produces. Variable extraction still works through response references, but anything computed in JavaScript has to move into a test runner."
+  - question: "How large should a .http file be?"
+    answer: "One file per resource or workflow, roughly five to twenty requests. A single 200-request file is slow to navigate, makes every diff touch one file, and turns merge conflicts into a manual sorting exercise."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+There is a version of this argument that is really about installation size, and it is not interesting. A desktop API client is a legitimate tool. The question worth asking is narrower: which API calls should live in the repository, in text, next to the code that calls them?
+
+My answer after eight tools of building debugging utilities: the read path should, and the test path usually should not.
+
+> Plain-text `.http` files replace the shared request catalog, not the test runner. They win when the problem is "nobody can review this API call" and lose when the problem is "these 40 assertions must run in CI". Most teams need both, split by intent rather than by tool loyalty.
+
+<ToolCallout slug="postman-to-http" />
+
+## The comparison that actually matters
+
+<div className="overflow-x-auto">
+
+| Dimension | Postman collection | `.http` file |
+| --- | --- | --- |
+| Reviewability | Screenshot or JSON blob in review | A diff of the exact request |
+| Versioning | Workspace or cloud sync, with conflicts | Git, like any other source file |
+| Onboarding | Install, sign in, import, find the workspace | Open the file, pick an environment |
+| Assertions | JavaScript runtime with `pm.test` | None; response references only |
+| Secret handling | Environment variables, easy to share by accident | `$dotenv` and `$processEnv`, git-ignored |
+| Binary uploads | File picker, stored in the workspace | `< ./path` reference on disk |
+| CI | Newman runs collections headlessly | Not a runner; needs a generated client |
+| Generated docs | Built in, publishable | None |
+| Mock servers and monitors | Built in | None |
+| Drift risk | Collection drifts from the code | File lives beside the code it tests |
+
+</div>
+
+Two rows do most of the work. **Reviewability** means a pull request that adds an endpoint can add the request that calls it, and a reviewer sees the header, the body, and the expected shape in the diff instead of a description of them. **Drift risk** means the request breaks at the same time as the code, in the same commit, which is the cheapest possible moment to notice.
+
+The rows on the other side are equally real. Assertions, mock servers, monitors, and generated documentation are not features anyone should give up casually.
+
+## Where Postman still wins
+
+Being honest about this makes the recommendation usable:
+
+- **Assertion-heavy suites.** If a collection exists mainly to fail CI when a contract changes, the runtime is the product. Converting 40 `pm.test` blocks into comments is a downgrade, not a migration.
+- **Newman pipelines that already work.** A green CI job is an asset. Do not rewrite it to prove a point about plain text.
+- **Mock servers and monitors.** `.http` files have no equivalent, and hand-rolling one is a different project.
+- **Teams without a code review culture.** If nobody reads diffs, a `.http` file has no advantage over a workspace; it is the same untested collection in a different container.
+- **Binary and auth-heavy workflows.** OAuth2 token refresh and file uploads are smoother with a UI, even though both are expressible on disk.
+
+## The case for the split
+
+The pattern that keeps showing up: a collection grows to serve two audiences at once. Developers open it to poke an endpoint and copy a payload. CI runs it to assert contracts. The first group needs a readable, current file; the second needs a stable, scripted suite. Shared, the collection optimizes for neither — it accumulates stale requests nobody dares delete because CI references them.
+
+Splitting by intent resolves that. Debugging endpoints become `.http` files that are expected to change daily. Contract tests stay in the collection that CI runs. Neither is "the API documentation"; both are working tools with different lifecycles.
+
+A migration that follows this looks like:
+
+1. **Export and convert the whole collection once** to see what is actually in it. The conversion report is the useful artifact: it lists every script, upload, and unsupported auth type, which is a map of what still needs the runner.
+2. **Commit the `.http` file for read endpoints.** Login, list, detail, and a search — the five requests people send by hand every day.
+3. **Leave the scripted rest alone.** No rewrite, no deleted collection, no angry CI.
+4. **Stop double-entry.** New debugging requests go into the `.http` file only. New contract assertions go into the collection only. This is the step that decides whether the split survives.
+5. **Revisit quarterly.** Endpoints migrate when their scripts stop being the reason they exist.
+
+## Three edge cases that decide whether the split holds
+
+### 1. Binary uploads break silently
+
+A `.http` file cannot embed a file. Multipart bodies reference a path, `< ./receipt.png`, relative to the request file. On a fresh clone, that file does not exist, and the request fails in a way that looks like a server error. Keep a small `fixtures/` directory with the upload samples you actually use, and reference them relatively.
+
+### 2. Response chaining depends on send order
+
+`{{Login.response.body.$.token}}` only resolves after `Login` has run in the current editor session. CI never has that state, and neither does a teammate opening the file at the `Orders` request. If the file's first request is not the auth request, someone will spend an hour on a 401 that is really a sequencing bug. Order the file by dependency, not alphabetically.
+
+### 3. Environment storage is editor-specific
+
+The VS Code REST Client reads `rest-client.environmentVariables` from settings; JetBrains and Visual Studio read `http-client.env.json`. A team with mixed editors needs both, generated from the same values, or the first switcher quietly sends staging traffic to localhost.
+
+## What the split costs
+
+Two places to look instead of one, and a periodic argument about which request belongs where. That is a real cost and worth naming. It is also the same cost as any documentation split, and it is smaller than the cost of a collection that has 60 stale requests and no reviewer.
+
+## Frequently asked questions
+
+### Are .http files a full replacement for Postman?
+
+No. They replace the shared request catalog and its review story. Assertions, mocks, monitors, and generated docs stay with the runner.
+
+### What are the main advantages of .http files over Postman collections?
+
+Plain text in Git: reviewable diffs, per-request history, no account, and requests that live next to the code they call.
+
+### What do I lose by moving off Postman?
+
+The JavaScript runtime, mocks, monitors, collection runs, and generated documentation. Variable extraction survives as response references; computed values do not.
+
+### How large should a .http file be?
+
+One file per resource or workflow, roughly five to twenty requests, ordered by dependency so auth runs before anything that references it.
+
+### Does this need a migration tool?
+
+For anything beyond a handful of requests, yes. Folders, inherited auth, disabled parameters, and body modes are exactly where hand-conversion goes wrong, which is what the [converter](/tools/postman-to-http) exists to handle — and its report tells you what still belongs in the runner.
