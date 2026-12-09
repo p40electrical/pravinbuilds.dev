@@ -1,0 +1,144 @@
+---
+title: "How to Regression-Test REST APIs by Ignoring Dynamic IDs and Timestamps"
+description: "Use a repeatable workflow to diff two REST API responses, mask volatile timestamps and IDs, and review only the JSON paths that signal a contract change."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["json-api-diff-ignore-keys", "json-formatter", "graphql-query-inspector"]
+tags: ["api-testing", "json", "regression-testing", "qa", "rest"]
+howToSteps:
+  - "Freeze the request: method, URL, query string, headers, body, and the test account used for both captures."
+  - "Capture Response A before the change and Response B after it, then paste only the JSON bodies into the diff tool."
+  - "Build the smallest ignore list that removes timestamps and request metadata without masking business fields."
+  - "Choose an array strategy and set the stable property that identifies each row, such as id or attributes.sku."
+  - "Triage every remaining path as breaking, risky, or benign, then save the report and turn the important paths into assertions."
+faqs:
+  - question: "Should I ignore every timestamp and ID in a REST response?"
+    answer: "No. Start with server-generated metadata such as createdAt, updatedAt, requestId, traceId, and etag. Do not ignore business identifiers such as orderId, accountId, or sku unless they are regenerated per environment, because a change there is often the contract change you are trying to catch."
+  - question: "Why does the diff still show changes after I ignore updatedAt?"
+    answer: "Ignore patterns match property names, not values that look like timestamps. A date under generatedAt or a timestamp embedded inside a string is still compared. Add the exact key name or a safe glob, and remember that a key renamed to a different name no longer matches the old pattern."
+  - question: "Can this replace contract tests in CI?"
+    answer: "No. A browser diff is a triage tool for comparing two real payloads and producing a review artifact. Keep schema validation or consumer-driven contract tests in CI so every deploy is checked without a human opening a page. Use the diff when a test fails, a payload looks wrong, or you need to understand exactly what changed."
+  - question: "Does the comparison include HTTP headers and status codes?"
+    answer: "Only the JSON bodies you paste are compared. Capture headers separately with curl -i or a HAR file if the header contract matters. A changed status code is not visible in a body diff, so record it next to the response pair in the bug ticket."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Regression-test a REST API by capturing the same request before and after a change, masking volatile keys such as timestamps, request IDs, and tracing headers, aligning arrays by a stable id, then reviewing the remaining JSON paths. The linked tool does that diff in a browser Web Worker, so payloads stay on your machine.
+
+<ToolCallout slug="json-api-diff-ignore-keys" />
+
+The hard part of API regression testing is not finding differences. It is finding the differences that matter while a response is full of values that change on every call. A raw text diff of two order payloads can produce twenty lines of noise from four timestamps, a request id, and one array that came back in a different order. The seven paths that actually changed the contract are buried in it.
+
+This workflow keeps the signal. It is the same process I use when a backend upgrade lands in staging and the response looks "mostly the same".
+
+## The four kinds of change in an API response
+
+Not every diff is a regression. Sorting changes into buckets before you look at code makes the review faster:
+
+| Change | Example | What it usually means |
+| --- | --- | --- |
+| Volatile metadata | `requestId`, `timestamp`, `etag`, `traceId` | Expected noise. Mask it. |
+| Data drift | A different customer name, order count, or stock level | Different fixture or tenant. Not a contract change. |
+| Intentional contract change | New field, new enum value, nullable field | Review the API changelog and consumers. |
+| Unintentional contract change | Renamed field, type shift, removed property | Treat as a breaking change until proven otherwise. |
+
+Masking is only for the first bucket. If you mask too broadly, the fourth bucket disappears. That is why a good diff tool shows how many key occurrences were ignored, not just a clean result.
+
+## Build a minimal ignore list
+
+The default list in the tool covers common server-generated fields in camelCase and snake_case:
+
+```text
+createdAt, updatedAt, deletedAt,
+created_at, updated_at, deleted_at,
+timestamp, requestId, traceId, correlationId, spanId
+```
+
+A key pattern only has to match the property name. Matching happens at every depth, so `updatedAt` inside `items[3]` is covered by the same entry. `*` is the only wildcard and matches any run of characters, which is useful for families of fields:
+
+| Pattern | Matches | Watch out for |
+| --- | --- | --- |
+| `*At` | `createdAt`, `updatedAt`, `deletedAt` | Case-sensitive; `format` does not match. |
+| `*_at` | `created_at`, `updated_at` | Will not match camelCase keys. |
+| `request*` | `requestId`, `requestedAt` | Also matches a business field such as `requestedBy` if one exists. |
+| `*Id` | `orderId`, `userId`, `requestId` | Risky: it masks business identity too. |
+| `id` | The exact key `id` | Use only when the id is regenerated per environment. |
+
+A practical rule: ignore fields generated by infrastructure, not fields generated by the domain. `traceId` is infrastructure. `orderId` is the domain.
+
+Keep the ignore list in the bug ticket or the test fixture. A reviewer who cannot see the mask cannot judge whether the remaining diff is complete.
+
+## Align arrays before comparing them
+
+Arrays are where naive JSON diffs stop being useful. Imagine the same two line items, returned in a different order:
+
+```json
+// Response A
+[{ "id": "sku_1", "quantity": 1 }, { "id": "sku_2", "quantity": 2 }]
+
+// Response B
+[{ "id": "sku_2", "quantity": 2 }, { "id": "sku_1", "quantity": 1 }]
+```
+
+A position-based diff reports two changed objects even though no value changed. A keyed diff matches `sku_1` to `sku_1` and `sku_2` to `sku_2`, reports no value changes, and adds one note that the order differs. The note matters: order can be part of the contract, especially for arrays without an explicit sort guarantee.
+
+There is a subtle rule in a good keyed diff: read the key before applying ignore patterns. If you mask `id` because it changes between staging and production, the rows should still align by that id and then have the id property ignored. Otherwise every row becomes a removal plus an addition.
+
+If the rows have no stable scalar key, position matching is the honest fallback. The tool says when it does that instead of silently pretending the arrays were aligned.
+
+## The five-minute regression workflow
+
+1. **Freeze the request.** Record the method, URL, query string, headers, and body. If the API is paginated, capture the same page and page size. A diff between page 1 and page 2 is not a regression.
+2. **Capture A and B.** Use the same test tenant, the same seed data, and a read-only account. Production data drift can look exactly like a contract change.
+3. **Add only the obvious noise.** Start with the timestamp and tracing presets. Add a pattern only after you see the field in the diff and confirm it is volatile.
+4. **Set the array key.** Use `id`, or a nested path such as `attributes.sku`. Switch to position matching only when the API genuinely returns positional data.
+5. **Triage every remaining path.** Mark each one breaking, risky, or benign. Save the text report in the ticket and keep the two sanitized bodies as fixtures.
+6. **Turn the important paths into a test.** The diff found the change once; an assertion prevents it from surprising you again.
+
+## Three edge cases that create false confidence
+
+### 1. The ID itself changed
+
+If `id` is not ignored, a regenerated id shows as a changed value. If `id` is ignored and also used as the array key, rows still align, but a changed id is invisible. Decide which risk you are taking. For environment-to-environment comparisons, ignore the id and use a natural key. For a same-environment deploy comparison, keep the id and treat a change as real.
+
+### 2. Null is not the same as missing
+
+These two responses are not equivalent:
+
+```json
+{ "discount": null }
+```
+
+```json
+{}
+```
+
+In the first, the API explicitly says there is no discount. In the second, the field is absent. Clients that read `discount.amount` fail in different places. A useful diff keeps the paths distinct: one is a value change, the other is a removed property.
+
+### 3. A type change hides inside a "value" change
+
+`"1"` and `1` look similar in a rendered report. They are different to a typed client, a database column, and a JSON schema validator. The type-change count exists so you cannot miss that class of breakage while scanning dozens of value diffs.
+
+## What the tool does not do
+
+It compares JSON bodies, not headers, status codes, or timing. It does not validate against an OpenAPI schema, and it does not redact PII for you. Masking a key hides its value from the report, but a key you did not mask is still printed. Share the report only when the payload is safe to share.
+
+For a schema-level check, pair this with an OpenAPI diff or contract test. For a body-level investigation, this is the fast path: two pasted responses, a reviewed ignore list, and a report that names the exact JSON paths.
+
+## Frequently asked questions
+
+### Should I ignore every timestamp and ID in a REST response?
+
+No. Ignore infrastructure metadata such as `createdAt`, `updatedAt`, `requestId`, and `traceId`. Keep domain identifiers visible unless they are regenerated per environment.
+
+### Why does the diff still show changes after I ignore updatedAt?
+
+Patterns match key names, not values. A date under `generatedAt` or inside a string still appears. Add that exact key or a safe glob, and remember that renamed keys lose the old match.
+
+### Can this replace contract tests in CI?
+
+No. Keep schema validation and consumer-driven contract tests in CI. Use the browser diff to triage a failed test or to review a staging-versus-production payload pair.
+
+### Does the comparison include HTTP headers and status codes?
+
+Only pasted JSON bodies are compared. Capture headers with `curl -i` or a HAR file separately, and record the status code next to the response pair.

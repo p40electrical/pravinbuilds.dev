@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { type Page, expect, test } from "@playwright/test";
+
+async function waitForHydration(page: Page) {
+  await page.waitForFunction(() => document.querySelector("astro-island[ssr]") === null);
+}
 
 const toolsRoot = path.resolve("src/tools");
 const allSlugs = fs
@@ -26,6 +30,7 @@ for (const slug of targetSlugs) {
 
     await page.goto(`/tools/${slug}`);
     await expect(page.locator("h1")).toBeVisible();
+    await waitForHydration(page);
 
     const exampleBtn = page.getByRole("button", { name: /load example/i });
     await expect(exampleBtn).toBeVisible();
