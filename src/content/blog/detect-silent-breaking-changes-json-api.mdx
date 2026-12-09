@@ -1,0 +1,134 @@
+---
+title: "Catching Silent Breaking Changes Before Deploying Backend API Upgrades"
+description: "A backward-compatibility checklist for JSON APIs, plus a staging-versus-production diff workflow that catches renamed fields, type shifts, and null surprises."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["json-api-diff-ignore-keys", "json-to-openapi", "graphql-query-inspector"]
+tags: ["api", "breaking-changes", "json", "backend", "release"]
+faqs:
+  - question: "Is adding a new JSON field a breaking change?"
+    answer: "Usually not for response parsers, but it can be for strict deserializers, snapshot tests, and clients that reject unknown fields. It is also breaking if the new field changes a client's behavior, such as adding a non-null items array where the client previously treated a missing value as an empty list. Treat additions as safe by default and verify strict consumers."
+  - question: "How do I detect an enum value that was removed?"
+    answer: "Compare the two payloads and look for a changed value at the same path, then check the API schema or documentation for the allowed set. A removed enum value is breaking for any client that switches on it, while an added value can be risky for exhaustive switch statements. A JSON diff shows the sampled value, not the whole enum, so pair it with schema review."
+  - question: "Can a JSON diff catch a changed integer precision?"
+    answer: "Not reliably if the comparison runs in JavaScript. JSON.parse converts every number to an IEEE-754 double, so 9007199254740993 and 9007199254740992 can become indistinguishable. Keep identifiers above 2^53 as strings in the API, and use a raw-text or schema-aware check when 64-bit integers are part of the contract."
+  - question: "What is the fastest way to compare a staging and production response?"
+    answer: "Send the same read-only request to the same test tenant in both environments, capture the JSON bodies, mask environment metadata such as traceId and timestamps, align arrays by id, and diff the remaining paths. The linked tool does this locally in a browser worker and exports text, JSON, or CSV."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Detect silent breaking changes by capturing one representative response before and after a backend upgrade, masking only infrastructure fields, aligning arrays by a stable key, and reviewing every remaining JSON path against a backward-compatibility checklist. The diff narrows the surface; the checklist decides whether a change breaks a client.
+
+<ToolCallout slug="json-api-diff-ignore-keys" />
+
+A backend upgrade can pass every unit test and still break a mobile app, a reporting job, or a partner integration. The tests cover the code the team owns. The contract is what other people built against, and it lives in the shape of the response.
+
+This guide is the review pass between "the new version is deployed" and "the old version is gone". It is not a replacement for automated contract tests. It is the list you use when a test fails, when you have no schema, or when you need to prove to a reviewer exactly what changed.
+
+## The backward-incompatibility checklist
+
+Sort the change before you sort the severity. Renaming a field and adding a field are both diffs, but only one of them breaks a consumer that reads the old name.
+
+| Change in the response | Breaking? | Why |
+| --- | --- | --- |
+| Property removed | Yes | Clients read `undefined`, null checks fail, required-field validation fails. |
+| Property renamed | Yes | It is a removal plus an addition, even if the value is identical. |
+| Value type changed | Yes | `"42"` to `42` breaks typed parsers and comparisons. |
+| Non-null becomes nullable | Usually | Clients that call methods on the value now crash on `null`. |
+| Enum member removed | Yes | Exhaustive switches and allow-lists reject the new set. |
+| Array item shape changed | Yes | Every consumer of the array sees a different object. |
+| Array order changed | Risky | Breaks code that assumes the first item is the default or newest. |
+| New response property | Usually safe | Strict deserializers and snapshot tests can still fail. |
+| New enum member | Risky | Exhaustive clients may reject it or fall through. |
+| Date or timestamp format changed | Yes | Parsers accept one format, not two. |
+| 64-bit integer sent as a number | Risky | JavaScript loses precision above 2^53. |
+| Default value changed | Risky | The response is valid but behavior changes silently. |
+| Error body shape changed | Yes | Error handlers often parse a different schema than success handlers. |
+| Pagination cursor semantics changed | Yes | Clients can skip or repeat records without any field-level diff. |
+
+The table is deliberately conservative. "Usually safe" still needs an owner decision when the consumer is a strict parser or a third party you cannot update.
+
+## Compare the same thing, not two environments
+
+The most common false positive in a staging-versus-production diff is not a code change. It is data.
+
+Two requests can return different customer names, order counts, stock levels, and feature flags while the schema is identical. Before blaming the deploy, make the comparison fair:
+
+- Use the same test tenant, account, and resource id in both environments.
+- Use the same query string, pagination cursor, locale, and timezone.
+- Disable or account for A/B buckets and feature flags that differ by environment.
+- Capture the response body only after the write or migration has settled; eventual consistency can produce a temporary difference.
+- Record the status code and the request next to each body, even though the diff tool compares only JSON.
+
+If the environments cannot share data, compare two responses from the same environment before and after the deploy. A same-tenant before/after pair answers "what did this release change" more directly than a cross-environment pair.
+
+## Mask the infrastructure, keep the contract
+
+The tool's default masks are intentionally narrow: timestamps and request tracing fields. Those are generated per call and carry no contract meaning. Everything else stays visible until you have a reason to hide it.
+
+```text
+createdAt, updatedAt, deletedAt,
+created_at, updated_at, deleted_at,
+timestamp, requestId, traceId, correlationId, spanId
+```
+
+A useful review habit is to write down why each additional pattern exists. If the reason is "the value is different in staging", check whether the difference is data drift instead of reaching for another mask. Masking a business field can turn a breaking change into a clean report, which is the worst outcome of a diff review.
+
+Array alignment needs the same discipline. A stable key such as `id` or `attributes.sku` lets the tool tell the difference between a reordered list and a modified row. If the id is regenerated between environments, mask the id property but keep using it as the alignment key. The tool reads the key before it applies ignore patterns for exactly this case.
+
+## A deploy review that fits in a pull request
+
+1. **Capture a baseline.** Send the representative request to the current production version and save the JSON body. Sanitize it before it leaves the secure store.
+2. **Deploy to staging or a canary.** Send the identical request to the new version with the same tenant and query.
+3. **Diff with the smallest mask.** Start with the default timestamp and tracing list. Add a pattern only for a field you can prove is infrastructure.
+4. **Walk the checklist.** For each remaining path, ask: does a consumer read this path, and does the change alter what they receive?
+5. **Write the verdict in the ticket.** Include the path, the old and new values, the consumer, and the action: fix the API, update the consumer, or accept the risk.
+6. **Add an assertion.** If the change should never happen again, encode the path in a contract test. A manual diff does not protect the next deploy.
+
+The report is useful even when it is empty. "No differences after masking timestamps and request ids, on the same tenant and page" is evidence. A screenshot of a green test suite is not the same statement.
+
+## Three silent failures a value diff can miss
+
+### 1. The value is identical but the meaning changed
+
+A `status` field that used to mean `paid` and now means `fulfilled` is a semantic change. JSON diff sees the same string. Only a schema, a changelog, or a domain test catches it. This is why the checklist includes defaults and pagination semantics, not just types.
+
+### 2. The number is too large for JavaScript
+
+```json
+{ "invoiceId": 9007199254740993 }
+```
+
+`JSON.parse` returns `9007199254740992` because every JSON number becomes a double. A browser diff can report "equal" for two different 64-bit values. Keep identifiers as strings in the API, or use a raw-text comparison when the contract includes 64-bit integers. A diff tool cannot recover precision that the parser already discarded.
+
+### 3. The field is absent in one sample and null in another
+
+A nullable field and a missing field are different contracts. An absent field might mean "not requested", "not loaded", or "this version does not support it". A null field says the value is known to be empty. The diff keeps those paths separate; treat a change from one to the other as a compatibility question, not a formatting detail.
+
+## Pair the diff with a schema gate
+
+A body diff sees one pair of samples. It cannot prove that every enum member, every error path, or every optional field is compatible. Use it with:
+
+- **OpenAPI or JSON Schema validation** to check the declared contract.
+- **Consumer-driven contract tests** to check what clients actually read.
+- **A schema diff** to catch changed required lists and nullability that the sample did not exercise.
+
+The browser diff is the investigation layer. The schema gate is the repeatable layer. Teams that only have one of them tend to discover the other during an incident.
+
+## Frequently asked questions
+
+### Is adding a new JSON field a breaking change?
+
+Usually not for response parsers, but strict deserializers and snapshot tests can fail. It is also breaking when the new field changes client behavior, such as a new non-null array that replaces a missing value.
+
+### How do I detect an enum value that was removed?
+
+Diff the sampled values and check the schema for the full allowed set. Removing an enum member is breaking for clients that switch on it; adding one is risky for exhaustive clients.
+
+### Can a JSON diff catch a changed integer precision?
+
+Not reliably in JavaScript. `JSON.parse` rounds above 2^53, so keep large identifiers as strings and use a raw-text or schema-aware check when 64-bit integers matter.
+
+### What is the fastest way to compare a staging and production response?
+
+Send the same read-only request with the same tenant, capture both bodies, mask environment metadata, align arrays by id, and review the remaining paths. The linked tool runs that diff locally in a browser worker.

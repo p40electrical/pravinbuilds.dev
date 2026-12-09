@@ -1,4 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { type Page, expect, test } from "@playwright/test";
+
+async function waitForHydration(page: Page) {
+  await page.waitForFunction(() => document.querySelector("astro-island[ssr]") === null);
+}
 
 const routes = [
   "/",
@@ -12,6 +16,7 @@ const routes = [
   "/tools/graphql-query-inspector",
   "/tools/postman-to-http",
   "/tools/cache-control-parser",
+  "/tools/json-api-diff-ignore-keys",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -31,6 +36,9 @@ const routes = [
   "/blog/stale-while-revalidate-vs-must-revalidate",
   "/blog/best-cache-control-headers-for-spa-html-json",
   "/blog/cloudflare-cache-miss-conflicting-cache-control",
+  "/blog/regression-test-rest-api-ignore-timestamps",
+  "/blog/detect-silent-breaking-changes-json-api",
+  "/blog/compare-staging-production-json-payloads",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -41,6 +49,7 @@ const routes = [
   "/journey/tool-06-graphql-query-inspector",
   "/journey/tool-08-postman-to-http",
   "/journey/tool-09-cache-control-parser",
+  "/journey/tool-10-json-api-diff-ignore-keys",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -85,7 +94,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/graphql-query-inspector",
       "/tools/postman-to-http",
       "/tools/cache-control-parser",
+      "/tools/json-api-diff-ignore-keys",
       "/blog/export-chrome-har-and-replay-with-curl",
+      "/blog/compare-staging-production-json-payloads",
       "/blog/migrate-postman-to-vscode-http-files",
     ]) {
       await page.goto(route);
@@ -99,6 +110,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
   test("search palette centers properly and theme toggle switches dark mode", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto("/tools/json-formatter");
+    await waitForHydration(page);
 
     await page.getByRole("button", { name: /open search palette/i }).click();
     const dialog = page.getByRole("dialog", { name: /search utility tools/i });

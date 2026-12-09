@@ -1,0 +1,59 @@
+---
+title: "Tool #10 / 100: A JSON API Diff That Ignores the Noise"
+description: "Ship log for Tool #10: a browser JSON diff with key masks, id-matched arrays, a background worker, and exact syntax error locations."
+pubDate: 2026-12-09
+author: kabir-nair
+toolNumber: 10
+relatedTools: ["json-api-diff-ignore-keys", "json-formatter", "graphql-query-inspector"]
+---
+
+Tool #10 is live: [Compare JSON API Responses, Ignore Keys](/tools/json-api-diff-ignore-keys).
+
+The request came from a familiar QA loop: deploy a backend upgrade, call the same endpoint twice, and try to spot the real change in a payload where the timestamp, request id, trace id, and array order have all moved. A text diff is technically correct and practically useless.
+
+## What shipped
+
+The tool accepts two JSON bodies and compares them with two independent ideas of "ignore":
+
+- **Key patterns** skip property names at any depth. `createdAt`, `updatedAt`, `*At`, `request*`, and `*_id` are all valid patterns. Matching uses literal-segment scanning, not a regex, so a malicious pattern cannot blow up the page.
+- **Array alignment** matches object rows by a scalar key before any property is masked. The key can be a nested path such as `attributes.sku`. Reorders are reported as notes, not as a hundred fake value changes. Rows without a usable key fall back to position matching, and the report says when that happened.
+
+The output has three forms: a readable report for a bug ticket, a JSON result with paths and options, and a CSV for a spreadsheet. The two bodies are parsed and diffed in a Web Worker, with a synchronous fallback if a worker cannot start. A 1,000-change cap keeps a pathological payload from locking the tab.
+
+There are ten unit tests covering the sample payload, glob matching, case sensitivity, nested array keys, duplicate and missing keys, null versus absent, Unicode property names, root primitives, malformed input, and the truncation boundary.
+
+## The lesson: JSON.parse tells you it failed, not where
+
+The diff engine was the easy half. The error reporting was the surprise.
+
+`JSON.parse` is required to throw a `SyntaxError`, but the message is not a stable API. On Node 22, these two failures produce very different levels of help:
+
+```text
+Unexpected token '}', "{"a":}" is not valid JSON
+```
+
+```text
+Unexpected non-whitespace character after JSON at position 8 (line 1 column 9)
+```
+
+The first message has no position at all. A browser may include one, depending on the engine and version. If the tool prints only the engine message, a QA tester with a 400-line payload gets "invalid JSON" and starts scrolling.
+
+The first version tried to extract `position (\d+)` from the error text and gave up when it was missing. That worked in the happy path and failed exactly where the feature mattered. The fix was a small scanner that walks the JSON grammar and returns the index of the first structural failure. The scanner does not build a second value; it only locates the error, then converts the index to a line and column. The same input now says:
+
+```text
+Response A: Unexpected token '}', ... is not valid JSON (line 3, column 8)
+```
+
+The lesson is broader than JSON. Error messages are for humans, not for parsers. If a feature depends on information the error type does not guarantee, detect it from the source rather than hoping the message format survives the next runtime upgrade.
+
+A second, quieter lesson: the order of operations in a masking diff matters. Reading the array key after masking would make every ignored `id` invisible to the alignment logic, turning one clean comparison into a wall of removals and additions. The key is read first, then the property is masked. Small ordering decisions like that are where a diff tool earns trust.
+
+## Limits worth stating
+
+This compares JSON bodies, not headers, status codes, or timing. It does not validate a schema, and it cannot recover integer precision that `JSON.parse` already discarded above 2^53. Key masks match names, not values, so a timestamp under a surprising key is still compared. Those limits are in the guide rather than hidden in the footer.
+
+## Progress
+
+10 of 100 tools shipped, each with a companion guide and this log.
+
+The bundle for this one is three guides: a regression-testing workflow with a pattern list for volatile fields, a backward-compatibility checklist for backend upgrades, and a staging-versus-production workflow that treats the payload as sensitive even when the diff runs locally.
