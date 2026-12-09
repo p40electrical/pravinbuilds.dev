@@ -1,0 +1,167 @@
+---
+title: "RFC 9457 Validation Errors: Designing the errors Extension Array"
+description: "Design a clean RFC 9457 field-level validation error array with JSON Pointers, parameter names, and per-field codes, plus the pitfalls that break clients."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["rfc9457-error-builder", "json-to-openapi", "json-formatter"]
+tags: ["rfc-9457", "validation", "api-design", "json-pointer", "rest-api"]
+howToSteps:
+  - "Return 422 Unprocessable Content for a syntactically valid request whose field values fail business validation."
+  - "Define one problem type URI for validation errors and document its errors extension in the type definition."
+  - "Give each item a detail string and a pointer that is a JSON Pointer, written as a URI fragment such as #/profile/color."
+  - "Add a stable parameter name only when the client maps errors to form fields."
+  - "Test escaping for keys that contain a slash or a tilde before you ship the schema."
+faqs:
+  - question: "Does RFC 9457 define an errors member?"
+    answer: "No. The five standard members are type, title, status, detail, and instance. RFC 9457 section 4.2 uses an errors array as an example of a problem type defining its own extension: each item has a detail string and a pointer to the failing location. You may use that shape, but it is your problem type's contract, so document it and keep item fields consistent."
+  - question: "Should a validation error use 400 or 422?"
+    answer: "Use 400 when the request is malformed at the HTTP level, such as invalid JSON or a missing content type. Use 422 Unprocessable Content when the body parses and has the right media type but a field value fails validation, such as a negative age. Many teams use 400 for both; the important part is one rule applied across the API, because clients branch on the status."
+  - question: "What is the correct JSON Pointer for a nested field?"
+    answer: "A pointer is a sequence of tokens separated by slashes, starting from the document root. For a color field inside a profile object it is /profile/color. When the pointer is carried in a URI fragment, prefix it with # and encode the fragment rules: #/profile/color. Keys that contain a slash are escaped as ~1 and a tilde as ~0."
+  - question: "How do I report several errors on the same field?"
+    answer: "Use one item per failed rule, not one item per field. A password can fail length and character rules at once. Duplicate pointers are valid, but a client that builds a field map will show only the last one, so include a stable code or constraint member in each item."
+  - question: "Why must the error item detail be human-readable rather than a code?"
+    answer: "Clients must not parse detail, so a code belongs in a separate machine-readable member. Keep detail short and actionable, and add a code member such as pattern_mismatch when clients need to react. This keeps the message translatable without breaking logic."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A form submits three fields and two fail. The API has to say which ones, in a format the client can map back to inputs without parsing English.
+
+> For field-level errors, use RFC 9457 with one problem type for validation and an `errors` extension array. Each item carries a human-readable `detail` plus a `pointer` that is a JSON Pointer to the failing value, such as `#/profile/color`. Add a stable `parameter` or `code` member when the client needs to map errors to form fields. The array is an extension, not part of the standard, so document it in your type URI definition.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## The shape RFC 9457 shows as an example
+
+Section 4.2 of RFC 9457 gives this body for a 422:
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/problem+json
+
+{
+  "type": "https://example.net/validation-error",
+  "title": "Your request is not valid.",
+  "status": 422,
+  "errors": [
+    {
+      "detail": "must be a positive integer",
+      "pointer": "#/age"
+    },
+    {
+      "detail": "must be 'green', 'red' or 'blue'",
+      "pointer": "#/profile/color"
+    }
+  ]
+}
+```
+
+The RFC calls `errors` a fictional problem type's extension. That wording matters: no standard item schema exists, and clients cannot assume `pointer` or `parameter` without reading your type definition. Copying the example is fine; pretending it is standardized is not.
+
+## Design the item, then freeze it
+
+A validation item usually needs four things:
+
+| Member | Purpose | Example | Who reads it |
+| --- | --- | --- | --- |
+| `detail` | Human explanation of the rule | `must be a positive integer` | Logs, developers, end users after localization |
+| `pointer` | Location in the request body | `#/age` | Generic clients, test tools |
+| `parameter` | Form or query location | `age` or `profile.color` | App forms that post flat fields |
+| `code` | Stable machine reason | `min_value` | Client logic, analytics |
+
+`detail` and `pointer` match the RFC example. Add `parameter` when the request is form-encoded and the body pointer would not match an input name. Add `code` when the client must show a different UI for `required` versus `pattern_mismatch`.
+
+Keep all four optional except `detail` and one location member. A client that gets an item with only `detail` can still show a banner, and a client that gets a pointer can highlight the input.
+
+## 400 or 422?
+
+| Situation | Status | Why |
+| --- | --- | --- |
+| Invalid JSON syntax | 400 Bad Request | The body cannot be parsed, so no field exists to point at |
+| Wrong `Content-Type` | 415 Unsupported Media Type | The representation is not accepted |
+| Missing required field | 422 Unprocessable Content | The body parses, the semantics fail |
+| Value out of range | 422 | Same: well-formed but invalid |
+| Business rule conflict | 409 Conflict | The input is valid, the state is not |
+| Unsupported field combination | 422 | Valid values, invalid together |
+
+The split between 400 and 422 is less important than consistency. Pick one rule, write it in the type definition, and do not change it per endpoint, because every client error handler is built around the first version it saw.
+
+## JSON Pointer details that break implementations
+
+The pointer is a JSON Pointer carried in a URI fragment. Two escape rules apply:
+
+- A `~` in a key becomes `~0`.
+- A `/` in a key becomes `~1`.
+
+So a field named `shipping/address` at the root is `#/shipping~1address`. Skip this and the client resolves the pointer to a path that does not exist. Most validation libraries return a dotted path like `profile.color`. Convert it to a pointer at the edge, or send both `pointer` and `parameter` and let each client pick.
+
+Array indexes are plain numbers: `#/items/0/quantity` is the quantity of the first item. Do not use `#/items[]/quantity` or a JSONPath expression in a member named `pointer`, because a client that follows the RFC example will treat it as a JSON Pointer and fail.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## The flat field map alternative
+
+Some teams send a map instead of an array:
+
+```json
+{
+  "type": "https://api.example.com/problems/validation-error",
+  "title": "Your request is not valid.",
+  "status": 422,
+  "errors": {
+    "age": "must be a positive integer",
+    "profile.color": "must be 'green', 'red' or 'blue'"
+  }
+}
+```
+
+| Design | Strengths | Weaknesses |
+| --- | --- | --- |
+| Array with `pointer` | Follows the RFC example, supports several errors per field, ordered | More bytes, clients must read two members per item |
+| Map of field to message | Small, easy for simple forms | One error per field, no room for a code without nesting, key escaping gets awkward |
+| Array with `parameter` only | Matches form inputs directly | Useless for clients sending a nested JSON body |
+
+The array wins when the API is public or when several rules can fail on one field. The map wins for a private API with flat forms and one message per field. Do not ship both in the same problem type, because clients will pick one and the other will rot.
+
+## One error per rule, not per field
+
+A password can fail length, character class, and a blocklist check at once. Sending only the first failure makes the user fix the field three times. Send three items with the same pointer and different `code` values, and let the client group them by pointer.
+
+Duplicate pointers are legal. A client that builds a `Map<pointer, message>` will overwrite, which is a client bug, but a short `code` member gives it a reason to keep the items apart.
+
+## Batch endpoints
+
+For a bulk import, per-item errors need an index. A pointer such as `#/items/42/email` identifies the row without a second member, and it keeps one problem type for the whole request. If failures do not share a type, RFC 9457 recommends reporting the most relevant one rather than inventing a batch container.
+
+## Security and privacy
+
+Validation errors echo input, and input contains secrets. A message like `password "hunter2" is too short` writes the password into logs, analytics, and client-side error reporters. Describe the rule, not the value: `must be at least 12 characters`. The same applies to tokens, card numbers, and personal data, and it applies to the `detail` on the parent object as much as to the array items.
+
+## Verify the body before you write the handler
+
+The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) has a validation array editor. It checks the pointer format, warns about duplicate pointers, keeps `detail` as a string, and rejects reserved extension names. Load the 422 preset to get the RFC example, then change the pointers to match your own payload.
+
+The [RFC 9457 overview](/blog/rfc-9457-problem-details-rest-api-errors) lists the five standard members, and the [Spring Boot and Express guide](/blog/rfc-9457-spring-boot-express-problem-detail) shows how to emit this array from a controller.
+
+## Frequently asked questions
+
+### Does RFC 9457 define an errors member?
+
+No. The standard defines five members: `type`, `title`, `status`, `detail`, and `instance`. The `errors` array is an example of a problem type's own extension in section 4.2. Document your item schema in the type definition.
+
+### Should a validation error use 400 or 422?
+
+Use 400 for a malformed request, such as invalid JSON, and 422 when the body is well-formed but a value is not acceptable. Pick one rule and apply it everywhere, because clients build error handling around the status code.
+
+### What is the correct JSON Pointer for a nested field?
+
+`/profile/color` from the document root. In a URI fragment, write `#/profile/color`. Escape `~` as `~0` and `/` as `~1` inside keys.
+
+### How do I report several errors on the same field?
+
+Send one item per failed rule with the same pointer and different `code` values. Clients that map one message per pointer must group the items.
+
+### Why should detail be human-readable rather than a code?
+
+Clients must not parse `detail`. Put the machine reason in a `code` member and keep `detail` short and translatable.

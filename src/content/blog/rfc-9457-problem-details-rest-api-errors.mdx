@@ -1,0 +1,159 @@
+---
+title: "RFC 9457 Problem Details: The Complete JSON Standard for REST API Errors"
+description: "The full member list, JSON schema, and content type for RFC 9457 problem details, with a valid example and the rules that make clients ignore a field."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["rfc9457-error-builder", "json-to-openapi", "json-formatter"]
+tags: ["rfc-9457", "api-errors", "http", "rest-api", "problem-details"]
+howToSteps:
+  - "Return Content-Type: application/problem+json from every error response."
+  - "Set type to an absolute URI that documents the problem, or omit it to use the about:blank default."
+  - "Repeat the HTTP status code as a JSON number in the status member so the body survives log storage."
+  - "Keep title constant for the problem type and put occurrence details in detail."
+  - "Validate the assembled object in a problem details builder before shipping the handler."
+faqs:
+  - question: "What are the standard members of an RFC 9457 problem details object?"
+    answer: "There are five: type, title, status, detail, and instance. All are optional, and each has a fixed JSON type. Unknown members are extensions, and consumers must ignore extensions they do not recognize. A member with the wrong JSON type must be ignored as if it were absent, so a status sent as the string \"422\" is not read as a number."
+  - question: "What Content-Type should an RFC 9457 error use?"
+    answer: "Use application/problem+json for the JSON format and application/problem+xml for the XML format. The JSON body is still valid JSON, so a client can parse it as JSON first and check the content type for the problem semantics. Do not return application/json on these responses, because proxies and clients use the type to tell an error document from a normal resource."
+  - question: "Is RFC 9457 the same as RFC 7807?"
+    answer: "RFC 9457 obsoletes RFC 7807 and keeps the same five members. It clarifies that unknown members are extensions, that a wrongly typed member must be ignored, and that absolute URIs are recommended for type and instance. It also adds IANA registration for problem types. Existing RFC 7807 bodies remain valid."
+  - question: "Should every error have a unique type URI?"
+    answer: "No. One type URI describes a class of problem, such as version-conflict, and every occurrence shares it. The instance member identifies the single occurrence. If every 409 response got its own type URI, clients could not branch on it and documentation could not describe it."
+  - question: "Can a problem details response omit the status member?"
+    answer: "Yes. RFC 9457 makes it optional. Skipping it is safe for live HTTP traffic because the response line carries the real code, but a body stored in a queue or log loses that code. Repeating the number is cheap, so keep it unless a system forbids extra fields."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+RFC 9457 defines one JSON shape for HTTP API errors, so a client can read an error from any service with the same parser. It replaces RFC 7807, keeps its five members, and adds stricter rules about how those members are interpreted.
+
+> RFC 9457 problem details is a JSON object returned with `Content-Type: application/problem+json` that carries five optional members: `type` (a URI identifying the problem class), `title` (a stable human summary), `status` (the HTTP status code as a number), `detail` (this occurrence's explanation), and `instance` (a URI for this occurrence). Any other member is an extension. A consumer must ignore a standard member whose JSON type is wrong.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## The five members, with their exact types
+
+| Member | JSON type | Required | What it identifies | Common mistake |
+| --- | --- | --- | --- | --- |
+| `type` | string (URI reference) | No, defaults to `about:blank` | The problem class | A relative value like `validation-error` that resolves differently per endpoint |
+| `title` | string | No | A short summary of the class | Changing it per occurrence, which turns it into a second `detail` |
+| `status` | number (integer) | No | The HTTP status the origin sent | Sending `"422"` as a string, which clients must ignore |
+| `detail` | string | No | This occurrence | Packing a stack trace or credentials into it |
+| `instance` | string (URI reference) | No | This occurrence's URI | A bare relative value such as `abc123` |
+| any other name | any JSON value | No | Problem-specific data | Reusing `type`, `title`, or a duplicate key |
+
+The type rules are the part teams get wrong. `type` is a URI reference, not a code or a message key. The spec recommends absolute URIs because a relative one resolves against the base URI of the request. The same body value `example-problem` becomes two different type URIs when it is served from `/foo/bar/123` and `/widget/456`. Use a full path like `/problems/validation-error` if you must stay relative, and prefer `https://api.example.com/problems/validation-error`.
+
+`status` is a number, and it is advisory. RFC 9457 says the generator must use the same code on the actual HTTP response, because generic HTTP software reads the response line only. A body that says 500 while the response line says 200 is a bug on both sides: clients that trust the body will show a failure for a success, and clients that trust the line will miss it.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## A minimal valid body
+
+A 404 for an order that does not exist can use the default type and let the status phrase do the work:
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/problem+json
+
+{
+  "title": "Not Found",
+  "status": 404,
+  "detail": "No order exists with that identifier.",
+  "instance": "/orders/9f30"
+}
+```
+
+`type` is absent, so RFC 9457 treats it as `about:blank`. For `about:blank`, the title should be the recommended status phrase, "Not Found" for 404. The status code is the entire meaning.
+
+Now a body that a client can branch on without string matching:
+
+```json
+{
+  "type": "https://api.example.com/problems/version-conflict",
+  "title": "The resource changed since you loaded it.",
+  "status": 409,
+  "detail": "Your update used version 7, but the stored resource is at version 9.",
+  "instance": "/requests/8f21c7a4",
+  "current_version": 9
+}
+```
+
+The client switches on the type URI, reads `current_version` as a number, and can show a merge screen. Nothing in the code depends on the wording of `detail`.
+
+## RFC 7807 versus RFC 9457
+
+| Question | RFC 7807 (2016) | RFC 9457 (2023) |
+| --- | --- | --- |
+| Members | type, title, status, detail, instance | Same five members |
+| Unknown members | Extensions, ignored by clients | Same, stated more explicitly |
+| Wrong JSON type | Not spelled out | The member MUST be ignored |
+| `type` guidance | URI reference | Absolute URIs recommended, `about:blank` default clarified |
+| Type registry | No | IANA "HTTP Problem Types" registry |
+| Status | Obsolete | Current standard |
+
+Migration is a no-op for most services. If your bodies already use the five members with correct types, you are compliant with both. The practical gain is the ambiguity that RFC 9457 removes: a string `status` is now clearly ignored, not "probably coerced".
+
+## Extensions, and when to add one
+
+Any member that is not one of the five is an extension. RFC 9457 asks authors to choose names that start with a letter, contain only letters, digits, and underscores, and are at least three characters long, so the same data can be serialized in XML. Names like `x-error-code` are legal JSON, but they break that guidance.
+
+A good extension answers a question the standard members cannot:
+
+- `current_version` on a conflict, so the client can retry with the right value.
+- `retry_after_seconds` on a 429, so a client that ignores headers still backs off.
+- `trace_id` on a 500, so a support ticket can find the request.
+- `errors` on a validation failure, with one item per bad field.
+
+A bad extension duplicates something the client already has, like `status_code` next to `status`, or exposes internals, like `stack_trace` and `sql_query`. RFC 9457 is not a debugging format; it describes the HTTP interface, and the security section warns that error bodies leak attack surface.
+
+## Edge cases that break real clients
+
+### A member with the wrong type is ignored, not fixed
+
+RFC 9457 says a member whose value type does not match must be ignored. A serializer that writes `"status": "422"` produces a body where a compliant client sees no status at all. This happens when the status comes from a template variable, an environment string, or a CLI argument. Cast to an integer at the boundary, not in the client.
+
+### `about:blank` still needs a title
+
+When the type is `about:blank`, the title should be the status phrase. If you return `{"status": 404}` with no title, you are compliant, but the body says nothing a log reader cannot see in the response line. Add the title or use a real type URI.
+
+### One body for several problems
+
+RFC 9457 recommends reporting the most relevant or urgent problem in one response, not a generic batch object. A validation failure is the exception where several errors share one type, which is why the `errors` array example exists. Mixing a 401 and a 422 in one body is not a standard shape and clients will not know which one caused the response.
+
+### Caches and intermediaries
+
+The content type matters. A cache or gateway that treats `application/json` as a normal payload may cache an error body and replay it. `application/problem+json` is unambiguous, and for errors you should usually send `Cache-Control: no-store` unless the problem is stable and public.
+
+### Localization
+
+`title` is allowed to change for localization, expressed through `Accept-Language`. `detail` can change per occurrence and per locale. Do not build client logic on either string. Branch on `type` and read typed extensions.
+
+## Build and check the body before the handler ships
+
+Hand-writing JSON in a handler is where the type errors start. The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) assembles the object with a real integer status, checks reserved and duplicate extension names, validates JSON Pointer values, and shows the final HTTP response. It runs in the browser and does not send the error body anywhere.
+
+For the next step, the [field-level validation errors guide](/blog/rfc-9457-validation-errors-extension-members) covers the `errors` array in detail, and the [Spring Boot and Express tutorial](/blog/rfc-9457-spring-boot-express-problem-detail) shows the smallest production handler for each framework.
+
+## Frequently asked questions
+
+### What are the standard members of an RFC 9457 problem details object?
+
+There are five: `type`, `title`, `status`, `detail`, and `instance`. All are optional. Any other member is an extension, and consumers must ignore extensions they do not recognize. A member with the wrong JSON type is ignored as if it were absent.
+
+### What Content-Type should an RFC 9457 error use?
+
+Use `application/problem+json` for JSON. The body is still valid JSON, so clients can parse it first and check the content type for problem semantics. `application/problem+xml` is the XML equivalent.
+
+### Is RFC 9457 the same as RFC 7807?
+
+RFC 9457 obsoletes RFC 7807 and keeps the same five members. The changes are clarifications: wrong-typed members are ignored, absolute URIs are recommended, and problem types are registered with IANA. Bodies valid under RFC 7807 remain valid.
+
+### Should every error have a unique type URI?
+
+No. A type URI identifies a class of problem, and `instance` identifies the occurrence. Per-occurrence type URIs prevent clients from branching and prevent documentation from describing the problem.
+
+### Can a problem details response omit the status member?
+
+Yes, it is optional. Omitting it is fine for live traffic but loses the code when a body is stored in a log or queue. Repeating the number costs a few bytes.

@@ -1,13 +1,13 @@
 ---
-title: "Tool #10 / 100: A JSON API Diff That Ignores the Noise"
-description: "Ship log for Tool #10: a browser JSON diff with key masks, id-matched arrays, a background worker, and exact syntax error locations."
+title: "Tool #11 / 100: A JSON API Diff That Ignores the Noise"
+description: "Ship log for Tool #11: a browser JSON diff with key masks, id-matched arrays, a background worker, and exact syntax error locations."
 pubDate: 2026-12-09
 author: kabir-nair
-toolNumber: 10
+toolNumber: 11
 relatedTools: ["json-api-diff-ignore-keys", "json-formatter", "graphql-query-inspector"]
 ---
 
-Tool #10 is live: [Compare JSON API Responses, Ignore Keys](/tools/json-api-diff-ignore-keys).
+Tool #11 is live: [Compare JSON API Responses, Ignore Keys](/tools/json-api-diff-ignore-keys).
 
 The request came from a familiar QA loop: deploy a backend upgrade, call the same endpoint twice, and try to spot the real change in a payload where the timestamp, request id, trace id, and array order have all moved. A text diff is technically correct and practically useless.
 
@@ -54,6 +54,6 @@ This compares JSON bodies, not headers, status codes, or timing. It does not val
 
 ## Progress
 
-10 of 100 tools shipped, each with a companion guide and this log.
+11 of 100 tools shipped, each with a companion guide and this log.
 
 The bundle for this one is three guides: a regression-testing workflow with a pattern list for volatile fields, a backward-compatibility checklist for backend upgrades, and a staging-versus-production workflow that treats the payload as sensitive even when the diff runs locally.

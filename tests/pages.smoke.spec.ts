@@ -16,6 +16,7 @@ const routes = [
   "/tools/graphql-query-inspector",
   "/tools/postman-to-http",
   "/tools/cache-control-parser",
+  "/tools/rfc9457-error-builder",
   "/tools/json-api-diff-ignore-keys",
   "/blog",
   "/blog/format-and-validate-json-safely",
@@ -36,6 +37,9 @@ const routes = [
   "/blog/stale-while-revalidate-vs-must-revalidate",
   "/blog/best-cache-control-headers-for-spa-html-json",
   "/blog/cloudflare-cache-miss-conflicting-cache-control",
+  "/blog/rfc-9457-problem-details-rest-api-errors",
+  "/blog/rfc-9457-validation-errors-extension-members",
+  "/blog/rfc-9457-spring-boot-express-problem-detail",
   "/blog/regression-test-rest-api-ignore-timestamps",
   "/blog/detect-silent-breaking-changes-json-api",
   "/blog/compare-staging-production-json-payloads",
@@ -49,7 +53,8 @@ const routes = [
   "/journey/tool-06-graphql-query-inspector",
   "/journey/tool-08-postman-to-http",
   "/journey/tool-09-cache-control-parser",
-  "/journey/tool-10-json-api-diff-ignore-keys",
+  "/journey/tool-10-rfc9457-error-builder",
+  "/journey/tool-11-json-api-diff-ignore-keys",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -94,6 +99,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/graphql-query-inspector",
       "/tools/postman-to-http",
       "/tools/cache-control-parser",
+      "/tools/rfc9457-error-builder",
       "/tools/json-api-diff-ignore-keys",
       "/blog/export-chrome-har-and-replay-with-curl",
       "/blog/compare-staging-production-json-payloads",
