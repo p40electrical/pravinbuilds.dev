@@ -12,6 +12,7 @@ const routes = [
   "/tools/graphql-query-inspector",
   "/tools/postman-to-http",
   "/tools/cache-control-parser",
+  "/tools/json-to-zod",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -31,6 +32,9 @@ const routes = [
   "/blog/stale-while-revalidate-vs-must-revalidate",
   "/blog/best-cache-control-headers-for-spa-html-json",
   "/blog/cloudflare-cache-miss-conflicting-cache-control",
+  "/blog/auto-generate-strict-zod-schemas-from-json",
+  "/blog/runtime-api-validation-react-vite-zod",
+  "/blog/zod-vs-typescript-interfaces-runtime-safety",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -41,6 +45,7 @@ const routes = [
   "/journey/tool-06-graphql-query-inspector",
   "/journey/tool-08-postman-to-http",
   "/journey/tool-09-cache-control-parser",
+  "/journey/tool-11-json-to-zod",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -85,8 +90,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/graphql-query-inspector",
       "/tools/postman-to-http",
       "/tools/cache-control-parser",
+      "/tools/json-to-zod",
       "/blog/export-chrome-har-and-replay-with-curl",
       "/blog/migrate-postman-to-vscode-http-files",
+      "/blog/auto-generate-strict-zod-schemas-from-json",
+      "/blog/runtime-api-validation-react-vite-zod",
+      "/blog/zod-vs-typescript-interfaces-runtime-safety",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(

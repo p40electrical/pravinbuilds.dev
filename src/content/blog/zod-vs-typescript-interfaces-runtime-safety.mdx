@@ -1,0 +1,123 @@
+---
+title: "Zod vs TypeScript Interfaces: Why Compile-Time Types Fail at Runtime"
+description: "Compare Zod schemas and TypeScript interfaces side by side: type erasure, why as casts lie at network boundaries, and when to use z.infer."
+pubDate: 2026-12-09
+author: aarav-mehta
+relatedTools: ["json-to-zod", "json-to-openapi", "json-formatter"]
+tags: ["zod", "typescript", "type-safety", "runtime-validation"]
+howToSteps:
+  - "Identify every untrusted boundary in your app: fetch responses, JSON.parse, URL params, localStorage, and webhook bodies."
+  - "Generate a Zod schema from real sample JSON instead of writing a duplicate TypeScript interface."
+  - "Derive the static TypeScript type directly via export type MyModel = z.infer<typeof MyModelSchema>."
+  - "Keep plain TypeScript interfaces for internal function signatures and pure component props that never cross I/O boundaries."
+faqs:
+  - question: "Does TypeScript check JSON.parse() or fetch() responses at runtime?"
+    answer: "No. TypeScript erases all interfaces, type aliases, and generics when compiling to JavaScript. At runtime, JSON.parse() and response.json() return untyped values, and a type assertion like as User only silences the compiler without checking the data."
+  - question: "Should I replace every TypeScript interface in my project with Zod?"
+    answer: "No. Use Zod at untrusted I/O boundaries (API responses, request bodies, forms, environment variables, and localStorage). Keep lightweight TypeScript interfaces or z.infer types for internal functions and React props where data is already validated."
+  - question: "What is the performance difference between TypeScript types and Zod schemas?"
+    answer: "TypeScript types have zero runtime cost because they do not exist after compilation. Zod executes validation checks in JavaScript at runtime, taking microseconds for typical API objects, so you only run it at boundaries rather than inside tight render loops."
+  - question: "How do I avoid maintaining both a Zod schema and a TypeScript interface?"
+    answer: "Define the Zod schema as the single source of truth and derive the TypeScript type with type User = z.infer<typeof UserSchema>. Generating the Zod schema directly from sample JSON gives you both the runtime validator and the compile-time type in one step."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+TypeScript interfaces protect you inside your editor, then disappear completely the moment your code compiles to JavaScript. At any network, storage, or `JSON.parse()` boundary, Zod fills that gap by validating real payloads at runtime and generating the TypeScript type from a single source of truth via `z.infer`.
+
+> TypeScript interfaces exist only at compile time and are erased before JavaScript runs, so `JSON.parse()` and `fetch()` payloads can violate them silently. Zod schemas validate unknown data at runtime inside the browser or server and infer the exact static TypeScript type with `z.infer`, eliminating duplicate definitions.
+
+<ToolCallout slug="json-to-zod" />
+
+## Compile-time vs runtime safety: side-by-side comparison
+
+| Dimension | TypeScript `interface` / `type` | Zod `z.object(...)` schema |
+| --- | --- | --- |
+| Exists after compilation to JS? | No (100% erased by `tsc` / Vite / esbuild) | Yes (runs real checks on live values) |
+| Validates `fetch().json()` or `JSON.parse()`? | No — relies on unsafe `as` casts | Yes — returns `success: true \| false` |
+| Catches `null` where `string` was expected? | Only if backend never lies | Immediately at parse time with exact path |
+| Runtime performance cost | Zero | Microseconds per payload at I/O boundaries |
+| Bundle size impact | 0 kB | ~12–14 kB gzipped (Zod v3) |
+| Can strip or reject unknown keys? | No (structural typing allows extra properties) | Yes (`strip`, `.strict()`, or `.passthrough()`) |
+| Single source of truth for static types? | Static only | Both runtime validator and `z.infer<typeof S>` |
+
+## Why `as MyInterface` silently breaks production
+
+Consider a classic TypeScript service helper that compiles cleanly with zero warnings:
+
+```ts
+interface Order {
+  id: string;
+  totalCents: number;
+  items: Array<{ sku: string; qty: number }>;
+}
+
+export async function loadOrder(id: string): Promise<Order> {
+  const res = await fetch(`/api/orders/${id}`);
+  return (await res.json()) as Order;
+}
+```
+
+When the backend deploys a change that returns `"items": null` for cancelled orders—or returns `{ "error": "Not found" }` on an unhandled status—`loadOrder` succeeds without throwing. The crash happens three components later when `order.items.reduce(...)` throws `TypeError: Cannot read properties of null (reading 'reduce')`.
+
+Replacing the interface and `as Order` cast with a Zod schema generated from real JSON fixes both layers at once:
+
+```ts
+import { z } from "zod";
+
+export const OrderSchema = z.object({
+  id: z.string().uuid(),
+  totalCents: z.number().int(),
+  items: z.array(
+    z.object({
+      sku: z.string(),
+      qty: z.number().int(),
+    }),
+  ).nullable(),
+});
+
+export type Order = z.infer<typeof OrderSchema>;
+```
+
+Now `OrderSchema.parse(await res.json())` fails immediately at the API boundary with the exact path `items` and expected type, while `type Order` stays 100% synchronized with the validator.
+
+## Three boundary traps TypeScript interfaces cannot catch
+
+### 1. Structural subtyping hides extra keys
+
+TypeScript uses structural typing, meaning an object with extra undocumented properties satisfies an `interface` without complaint. If you serialize that object back to a database or `localStorage`, sensitive or stale fields leak through. Zod lets you strip extra keys by default or fail loudly with `.strict()`.
+
+### 2. `JSON.parse()` returns `any` by design
+
+In TypeScript's standard library (`lib.es5.d.ts`), `JSON.parse(text: string): any` disables type checking for the entire parsed tree. Assigning the result directly to `const cfg: AppConfig = JSON.parse(raw)` compiles even if `raw` is `"[]"` or `{}`. Always pass `JSON.parse()` output into `schema.safeParse()`.
+
+### 3. `Date` objects vs ISO strings over JSON
+
+An `interface` written as `createdAt: Date` compiles fine when passed around in memory, yet `JSON.stringify` turns `Date` into an ISO 8601 string over the wire. A Zod schema generated from real JSON reveals that the wire format is `z.string().datetime()` (or `z.coerce.date()` if you intentionally parse it back into a `Date`).
+
+## When to keep plain TypeScript interfaces
+
+You do not need Zod everywhere. Keep plain `interface` and `type` declarations for:
+
+- React component props receiving already-validated state.
+- Internal helper function parameters and return types.
+- Pure domain calculations that never accept external JSON, `FormData`, or `localStorage`.
+
+Use Zod at every **untrusted boundary**, and generate the initial schema from real JSON samples rather than typing it twice. You can also cross-check your JSON contract with the [JSON to OpenAPI 3.1 Schema Generator](/tools/json-to-openapi) or validate raw payloads first in the [JSON Formatter & Validator](/tools/json-formatter).
+
+## Frequently asked questions
+
+### Does TypeScript check JSON.parse() or fetch() responses at runtime?
+
+No. TypeScript removes all type annotations during compilation. At runtime, `JSON.parse()` and `response.json()` return raw JavaScript values without any validation unless a runtime library like Zod inspects them.
+
+### Should I replace every TypeScript interface in my project with Zod?
+
+No. Keep Zod at external boundaries (network responses, request bodies, URL query strings, forms, and `localStorage`) and use plain TypeScript types or `z.infer` inside your application core.
+
+### What is the performance difference between TypeScript types and Zod schemas?
+
+TypeScript types cost zero CPU and zero bundle bytes at runtime. Zod validates object shapes at runtime in microseconds, which is negligible on network I/O boundaries but unnecessary inside tight animation or render loops.
+
+### How do I avoid maintaining both a Zod schema and a TypeScript interface?
+
+Write or generate the Zod schema first, then derive the static TypeScript type using `export type Name = z.infer<typeof NameSchema>`. Updating the schema updates both compile-time and runtime checks together.
