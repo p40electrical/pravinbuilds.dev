@@ -1,0 +1,54 @@
+---
+title: "Tool #10 / 100: An RFC 9457 Problem Details Builder That Catches Type Drift"
+description: "Ship log for Tool #10: an application/problem+json builder with typed extensions, validation error arrays, and a status member that stays a number."
+pubDate: 2026-12-09
+author: kabir-nair
+toolNumber: 10
+relatedTools: ["rfc9457-error-builder", "json-to-openapi", "json-formatter"]
+---
+
+Tool #10 is live: [RFC 9457 Problem Details JSON Builder](/tools/rfc9457-error-builder).
+
+RFC 9457 is a small spec: five optional members and a media type. That size is a trap. A builder looks like four text inputs and a JSON preview, and then the first real error body comes back from an API gateway with `"status": "422"` and every client that switches on the status silently stops working. The spec says a member with the wrong JSON type must be ignored, not coerced. A form field gives you a string, so the builder has to do the cast at the boundary, and it has to show when a field would be dropped.
+
+That is the part worth building. Writing the JSON takes a minute. Knowing which parts a consumer will ignore takes the validator.
+
+## What shipped
+
+The tool builds the body in the browser from four text fields, an optional validation error array, and a list of typed extension members. Each extension declares its JSON type: string, number, boolean, object, or array. The value is parsed against that type, so `"balance": 30` and `"balance": "30"` are different inputs, and the second one is only valid when the type is string.
+
+The validator reports the failures that matter at review time:
+
+- **Reserved names.** `type`, `title`, `status`, `detail`, and `instance` cannot be redefined as extensions. The builder rejects the row instead of letting the object key win.
+- **Duplicate keys.** A JSON object keeps one value per key, so a second `balance` row would silently replace the first. The tool flags it before the stringify step, because `JSON.stringify` never warns.
+- **Wrong JSON types.** A number field holding `thirty`, an array field holding an object, or a boolean field holding `yes` all become errors with the row name attached.
+- **Pointer format.** Validation items accept `#/age` or `/items/0/quantity` and warn on a dotted path, which many validation libraries return by default and which no JSON Pointer parser accepts.
+- **Naming guidance.** RFC 9457 says extension names should start with a letter, use only letters, digits, and underscores, and run at least three characters. That is a warning, not an error, because the JSON is still legal.
+
+The output panel shows the pretty body and, below it, a full HTTP response with the `application/problem+json` content type and the status line. The 422 preset loads the exact validation example from section 4.2 of the RFC, so the first thing a visitor sees is a body that the spec itself prints.
+
+## The lesson: a form input is not a JSON number
+
+The first version serialized the status field straight through. The component held form state as strings, which is normal for React inputs, and `JSON.stringify({ status: "422" })` produces `"status":"422"`. Every unit test I wrote compared the object to a fixture that also had a string status, so the tests agreed with the bug.
+
+It surfaced when I loaded the body into a JSON Schema validator with the schema from Appendix A of the RFC. The schema says `status` is an integer with a minimum of 100 and a maximum of 599. The string failed, which is correct. RFC 9457 then explains the consequence: a consumer must ignore a member whose type does not match, so the status member is not "422 as a string" to a client. It is absent.
+
+The fix is one `Number()` at the input boundary plus a guard, and the guard is the useful part. If the text is not three digits, the builder reports an error instead of writing `null` or `0`. The test now asserts `typeof problem.status === "number"` and runs the whole body through `JSON.parse` before checking values, because comparing against a fixture only proves the builder matches its author. The schema was the second opinion the tests needed.
+
+The wider lesson is that form state and wire format are different types even when both look like text on screen. Any builder that turns user input into a protocol body needs one explicit conversion point and a test against the protocol's own schema, not only against a hand-written expected object.
+
+## Where the tool refuses to guess
+
+A missing `type` is not an error. RFC 9457 says the value defaults to `about:blank`, so the builder leaves the member out and notes the default. It also fills the title with the status reason phrase, because the spec says `about:blank` problems should use that phrase. If you type a different title, the tool warns instead of rewriting it: you may have a good reason, and silently changing user input is worse than a warning.
+
+The `errors` member is a deliberate extension, not a standard field. The RFC shows it as an example of a problem type defining its own members, so the builder labels it as an extension and lets you add a `parameter` member next to `detail` and `pointer`. It also warns when the array is enabled with no rows, since a client that reads `errors.length` would show an empty failure list.
+
+Two things are out of scope on purpose. The tool does not generate server code, because the framework shapes differ too much and a bad snippet is worse than none. It also does not validate that a type URI resolves: that requires a network request, and the whole point is that this page sends nothing.
+
+## Progress
+
+10 of 100 tools shipped, each with a companion guide and this log.
+
+This bundle adds three guides: a standards overview of the five members and the RFC 7807 changes, a design guide for the validation errors array and JSON Pointer escaping, and a tutorial with a Spring Boot controller advice and an Express helper that produce the same body.
+
+The next API tool on the list is a problem-details response checker: paste a raw HTTP response and see which members a compliant client would ignore. That is the same validator with the HTTP framing read instead of typed.

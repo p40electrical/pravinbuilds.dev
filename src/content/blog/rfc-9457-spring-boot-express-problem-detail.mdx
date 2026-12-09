@@ -1,0 +1,274 @@
+---
+title: "RFC 9457 ProblemDetail in Spring Boot 3 and Express: Two Working Handlers"
+description: "Return RFC 9457 ProblemDetail from Spring Boot 3 with a controller advice, and build the same application/problem+json body in Express with a small helper."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["rfc9457-error-builder", "json-to-openapi", "cors-preflight-tester"]
+tags: ["rfc-9457", "spring-boot", "express", "java", "nodejs", "api-errors"]
+howToSteps:
+  - "Pick one problem type URI per error class and keep it in configuration, not in each handler."
+  - "In Spring Boot 3, return ProblemDetail from a @RestControllerAdvice and set the type, title, and extensions with setProperty."
+  - "In Express, write one sendProblem helper that sets Content-Type to application/problem+json and a numeric status."
+  - "Map validation failures into the errors extension array instead of returning the framework's default message."
+  - "Test the raw response body and content type, not only the title, because serializers change number types."
+faqs:
+  - question: "Does Spring Boot 3 support RFC 9457 out of the box?"
+    answer: "Spring Framework 6, which Spring Boot 3 uses, includes the ProblemDetail class and serializes it as application/problem+json when it is returned from a controller. Spring Boot can also convert some framework exceptions to problem details when spring.mvc.problemdetails.enabled is set to true. Your own handlers still need to set type, title, and extensions, because the framework cannot guess your problem type URIs."
+  - question: "Why does Spring return a type URI that I did not configure?"
+    answer: "ProblemDetail defaults to about:blank when setType is not called. A body with type about:blank means the status code carries all the meaning. Call setType(URI.create(\"https://api.example.com/problems/validation-error\")) on the detail object, or configure a base URI and build the type from it."
+  - question: "How do I set Content-Type to application/problem+json in Express?"
+    answer: "Use res.type(\"application/problem+json\").send(problem) or res.set(\"Content-Type\", \"application/problem+json\").json(problem). Call it before the body is sent. Express defaults to application/json, which parses but loses the signal that the body is a problem document."
+  - question: "Should the Express handler catch JSON parse errors too?"
+    answer: "Yes. express.json() raises a SyntaxError with status 400 when the request body is not valid JSON. Add an error middleware after the router that checks for that error and returns a problem body with type about:blank and status 400, otherwise malformed requests fall through to the default HTML error page."
+  - question: "Can ProblemDetail carry the validation errors array?"
+    answer: "Yes. Call setProperty(\"errors\", list) on the ProblemDetail, where list is a list of maps or records with detail and pointer members. The property is serialized next to status and title. Keep item fields stable, because clients must be coded against your problem type definition, not against an RFC member."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Both frameworks can return RFC 9457 problem details, but only one ships a type for it. Spring has `ProblemDetail`. Express needs a helper function. The bodies should be identical.
+
+> Return `application/problem+json` with the five standard members. In Spring Boot 3, build an `org.springframework.http.ProblemDetail`, call `setType`, `setTitle`, and `setProperty` for extensions, then return it inside a `ResponseEntity`. In Express, set the status on the response, call `res.type("application/problem+json")`, and send a plain object with a numeric `status`. In both cases, convert validation failures into an `errors` array instead of returning the framework's default message.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## Spring Boot 3: a controller advice that returns ProblemDetail
+
+Spring Framework 6 added `ProblemDetail`. A handler can return it directly, and the Jackson message converter writes it as JSON with the right content type.
+
+```java
+package com.example.api;
+
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+public class ProblemAdvice {
+
+  private static final URI VALIDATION_TYPE =
+      URI.create("https://api.example.com/problems/validation-error");
+
+  private static final URI CONFLICT_TYPE =
+      URI.create("https://api.example.com/problems/version-conflict");
+
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  public ResponseEntity<ProblemDetail> onValidation(MethodArgumentNotValidException ex) {
+    List<Map<String, String>> errors = ex.getBindingResult().getFieldErrors().stream()
+        .map(this::toErrorItem)
+        .toList();
+
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+        HttpStatus.UNPROCESSABLE_ENTITY,
+        "One or more fields failed validation.");
+    problem.setType(VALIDATION_TYPE);
+    problem.setTitle("Your request is not valid.");
+    problem.setProperty("errors", errors);
+
+    return ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY)
+        .contentType(org.springframework.http.MediaType.parseMediaType("application/problem+json"))
+        .body(problem);
+  }
+
+  private Map<String, String> toErrorItem(FieldError error) {
+    return Map.of(
+        "detail", error.getDefaultMessage() == null ? "is not valid" : error.getDefaultMessage(),
+        "parameter", error.getField(),
+        "pointer", toPointer(error.getField()));
+  }
+
+  private String toPointer(String field) {
+    String[] parts = field.split("\\.");
+    StringBuilder pointer = new StringBuilder("#");
+    for (String part : parts) {
+      pointer.append('/').append(part.replace("~", "~0").replace("/", "~1"));
+    }
+    return pointer.toString();
+  }
+}
+```
+
+Three details decide whether this is compliant:
+
+1. `forStatusAndDetail` sets `status` to an integer, so the JSON has `"status": 422`, not `"422"`.
+2. `setType` is explicit. Without it, `ProblemDetail` uses `about:blank`, which is valid but removes the ability to branch on the type.
+3. `setProperty("errors", errors)` becomes a sibling of `status`. Spring serializes it with the rest of the object.
+
+A conflict handler is the same shape with `CONFLICT_TYPE`, status 409, and a `current_version` property:
+
+```java
+@ExceptionHandler(StaleVersionException.class)
+public ResponseEntity<ProblemDetail> onConflict(StaleVersionException ex) {
+  ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+  problem.setType(CONFLICT_TYPE);
+  problem.setTitle("The resource changed since you loaded it.");
+  problem.setProperty("current_version", ex.getCurrentVersion());
+  return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
+}
+```
+
+If you return the `ProblemDetail` directly instead of a `ResponseEntity`, Spring uses the status carried in the object. That is shorter, but the content type then depends on the request's `Accept` header, so an explicit `produces` or `ResponseEntity` makes the response predictable for clients.
+
+### Framework exceptions
+
+Spring Boot can convert built-in exceptions such as `ResponseStatusException` and `ErrorResponseException` to problem details. The opt-in property is:
+
+```properties
+spring.mvc.problemdetails.enabled=true
+```
+
+Those bodies use `about:blank` and the framework's title. They are compliant, but they do not carry your problem type URIs or extensions. Treat them as a fallback and map the exceptions your API documents.
+
+<ToolCallout slug="rfc9457-error-builder" />
+
+## Express: one helper, then use it everywhere
+
+Express has no problem details type. Set the header and send the object. The helper is small enough to keep in `lib/problem.js`.
+
+```js
+// lib/problem.js
+export function problem(status, { type, title, detail, instance, ...extensions }) {
+  return {
+    ...(type ? { type } : {}),
+    ...(title ? { title } : {}),
+    status,
+    ...(detail ? { detail } : {}),
+    ...(instance ? { instance } : {}),
+    ...extensions,
+  };
+}
+
+export function sendProblem(res, status, body) {
+  return res
+    .status(status)
+    .type("application/problem+json")
+    .send(body);
+}
+```
+
+Two properties of this helper matter. `status` is always a number, and the extensions are spread after the standard members, so a caller cannot accidentally send `errors` as a string when the handler passes a string for `type`.
+
+A route with validation:
+
+```js
+import express from "express";
+import { problem, sendProblem } from "./lib/problem.js";
+
+const app = express();
+app.use(express.json());
+
+const VALIDATION_TYPE = "https://api.example.com/problems/validation-error";
+
+app.post("/users", (req, res) => {
+  const { age, profile } = req.body ?? {};
+  const errors = [];
+
+  if (!Number.isInteger(age) || age <= 0) {
+    errors.push({
+      detail: "must be a positive integer",
+      pointer: "#/age",
+      parameter: "age",
+      code: "positive_integer",
+    });
+  }
+  if (!["green", "red", "blue"].includes(profile?.color)) {
+    errors.push({
+      detail: "must be 'green', 'red' or 'blue'",
+      pointer: "#/profile/color",
+      parameter: "profile.color",
+      code: "enum",
+    });
+  }
+
+  if (errors.length > 0) {
+    return sendProblem(
+      res,
+      422,
+      problem(422, {
+        type: VALIDATION_TYPE,
+        title: "Your request is not valid.",
+        detail: `${errors.length} field${errors.length === 1 ? "" : "s"} failed validation.`,
+        errors,
+      }),
+    );
+  }
+
+  return res.status(201).json({ id: "new-user" });
+});
+```
+
+Handle the JSON parse failure separately, because `express.json()` produces an error with `status` 400 and no route code runs:
+
+```js
+app.use((err, req, res, next) => {
+  if (err?.type === "entity.parse.failed") {
+    return sendProblem(
+      res,
+      400,
+      problem(400, {
+        title: "Bad Request",
+        detail: "The request body is not valid JSON.",
+      }),
+    );
+  }
+  return next(err);
+});
+```
+
+The error middleware must come after the routes, and it needs all four arguments for Express to treat it as an error handler.
+
+## The same request, two bodies
+
+| Field | Spring Boot 3 | Express |
+| --- | --- | --- |
+| Status type | `int` set by `ProblemDetail` | Number you pass to `res.status` |
+| Content type | `ResponseEntity.contentType(...)` | `res.type("application/problem+json")` |
+| Type URI | `setType(URI)` | Plain property |
+| Extension | `setProperty("errors", list)` | Spread into the object |
+| Default when not set | `about:blank` | Nothing, so the body may have no type |
+| Validation source | `MethodArgumentNotValidException` | Manual checks or a schema library |
+
+The gap is the default. Spring produces a valid object even when a handler forgets a field. Express produces exactly what you send, which is why a shared helper is worth the ten lines: it enforces the number status and the content type in one place.
+
+## Verify the output, not the handler
+
+Both snippets are easy to get 95% right and wrong in the one place clients notice: the serialized body. Check the raw response:
+
+```bash
+curl -i -X POST http://localhost:3000/users \
+  -H "Content-Type: application/json" \
+  -d '{"age": -1, "profile": {"color": "purple"}}'
+```
+
+The response line must be `422`, the content type must be `application/problem+json`, and `status` must be an unquoted number. Paste the body into the [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) to check reserved names, the pointer format, and the extension types against the same rules a client will apply.
+
+The [validation errors design guide](/blog/rfc-9457-validation-errors-extension-members) covers the item schema, and the [standards overview](/blog/rfc-9457-problem-details-rest-api-errors) explains why a wrong-typed member is ignored rather than coerced.
+
+## Frequently asked questions
+
+### Does Spring Boot 3 support RFC 9457 out of the box?
+
+Spring Framework 6, used by Spring Boot 3, includes `ProblemDetail` and serializes it as `application/problem+json`. Framework exceptions can be converted with `spring.mvc.problemdetails.enabled=true`. Your own handlers must still set type, title, and extension members.
+
+### Why does Spring return a type URI that I did not configure?
+
+`ProblemDetail` defaults to `about:blank`. Call `setType(URI.create("https://api.example.com/problems/validation-error"))` or build it from a configured base URI.
+
+### How do I set Content-Type to application/problem+json in Express?
+
+Call `res.type("application/problem+json")` before sending, or set the header explicitly. Express defaults to `application/json`.
+
+### Should the Express handler catch JSON parse errors too?
+
+Yes. `express.json()` raises a 400 `SyntaxError` before your route runs. Add error middleware after the routes and return a problem body for `entity.parse.failed`.
+
+### Can ProblemDetail carry the validation errors array?
+
+Yes. `setProperty("errors", list)` serializes the list next to `status` and `title`. Keep the item fields stable and documented in your problem type.
