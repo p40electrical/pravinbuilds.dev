@@ -1,0 +1,55 @@
+---
+title: "Tool #9 / 100: A Cache-Control Parser That Explains the Precedence"
+description: "Ship log for Tool #9: a header parser that computes browser and CDN lifetimes, subtracts Age, and names the directive conflicts behind cache misses."
+pubDate: 2026-12-09
+author: kabir-nair
+toolNumber: 9
+relatedTools: ["cache-control-parser", "cors-preflight-tester", "har-to-curl"]
+---
+
+Tool #9 is live: [Cache-Control Directive Parser and Explainer](/tools/cache-control-parser).
+
+Everyone has read `cache-control: no-cache` and assumed it means "do not cache". The browser stores that response, then revalidates it on every request, which is why the network panel shows a 304 instead of a download. The directive that forbids storage is `no-store`, and the two differ by one word and one whole caching strategy.
+
+That confusion is the reason this tool exists. Parsing a header is easy. Explaining what the parsed result will do, and which directive wins when two of them disagree, is the useful part.
+
+## What shipped
+
+The parser splits the header into directives, keeps quoted field lists intact, and reports what is wrong with each one: a missing value on `max-age`, a value on `public`, a duplicate that RFC 9111 will ignore, seconds that are not a number, and unknown extension directives that no cache can enforce.
+
+Two panels do the work a table cannot:
+
+- **Freshness with Age applied.** Paste the `Age` header a CDN returned and the tool subtracts it from both lifetimes. A copy with `s-maxage=300` and `Age: 295` has five seconds left, and that number explains a cache-hit ratio better than the header does.
+- **A CDN header field.** `CDN-Cache-Control` and `Surrogate-Control` set the shared-cache lifetime without touching browsers. The tool shows the browser lifetime from Cache-Control and the shared lifetime from the CDN header side by side, because that split is the most common source of "the header is right but the cache misses".
+
+It also flags the pairs that cancel each other: `no-cache` with `immutable`, `public` with `private`, `private` with `s-maxage`, `immutable` without `max-age`, and `stale-while-revalidate` with no lifetime to extend. Each one is a real configuration accident, not a theoretical one.
+
+## The lesson: a comma is not always a separator
+
+The first parser version split on commas. It passed every test I wrote, because I wrote the headers.
+
+Then I tried a realistic one:
+
+```http
+private="set-cookie, authorization", max-age=0
+```
+
+That is valid HTTP. The value of `private` is a quoted list of field names, and the comma inside it is data, not a separator. Splitting on every comma produced a directive named `authorization"` and an issue about an invalid token, so a correct header was reported as broken.
+
+The fix is a small scanner rather than a regex: walk the string, flip a quote flag on each `"`, and only split when the flag is off. The same scanner handles the `=` split so a quoted value containing `=` stays in one piece. It is about twenty lines, and it removed a whole class of false errors.
+
+The wider lesson is about test fixtures. Every header I invented used the directives I was thinking about. The bug only appeared when I pasted a header from a real response with a field list in it. A parser's test suite needs inputs written by someone else, or it only proves the parser agrees with its author.
+
+## Where the tool refuses to guess
+
+A header can be syntactically valid and still be ambiguous. `max-age` appears twice with different values: RFC 9111 says the first one wins, so the tool reports the duplicate and uses the first value rather than quietly picking the larger number. A negative `max-age` is not a lifetime at all, so it becomes an error instead of a zero.
+
+Missing information is stated, not invented. With no `max-age` and no `s-maxage`, the tool reports heuristic freshness rather than a made-up number, because caches are allowed to decide for themselves. That is less satisfying than a TTL badge, and it is accurate.
+
+There is one deliberate omission: the `Expires` header. It is mostly replaced by `max-age`, and supporting it properly means comparing a date against the `Date` header, not against the local clock. A tool that shows a wrong remaining lifetime for `Expires` is worse than a tool that says it does not cover it.
+
+## Progress
+
+9 of 100 tools shipped, each with a companion guide and this log.
+
+The bundle for this one is three guides: a decision-table explainer for `stale-while-revalidate` against `must-revalidate`, a preset sheet for hashed assets, HTML, and JSON, and a troubleshooting walk for Cloudflare cache misses that starts with `cf-cache-status` and `Age` instead of the header everyone blames first.

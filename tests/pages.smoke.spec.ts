@@ -11,6 +11,7 @@ const routes = [
   "/tools/webhook-hmac-verifier",
   "/tools/graphql-query-inspector",
   "/tools/postman-to-http",
+  "/tools/cache-control-parser",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -27,6 +28,9 @@ const routes = [
   "/blog/migrate-postman-to-vscode-http-files",
   "/blog/rest-client-environments-and-secrets",
   "/blog/plain-text-http-files-vs-postman",
+  "/blog/stale-while-revalidate-vs-must-revalidate",
+  "/blog/best-cache-control-headers-for-spa-html-json",
+  "/blog/cloudflare-cache-miss-conflicting-cache-control",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -36,6 +40,7 @@ const routes = [
   "/journey/tool-05-cors-preflight-tester",
   "/journey/tool-06-graphql-query-inspector",
   "/journey/tool-08-postman-to-http",
+  "/journey/tool-09-cache-control-parser",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -79,6 +84,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/webhook-hmac-verifier",
       "/tools/graphql-query-inspector",
       "/tools/postman-to-http",
+      "/tools/cache-control-parser",
       "/blog/export-chrome-har-and-replay-with-curl",
       "/blog/migrate-postman-to-vscode-http-files",
     ]) {

@@ -1,0 +1,148 @@
+---
+title: "Best Cache-Control Headers for Hashed Assets, HTML, and JSON APIs"
+description: "Copy-paste Cache-Control presets for hashed assets, HTML shells, and JSON APIs, with the reason for each directive and the failure that follows without it."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["cache-control-parser", "curl-to-javascript-fetch", "har-to-curl"]
+tags: ["cache-control", "http-headers", "spa", "cdn", "api", "web-performance"]
+howToSteps:
+  - "Split your responses into three groups: hashed assets, HTML documents, and API payloads."
+  - "Give hashed assets a one-year max-age with immutable, and never reuse their URLs for new content."
+  - "Give HTML a zero or short max-age so a deploy is visible, and add a shared-cache lifetime at the edge when needed."
+  - "Give private API data no-store or private with revalidation, and paste each header into a parser to confirm the browser and CDN lifetimes."
+faqs:
+  - question: "Should a single-page app cache its index.html?"
+    answer: "Only briefly. The HTML shell names the hashed JavaScript and CSS bundles, so a stale shell points at files that may no longer exist. Use public, max-age=0, must-revalidate, or let the edge hold it for a minute with s-maxage=60 while browsers revalidate every time."
+  - question: "Why does max-age=0 not stop the browser from caching?"
+    answer: "max-age=0 means stale immediately, so the browser stores the response and revalidates it before reuse. That is usually what you want for HTML because a 304 response is small. To forbid storage, use no-store. To store and always revalidate, use no-cache, which says the same thing more explicitly."
+  - question: "What Cache-Control value should a JSON API return?"
+    answer: "If the response depends on the user, private, max-age=0, must-revalidate is a safe default, and private, no-store for tokens or personal records. If the data is public and changes slowly, public, max-age=60, s-maxage=300, stale-while-revalidate=600 lets the CDN absorb traffic while browsers stay close to fresh."
+  - question: "Do I need s-maxage if I already set max-age?"
+    answer: "Only when the CDN should keep a copy for a different length of time than the browser. s-maxage overrides max-age for shared caches, so max-age=0, s-maxage=3600 means every browser revalidates while the edge serves an hour-old copy without asking the origin."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Cache-Control is not one setting. It is a different setting per asset class, because a hashed font and a user's invoice have opposite requirements. The working pattern is three presets: immutable for hashed files, revalidate for HTML, and a short private lifetime for API data.
+
+> For hashed assets use `public, max-age=31536000, immutable`. For HTML use `public, max-age=0, must-revalidate`, optionally with `s-maxage=60` so the CDN absorbs traffic. For private JSON use `private, no-cache`, and for public JSON use `public, max-age=60, s-maxage=300, stale-while-revalidate=600`.
+
+<ToolCallout slug="cache-control-parser" />
+
+## The presets
+
+<div className="overflow-x-auto">
+
+| Response type | Header | Browser result | Shared-cache result |
+| --- | --- | --- | --- |
+| Hashed asset (`app.9f2c1.js`) | `public, max-age=31536000, immutable` | Fresh for a year, never revalidated | Fresh for a year |
+| Unhashed static file (`logo.png`) | `public, max-age=3600` | Fresh for an hour | Fresh for an hour |
+| HTML shell | `public, max-age=0, must-revalidate` | Revalidates on every navigation | Revalidates |
+| HTML shell, edge-cached | `public, max-age=0, s-maxage=60, stale-while-revalidate=30` | Revalidates | Serves up to 60s old, refreshes in background |
+| Private JSON | `private, no-cache` | Stores, revalidates each time | Must not store |
+| Public JSON feed | `public, max-age=60, s-maxage=300, stale-while-revalidate=600` | Fresh for a minute | Fresh for five minutes |
+| Tokens and personal records | `no-store` | Never written to disk | Never written |
+| Redirect (301) | `public, max-age=3600` | Fresh for an hour | Fresh for an hour |
+
+</div>
+
+Each row exists because of one failure. The hashed asset row avoids a revalidation request for a file that cannot change. The HTML row avoids a user seeing yesterday's shell after a deploy. The private JSON row avoids a CDN handing one user's data to another.
+
+## Why the hashed-asset preset works
+
+`immutable` is a promise that the bytes at this URL will not change while the response is fresh. That promise is only safe when the URL contains a content hash, because a content change produces a new URL and a new cache entry.
+
+The failure case is a file named `app.js` with `max-age=31536000, immutable`. The first deploy is cached for a year in every browser that visits, and no later deploy can reach those users. The header is correct; the filename convention is not.
+
+A one-year lifetime also matters for the count: at `max-age=3600`, a daily visitor revalidates a bundle six times a day. At one year, the bundle is fetched once, and the only cost is a larger cache footprint.
+
+## Why HTML should not get a long max-age
+
+The HTML shell is the one response whose content changes on every deploy while its URL never does. Cache it for a year and users keep loading old bundle names until the cache expires.
+
+`max-age=0, must-revalidate` looks wasteful, but the cost is one conditional request per navigation:
+
+```http
+GET / HTTP/1.1
+If-None-Match: "a91f3c"
+
+HTTP/1.1 304 Not Modified
+Cache-Control: public, max-age=0, must-revalidate
+```
+
+The body is not sent, so the transfer is a few hundred bytes of headers. That is the price of a deploy being visible immediately.
+
+If the origin cannot take that traffic, move the caching to the edge rather than the browser:
+
+```http
+Cache-Control: public, max-age=0, s-maxage=60, stale-while-revalidate=30
+```
+
+Browsers still revalidate on navigation, while the CDN answers from its own copy for a minute and refreshes in the background. A deploy becomes visible within about a minute without a stampede.
+
+## Why API caching needs a privacy split
+
+Two API responses can look identical in shape and need opposite headers. A product list can be cached by anyone. A customer's order history cannot.
+
+The decision table is short:
+
+<div className="overflow-x-auto">
+
+| Data | Header | Reason |
+| --- | --- | --- |
+| Public, changes often | `public, max-age=0, s-maxage=30` | Edge absorbs bursts, clients stay current |
+| Public, changes slowly | `public, max-age=60, s-maxage=300` | Fewer origin calls without visible staleness |
+| Per-user, read-often | `private, no-cache` | Stored, but revalidated so a logout cannot leak |
+| Per-user, sensitive | `private, no-store` | Nothing on disk |
+| Mutations (`POST`, `PUT`) | `no-store` | No cache should replay the response |
+
+</div>
+
+A missing header is not a safe default. When Cache-Control is absent, caches may store the response and apply heuristic freshness, so a JSON endpoint without a header can be served from a CDN cache for minutes. `private` is explicit; silence is not.
+
+## Framework snippets
+
+The presets above describe responses. Getting there depends on the stack:
+
+```nginx
+# nginx: hashed assets, then HTML at the root
+location ~* \.(?:js|css|woff2|png|jpg|svg)$ {
+  add_header Cache-Control "public, max-age=31536000, immutable";
+}
+
+location = /index.html {
+  add_header Cache-Control "public, max-age=0, must-revalidate";
+}
+```
+
+```js
+// Express: private JSON, then a public feed
+app.get("/api/me", (req, res) => {
+  res.set("Cache-Control", "private, no-cache");
+  res.json(currentUser);
+});
+
+app.get("/api/products", (req, res) => {
+  res.set("Cache-Control", "public, max-age=60, s-maxage=300, stale-while-revalidate=600");
+  res.json(products);
+});
+```
+
+Two traps live in these snippets. `add_header` in nginx replaces headers from the upstream response at that level, so a header set in your app can vanish. Express sends its own `ETag` by default, which is what makes `no-cache` cheap.
+
+## Comparison: three presets side by side
+
+<div className="overflow-x-auto">
+
+| | Hashed asset | HTML shell | Private JSON |
+| --- | --- | --- | --- |
+| Header | `public, max-age=31536000, immutable` | `public, max-age=0, must-revalidate` | `private, no-cache` |
+| Browser requests per day (repeat visitor) | 0 | 1 conditional | 1 conditional per view |
+| CDN can store | Yes | Yes | No |
+| Safe after a deploy | Yes, new URL | Yes | Yes |
+| Broken by renaming the file | Yes | No | No |
+
+</div>
+
+## Check the result, do not guess
+
+Header merging is where presets fail. A CDN rule, a framework default, and a proxy can each add a directive, and the final header is the only one that matters. Paste it into the [Cache-Control parser](/tools/cache-control-parser) to see the browser lifetime, the shared lifetime, and any duplicate or contradictory directive before it reaches production.
