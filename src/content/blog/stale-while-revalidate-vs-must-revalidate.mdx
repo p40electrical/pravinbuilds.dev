@@ -1,0 +1,146 @@
+---
+title: "stale-while-revalidate vs must-revalidate: What Each Cache Directive Does"
+description: "Compare stale-while-revalidate, must-revalidate, and stale-if-error with a decision table, a timed example, and the header each one needs to work."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["cache-control-parser", "cors-preflight-tester", "curl-to-javascript-fetch"]
+tags: ["cache-control", "http-caching", "cdn", "web-performance", "http-headers"]
+howToSteps:
+  - "Write a base lifetime first: max-age for browsers and s-maxage for shared caches."
+  - "Add stale-while-revalidate when a slightly old copy is acceptable while the cache refreshes in the background."
+  - "Add must-revalidate when a stale copy must never be served after the refresh window ends."
+  - "Paste the resulting header into a Cache-Control parser to confirm the browser and shared lifetimes and check for conflicts."
+faqs:
+  - question: "Can stale-while-revalidate and must-revalidate appear in one header?"
+    answer: "Yes, and the order matters. stale-while-revalidate opens a window where a stale copy is served while the refresh runs. Once that window ends, must-revalidate forbids serving stale content, so the next request waits for the origin. The two directives describe different phases, not rival policies."
+  - question: "Is stale-while-revalidate part of the HTTP standard?"
+    answer: "It is defined in RFC 5861 as an HTTP cache extension, not in RFC 9111. Browsers and CDNs implement it unevenly, so treat it as an optimization that must degrade safely. Without a max-age there is no freshness window for it to extend."
+  - question: "How is stale-while-revalidate different from stale-if-error?"
+    answer: "stale-while-revalidate responds to normal staleness: the copy is old and the cache refreshes it in the background. stale-if-error responds to failure: revalidation returned a 5xx or the origin was unreachable. One keeps the site fast, the other keeps it up."
+  - question: "Does must-revalidate stop the browser back button from using a cached page?"
+    answer: "Not by itself. Browsers have separate history and back-forward cache behavior, and pages can still be restored from the back-forward cache without a network request. must-revalidate constrains RFC 9111 caches, so test the real browser path before relying on it for privacy."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+`stale-while-revalidate` lets a cache serve an expired copy while it fetches a fresh one in the background. `must-revalidate` forbids serving that expired copy at all once the freshness lifetime ends. They solve different problems: one trades correctness for latency, the other trades latency for correctness. Put both in a header and they run in sequence, not in conflict.
+
+> `stale-while-revalidate=<seconds>` adds a window after `max-age` where a cache may serve the stale copy and refresh in parallel. `must-revalidate` forbids serving stale content once that window ends. Neither directive does anything useful without a positive `max-age` or `s-maxage` to define when the content first goes stale.
+
+<ToolCallout slug="cache-control-parser" />
+
+## What does each directive actually do?
+
+<div className="overflow-x-auto">
+
+| Directive | Applies to | Needs a lifetime? | Cache behavior |
+| --- | --- | --- | --- |
+| `max-age=N` | Browsers and shared caches | It is the lifetime | Fresh for N seconds, then stale |
+| `s-maxage=N` | Shared caches only | It is the lifetime | Overrides `max-age` at the CDN, ignored by browsers |
+| `stale-while-revalidate=N` | Browsers and shared caches | Yes, `max-age` or `s-maxage` | Serves stale for N seconds and refreshes in parallel |
+| `must-revalidate` | Shared caches and browsers | Yes | After the freshness lifetime, no stale copy may be served |
+| `proxy-revalidate` | Shared caches only | Yes | Same as `must-revalidate`, but browsers are free to serve stale |
+| `stale-if-error=N` | Browsers and shared caches | Yes, in practice | Serves stale for N seconds when revalidation fails |
+| `no-cache` | Browsers and shared caches | No | Stores the copy, revalidates before every reuse |
+| `no-store` | Everything | No | Never writes the response to a cache |
+
+</div>
+
+The table hides the important part: these directives act on two different clocks. `max-age` decides when content becomes stale. The stale directives decide what may happen after that moment.
+
+## What happens in a real timeline?
+
+Take a response sent at `t=0` with:
+
+```http
+Cache-Control: public, max-age=60, stale-while-revalidate=30, must-revalidate
+```
+
+<div className="overflow-x-auto">
+
+| Time | State | What a request gets | Network |
+| --- | --- | --- | --- |
+| 0s–60s | Fresh | The stored copy | None |
+| 60s–90s | Stale, inside the SWR window | The stale copy, immediately | One background revalidation |
+| After 90s | Stale, window closed | A fresh copy, after waiting | A blocking revalidation |
+
+</div>
+
+The interesting column is the network. If 100 people request that page at `t=65s`, the cache answers all 100 from the stale copy and sends a single revalidation to the origin. With `must-revalidate` alone, all 100 requests block on the origin or a thundering herd, which is exactly the spike that makes a cache look broken under load.
+
+Now change one number: `stale-while-revalidate=0`. The window disappears, and so does every benefit. A directive with a zero value is legal and equivalent to leaving it out, which is a common copy-paste accident.
+
+## Which one should you use?
+
+Use this decision table. The left column is the requirement, not the directive.
+
+<div className="overflow-x-auto">
+
+| Requirement | Header | Why |
+| --- | --- | --- |
+| Content must never be shown older than N seconds | `max-age=N, must-revalidate` | Stale serving is forbidden after N |
+| Fast page loads matter more than a 30-second lag | `max-age=60, stale-while-revalidate=30` | One refresh serves every waiting visitor |
+| Price, stock, or authorization data | `private, no-cache` or `private, no-store` | Revalidate or refuse to store |
+| Static asset with a content hash in the name | `public, max-age=31536000, immutable` | The URL changes when the bytes change |
+| Origin outages must not show errors | `max-age=60, stale-if-error=86400` | Stale copies cover 5xx and timeouts |
+| Background refresh with a hard stop later | `max-age=60, stale-while-revalidate=30, must-revalidate` | Fast path first, blocking after 90s |
+
+</div>
+
+The last row is the one people ask about most. There is no contradiction: the cache is allowed to be fast for 30 seconds and is then required to be correct. What it cannot be is permanently stale, which is what a very large `stale-while-revalidate` without `must-revalidate` produces.
+
+## Three edge cases that change behavior
+
+### 1. A stale window with no freshness lifetime
+
+```http
+Cache-Control: stale-while-revalidate=600
+```
+
+There is no `max-age`, so nothing ever becomes "stale" on a known schedule. Browsers fall back to heuristic freshness, often around 10% of the time since `Last-Modified`, and the 600-second window attaches to a number nobody chose. Always pair stale directives with an explicit lifetime.
+
+### 2. `no-cache` next to `immutable`
+
+```http
+Cache-Control: no-cache, immutable, max-age=31536000
+```
+
+`no-cache` requires revalidation before every reuse. `immutable` promises the body will not change during its lifetime. A cache cannot satisfy both, and most implementations honor `no-cache`, so the long lifetime is wasted. This pair usually means a header was merged from two routes.
+
+### 3. Service workers are not the HTTP cache
+
+A service worker can serve a response that the HTTP cache considers stale, and `stale-while-revalidate` in the header does not control it. If a site uses a service worker, the header decides what the browser's HTTP cache stores, while the worker's own cache strategy decides what the page receives. Debug them separately, or a header fix will look ineffective.
+
+## Comparison: stale-while-revalidate vs must-revalidate
+
+<div className="overflow-x-auto">
+
+| | `stale-while-revalidate` | `must-revalidate` |
+| --- | --- | --- |
+| Goal | Lower latency during refresh | Guarantee freshness after expiry |
+| Serves stale content | Yes, inside the window | No |
+| Blocks a request | No | Yes, until revalidation succeeds |
+| Works without `max-age` | No meaningful effect | No meaningful effect |
+| Typical asset | HTML shell, public JSON feed, list pages | Account pages, prices, permissions |
+| Failure mode when misused | Users see minutes-old data | Origin spike at expiry |
+
+</div>
+
+## FAQ
+
+### Can stale-while-revalidate and must-revalidate appear in one header?
+
+Yes. The stale window runs first, then the must-revalidate rule applies. Order in the header does not change that, because the timing does.
+
+### Is stale-while-revalidate part of the HTTP standard?
+
+It is an extension from RFC 5861. RFC 9111 defines the core directives and treats this one as an extension, so check support in the browser or CDN you depend on.
+
+### What is the difference from stale-if-error?
+
+`stale-while-revalidate` reacts to staleness. `stale-if-error` reacts to a failed revalidation, such as a 502 from the origin. A page usually wants the first for speed and the second for uptime.
+
+### Does must-revalidate empty the cache?
+
+No. It forbids serving a stale copy without a successful revalidation. The stored copy stays, and a `304 Not Modified` from the origin lets the cache reuse it.
+
+Check any header you write with the [Cache-Control parser](/tools/cache-control-parser) before you ship it. It shows both lifetimes, subtracts the `Age` header, and lists the conflicts that make a directive do nothing.

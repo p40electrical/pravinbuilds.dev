@@ -1,0 +1,141 @@
+---
+title: "Debugging Cloudflare Cache Misses Caused by Conflicting Cache Headers"
+description: "Find why a Cloudflare cache MISS survives a correct Cache-Control header: CDN-Cache-Control priority, s-maxage, cookies, status codes, and the Age check."
+pubDate: 2026-12-09
+author: kabir-nair
+relatedTools: ["cache-control-parser", "har-to-curl", "curl-to-javascript-fetch"]
+tags: ["cloudflare", "cache-control", "cdn", "cache-miss", "http-headers"]
+howToSteps:
+  - "Request the URL twice and compare cf-cache-status and Age; a first-request MISS alone proves nothing."
+  - "List every caching header in the response: Cache-Control, CDN-Cache-Control, Surrogate-Control, Expires, Vary, and Set-Cookie."
+  - "Confirm which header governs the edge, then remove the directive or header that forces a bypass."
+  - "Paste the final header into a Cache-Control parser to verify the shared lifetime and catch duplicates before retesting."
+faqs:
+  - question: "Does Cloudflare obey s-maxage or max-age?"
+    answer: "For shared caching, Cloudflare treats s-maxage as the edge lifetime and max-age as the browser lifetime, so s-maxage wins at the edge. A response with max-age=0, s-maxage=3600 is cached for an hour by Cloudflare and revalidated on every browser request."
+  - question: "What is CDN-Cache-Control and does it override Cache-Control?"
+    answer: "CDN-Cache-Control is a separate header that sets caching for CDN caches only, without changing browser behavior. Where it is present, Cloudflare uses it instead of Cache-Control for the edge. Surrogate-Control, used by Fastly and some Varnish setups, takes precedence over both where supported."
+  - question: "Why is cf-cache-status BYPASS even with a long max-age?"
+    answer: "A bypass comes from a request or response condition, not from the lifetime. Common causes are a Set-Cookie header on the response, an Authorization header on the request, a Cache Rule set to bypass, or a cache key that includes something unique per request such as a session cookie or timestamp query parameter."
+  - question: "Is a cache MISS on the first request a problem?"
+    answer: "No. The first request for a URL at a given edge location must go to the origin. Send the same request twice within the lifetime and look at the second response: a HIT or REVALIDATED with a rising Age value shows the edge stored it, while a second MISS or DYNAMIC means something prevented storage."
+  - question: "Why does Age reset to 0 when the origin has not changed?"
+    answer: "Age counts seconds since the response entered the cache that served it. If a tiered or upstream cache layer is involved, a fetch from that layer can produce a new cache entry at the lower tier with a small Age, even though the content is old. Compare Age with the lifetime, not with zero."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A Cloudflare cache MISS with `Cache-Control: public, max-age=3600` is almost never a lifetime problem. It is a precedence problem, a storage-eligibility problem, or a cache-key problem, and each one leaves a different fingerprint in the response headers.
+
+> Check the response in this order: `cf-cache-status`, `Age`, then which header sets the edge lifetime (`CDN-Cache-Control` beats `Cache-Control`, and `s-maxage` beats `max-age` inside it). If the status is BYPASS or DYNAMIC, the lifetime is irrelevant; a `Set-Cookie` header, an `Authorization` request header, a cache rule, or a non-cacheable status code is stopping storage.
+
+<ToolCallout slug="cache-control-parser" />
+
+## Step 1: read the status before the header
+
+The `cf-cache-status` header says what the edge did. The `Cache-Control` header says what it was allowed to do.
+
+<div className="overflow-x-auto">
+
+| `cf-cache-status` | Meaning | Usually caused by |
+| --- | --- | --- |
+| `HIT` | Served from the edge cache | Working as intended |
+| `MISS` | Not in cache, fetched and stored if eligible | First request, or an eviction |
+| `EXPIRED` | Stored but stale, refetched | Lifetime too short for the traffic pattern |
+| `REVALIDATED` | Stored, revalidated with the origin, still usable | `no-cache` or a short lifetime with a `304` |
+| `UPDATING` | Stale copy served while refreshing | `stale-while-revalidate` doing its job |
+| `STALE` | Stale copy served | Stale window or an origin problem |
+| `BYPASS` | Cache skipped | `Set-Cookie`, `Authorization`, a bypass rule, or a private directive |
+| `DYNAMIC` | Not eligible for caching | HTML without a cache rule, or an uncacheable method/status |
+
+</div>
+
+A second `MISS` is the interesting one. A single `MISS` on the first request proves only that the cache was empty.
+
+## Step 2: resolve the header priority
+
+Three headers can set the edge lifetime, and only one is called Cache-Control.
+
+<div className="overflow-x-auto">
+
+| Priority | Header | Applies to | Notes |
+| --- | --- | --- | --- |
+| 1 (highest) | `Surrogate-Control` | Shared caches that support it | Fastly and some Varnish deployments |
+| 2 | `CDN-Cache-Control` | CDN caches only | Supported by Cloudflare; invisible to browsers |
+| 3 | `Cache-Control` | Every cache | `s-maxage` is the shared-cache lifetime inside it |
+
+</div>
+
+A configuration that looks contradictory is often just two layers writing different headers:
+
+```http
+Cache-Control: public, max-age=0, must-revalidate
+CDN-Cache-Control: max-age=3600
+```
+
+Cloudflare keeps the response for an hour because the CDN header wins at the edge. The browser still revalidates on every navigation because `max-age=0` applies to it. This is a deliberate split, not a bug — but it looks like one if you only read Cache-Control.
+
+Inside Cache-Control itself, precedence is narrower than people expect. `s-maxage` overrides `max-age` for shared caches and is ignored by browsers. That means this response is edge-cacheable for an hour and browser-cacheable for zero seconds:
+
+```http
+Cache-Control: public, max-age=0, s-maxage=3600
+```
+
+## Step 3: check storage eligibility
+
+If the lifetime is fine and the status is still `BYPASS` or `DYNAMIC`, the response was never eligible for storage.
+
+- **`Set-Cookie` on the response.** A response that sets a cookie is not cached by default, because the cookie is per-user state.
+- **`Authorization` on the request.** Authenticated requests bypass the shared cache unless the response explicitly allows storage, which is what `public` is for.
+- **`private` or `no-store` in the header.** `private` forbids shared caching outright, and `s-maxage` beside it is dead weight.
+- **Status codes.** Error responses are not cached by default. A 404 that should be cached needs an explicit rule, not just a Cache-Control header.
+- **HTML by extension.** Default caching keys off file extensions such as `.css` and `.js`, so HTML is not cached unless a Cache Rule marks it cacheable.
+
+The fastest test is a header diff: compare the response for a cacheable asset and the response for the failing URL. The differing header is usually the cause, and it is rarely Cache-Control.
+
+## Step 4: check the cache key
+
+Two requests that look identical can have different cache keys. If a query parameter, a cookie, or a `Vary` header is part of the key, each variant gets its own entry and each starts empty.
+
+```http
+Vary: Accept-Encoding, User-Agent
+```
+
+That second value is expensive: a mobile and a desktop client now store separate copies, and traffic splits across both. `Vary: *` disables caching entirely on many stacks.
+
+Cache-key problems have a signature: the first request from each new client misses, then that client hits. Aggregate cache-hit ratio looks low even though individual URLs behave.
+
+## Step 5: verify with Age
+
+`Age` is the number of seconds the response has spent in the cache that served it. It is the cheapest proof that a lifetime works.
+
+<div className="overflow-x-auto">
+
+| Observation | Conclusion |
+| --- | --- |
+| `Age` rises between two requests | The edge stored the response |
+| `Age` stays 0 with `HIT` | A lower cache tier served it, or the response is very new |
+| `Age` is close to the lifetime | The copy is about to expire; raise the lifetime if traffic is bursty |
+| `Age` exceeds the shared lifetime | A rule or header at another layer is overriding the one you read |
+
+</div>
+
+When `Age` is greater than `s-maxage` in the response, you are not looking at the header that governs the edge. Look for `CDN-Cache-Control`, a transform rule, or a cache rule that sets its own TTL.
+
+## Comparison: which fix applies
+
+<div className="overflow-x-auto">
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `BYPASS` on every request | `Set-Cookie` or `private` | Remove the cookie from cacheable routes or drop `private` |
+| `DYNAMIC` on HTML | No cache rule for the content type | Add a rule with an edge TTL |
+| `MISS` on every request, no cookies | Cache key includes a unique value | Strip the parameter or cookie from the key |
+| `EXPIRED` constantly | `s-maxage` too short for traffic | Raise the edge lifetime |
+| Header shows 3600, `Age` resets | Another header or layer sets the TTL | Check `CDN-Cache-Control` and rules |
+| `HIT` but content is old | `stale-while-revalidate` window too long | Shorten the window or add `must-revalidate` |
+
+</div>
+
+## Check the exact header you send
+
+Framework defaults and CDN rules merge into one final header, and duplicate directives are resolved in favor of the first occurrence, so a second `max-age` that looks authoritative is silently ignored. Paste the full response header into the [Cache-Control parser](/tools/cache-control-parser), add the `Age` value, and compare the browser lifetime with the shared lifetime before you touch the CDN settings.
