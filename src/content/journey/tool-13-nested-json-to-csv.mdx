@@ -1,0 +1,43 @@
+---
+title: "Tool #13 / 100: A Nested JSON to CSV Flattener That Refuses to Inflate Row Counts"
+description: "Ship log for Tool #13: dot-notation flattening, one-level row explosion, Excel text and formula guards, and exact JSON error locations."
+pubDate: 2026-12-10
+author: ananya-iyer
+toolNumber: 13
+relatedTools: ["nested-json-to-csv", "json-formatter", "json-to-zod"]
+---
+
+Tool #13 is live: [Nested JSON to CSV Flattener](/tools/nested-json-to-csv).
+
+JSON-to-CSV converters are easy to write badly. `JSON.stringify` a row, join with commas, done — and then the output breaks the first time a value contains a comma, a record is missing a key, a SKU starts with a zero, or an order has two arrays in it.
+
+## What shipped
+
+The flattener reads an array of objects, a single object, or an array of scalars, and writes CSV with a header built from the union of every dotted key it finds. Records with missing keys get empty cells, so every row is the same width.
+
+Four decisions that separate it from a one-line join:
+
+- **Two array strategies, chosen per export.** Flatten keeps an array in one cell as JSON text. Explode writes one row per element of the first array in each record and repeats the parent columns.
+- **Only the first array explodes.** A record with `items` and `refunds` does not become a cartesian product. The tool counts the array cells that still hold nested data and reports them under the output.
+- **Excel guards that are toggles, not defaults baked in.** A UTF-8 BOM, CRLF or LF endings, a formula guard for cells that start with `=`, `+`, `-`, or `@`, and a text guard that writes `007` as `="007"` so it survives an Excel import.
+- **Exact error locations.** Malformed JSON reports `Line X, Col Y`, and the parser runs inside a Web Worker above roughly 120 KB of input, so a 20 MB export does not freeze the tab.
+
+## The lesson: the digits are already gone before CSV exists
+
+The first version of the text guard tested a payload with a 19-digit order ID and a SKU of `00742`. The SKU came out as `="00742"` and opened correctly in Excel. The order ID came out as `="1234567890123456780"`, ten digits short of the source.
+
+The bug was not in the CSV writer. `JSON.parse('{"id":1234567890123456789}')` returns `1234567890123456780` because JavaScript numbers are IEEE-754 doubles with about 15-17 significant digits. Excel's 15-digit limit then rounds the tail to zeros. Quoting the value cannot help: the CSV layer receives a number that already lost its last digits, and no guard can put them back.
+
+The honest fixes are outside the formatting layer. Ask the API for IDs as strings, which Shopify and Stripe both support, or parse the payload with a streaming parser that keeps large integers as text. The tool now says so in the guide instead of implying that a magic prefix protects any number.
+
+The second lesson was smaller and more embarrassing. My first tests compared the generated CSV to a fixture that I had written by hand from the same mental model as the code, so both agreed on the same wrong column order. Switching the assertion to the exact header string derived from the payload, and adding a sparse-key case where the second record introduces a column, caught two ordering bugs in one run.
+
+## What the tool deliberately does not do
+
+It does not expand two arrays into every combination, because the row count then depends on data rather than on the schema and every downstream SUM silently changes. It also does not guess types: CSV has no types, so `1` stays `1`, and a database import decides what that means.
+
+## Progress
+
+13 of 100 tools shipped, each with a companion guide and this log.
+
+This bundle adds three guides: the dot-notation versus row-explosion comparison, the Excel BOM and leading-zero troubleshooting guide, and an ops workflow for Stripe and Shopify API exports. The next data tool on the list is a CSV profiler that reports column types, null rates, and duplicate keys before an import goes wrong.

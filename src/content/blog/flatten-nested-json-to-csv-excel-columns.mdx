@@ -1,0 +1,115 @@
+---
+title: "How to Flatten Nested JSON Arrays into Clean Excel CSV Columns"
+description: "Compare dot-notation flattening with row explosion for nested JSON, then export an Excel-ready CSV without a Python script or server upload."
+pubDate: 2026-12-10
+author: ananya-iyer
+relatedTools: ["nested-json-to-csv", "json-formatter", "json-to-zod"]
+tags: ["json", "csv", "excel", "data-ops"]
+howToSteps:
+  - "Copy the nested JSON payload, such as an orders array where each order has a customer object and an items array."
+  - "Paste it into the nested JSON to CSV flattener and choose dot-notation flatten or row explosion."
+  - "Set the delimiter, line ending, and UTF-8 BOM for your target spreadsheet or database import."
+  - "Check the row and column counts, then copy the CSV or download the .csv file."
+faqs:
+  - question: "What is the difference between dot-notation flattening and row explosion?"
+    answer: "Dot notation keeps one row per top-level record and turns customer.name into a column. Row explosion writes one row per array element, so an order with three line items becomes three rows with the order and customer columns repeated."
+  - question: "How do I flatten deeply nested JSON into CSV without losing columns?"
+    answer: "Union every key across all records before writing the header. Records with missing keys get empty cells instead of a shorter row, which keeps the column count stable for Excel and for database imports."
+  - question: "Should I explode every array in the payload?"
+    answer: "No. Expanding two arrays at once produces a cartesian product: an order with 3 items and 2 refunds becomes 6 rows, and any SUM over the item totals is now wrong. Expand the array that matches your report grain and keep the rest as JSON text."
+  - question: "Can I convert nested JSON to CSV without uploading the payload?"
+    answer: "Yes, when the converter runs in your browser. This tool parses and flattens the JSON in the tab, and files above roughly 120 KB are processed in a Web Worker so the page stays responsive."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A nested JSON array becomes a CSV table only after you decide what one row means. Flatten the nested objects into dotted column names, then either keep arrays in one cell or explode them into extra rows — and write the header from the union of every key, not from the first record.
+
+<ToolCallout slug="nested-json-to-csv" />
+
+The tool on this page does the flattening and CSV formatting in your browser tab: paste the payload, pick a strategy, and copy the result. No script, no upload, no spreadsheet macro.
+
+## Two strategies, and the table that picks between them
+
+Every JSON-to-CSV decision reduces to the row grain. Here is what each strategy produces from the same input.
+
+```json
+[
+  {
+    "orderId": "ORD-1042",
+    "customer": { "name": "Aarav Sharma", "country": "IN" },
+    "items": [
+      { "sku": "007-BOOK", "qty": 1, "price": 499 },
+      { "sku": "012-GIFT", "qty": 2, "price": 99 }
+    ]
+  }
+]
+```
+
+| Question | Dot-notation flatten | Row explosion |
+| --- | --- | --- |
+| Rows for the sample order | 1 | 2 (one per item) |
+| Columns | `orderId`, `customer.name`, `customer.country`, `items` | `orderId`, `customer.name`, `customer.country`, `items.sku`, `items.qty`, `items.price` |
+| Value in the array column | `[{"sku":"007-BOOK",...}]` as JSON text | not used |
+| `SUM(qty)` in a spreadsheet | impossible without parsing text | correct (3) |
+| Pivot by product SKU | impossible | one pivot and it works |
+| Order total repeated per row | once | twice, so totals double when summed |
+| Best for | one row per order, order-level reporting | line-item reporting, stock and revenue by SKU |
+
+The mistake to avoid is mixing the two: exploding line items into rows and then summing the order total column gives a number that is larger than the invoice. Either drop the order-level amount from the exploded export, or compute totals after the pivot.
+
+## Why the header must come from every record
+
+JSON has no schema, so the second record can carry keys the first one lacks. A converter that writes the header from `records[0]` silently drops `couponCode` from the file even though three later orders used it.
+
+Two rules keep the output stable:
+
+1. Build the header from the union of keys across all flattened rows, in first-seen order so the output stays close to the payload order.
+2. Write an empty field for a missing key instead of shortening the row. A short row is the classic cause of "CSV shifted one column to the left" in Excel, where a ragged tail drags values into the wrong columns.
+
+Sparse keys also appear inside nested objects: `customer.phone` may exist for some orders only. The dotted path makes that visible in the header, which is a feature, not noise — it shows exactly which fields your upstream export fills in.
+
+## Three edge cases that break naive flatteners
+
+### 1. An empty array inside a record
+
+`"refunds": []` gives the flattener nothing to expand. Dropping the record loses the order; emitting a row with the array columns blank keeps it. Count those rows and report them, because they are usually the ones a reviewer asks about.
+
+### 2. Keys that collide after flattening
+
+An object with both `"user": {"id": 1}` and a flat `"user.id": 2` produces two different columns with the same name. Rename one side of the collision, or change the separator to `__`, before the header is written.
+
+### 3. Numbers that arrive as strings
+
+`"qty": "1"` and `"qty": 1` both export as `1` in CSV, because CSV has no types. If a downstream database column is `integer`, the import fails on the string rows or silently coerces them. Find the odd type with a JSON formatter first, then fix the export at the source rather than in the spreadsheet.
+
+## From flatten to a database import
+
+CSV is a transport format, not a storage format. Two settings change per destination:
+
+| Destination | Delimiter | Line ending | BOM | Notes |
+| --- | --- | --- | --- | --- |
+| Excel for Windows | comma | CRLF | on | BOM keeps accented names readable |
+| LibreOffice on a European locale | semicolon | LF | on | comma decimal separators collide with comma delimiters |
+| PostgreSQL `COPY ... WITH CSV HEADER` | comma | LF | off | a BOM becomes part of the first column name |
+| MySQL `LOAD DATA` | tab or comma | LF | off | check `FIELDS TERMINATED BY` |
+| pandas `read_csv` | comma | LF | off | BOM needs `encoding="utf-8-sig"` if present |
+
+If the next step is validation rather than import, generate a schema from the same payload with the [JSON to Zod schema generator](/tools/json-to-zod) instead of hand-writing types. If the payload still needs formatting or key sorting before you inspect it, start with the [JSON Formatter & Validator](/tools/json-formatter).
+
+## Frequently asked questions
+
+### What is the difference between dot-notation flattening and row explosion?
+
+Dot notation keeps one row per top-level record and turns `customer.name` into a column. Row explosion writes one row per array element, repeating the parent columns, so an order with three line items becomes three rows.
+
+### How do I flatten deeply nested JSON into CSV without losing columns?
+
+Collect keys from every record before writing the header, and write empty cells for missing keys. That keeps every row the same width, which is what Excel and `COPY` expect.
+
+### Should I explode every array in the payload?
+
+No. Two expanded arrays produce a cartesian product and inflate every aggregate built on top of it. Expand the array that matches your reporting grain, and leave deeper arrays as JSON text until you have a reason to split them.
+
+### Can I convert nested JSON to CSV without uploading the payload?
+
+Yes, with a converter that runs in the browser. This tool keeps parsing and CSV generation in the tab and moves payloads above about 120 KB into a Web Worker so the page stays responsive.

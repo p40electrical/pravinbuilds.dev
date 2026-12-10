@@ -19,6 +19,7 @@ const routes = [
   "/tools/rfc9457-error-builder",
   "/tools/json-api-diff-ignore-keys",
   "/tools/json-to-zod",
+  "/tools/nested-json-to-csv",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -47,6 +48,9 @@ const routes = [
   "/blog/auto-generate-strict-zod-schemas-from-json",
   "/blog/runtime-api-validation-react-vite-zod",
   "/blog/zod-vs-typescript-interfaces-runtime-safety",
+  "/blog/flatten-nested-json-to-csv-excel-columns",
+  "/blog/fix-excel-csv-utf8-bom-leading-zeros",
+  "/blog/convert-stripe-shopify-json-exports-to-csv",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -60,6 +64,7 @@ const routes = [
   "/journey/tool-10-rfc9457-error-builder",
   "/journey/tool-11-json-api-diff-ignore-keys",
   "/journey/tool-12-json-to-zod",
+  "/journey/tool-13-nested-json-to-csv",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -107,12 +112,14 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/rfc9457-error-builder",
       "/tools/json-api-diff-ignore-keys",
       "/tools/json-to-zod",
+      "/tools/nested-json-to-csv",
       "/blog/export-chrome-har-and-replay-with-curl",
       "/blog/compare-staging-production-json-payloads",
       "/blog/migrate-postman-to-vscode-http-files",
       "/blog/auto-generate-strict-zod-schemas-from-json",
       "/blog/runtime-api-validation-react-vite-zod",
       "/blog/zod-vs-typescript-interfaces-runtime-safety",
+      "/blog/flatten-nested-json-to-csv-excel-columns",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
