@@ -1,0 +1,133 @@
+---
+title: "JSON Schema Draft 2020-12 Features Every TypeScript Developer Should Know"
+description: "A practical reference to JSON Schema Draft 2020-12 keywords—$defs, prefixItems, unevaluatedProperties, and $ref siblings—and how they map to TypeScript."
+pubDate: 2026-12-10
+author: ananya-iyer
+relatedTools: ["json-schema-to-ts", "json-to-openapi", "json-formatter"]
+tags: ["json-schema", "draft-2020-12", "typescript", "openapi"]
+howToSteps:
+  - "Check the $schema URI at the top of your contract to confirm whether it targets Draft-07 or Draft 2020-12."
+  - "Move reusable sub-schemas from Draft-07 definitions into $defs and update local $ref pointers."
+  - "Replace Draft-07 array-valued items tuples with prefixItems and optional trailing items."
+  - "Paste the Draft 2020-12 schema into the JSON Schema to TypeScript generator to verify exact tuple and interface output."
+faqs:
+  - question: "What replaced definitions and additionalItems in JSON Schema Draft 2020-12?"
+    answer: "Draft 2020-12 standardized $defs in place of definitions (introduced in Draft 2019-09) and replaced array-valued items + additionalItems with prefixItems for fixed tuple positions plus items for trailing elements."
+  - question: "How does prefixItems translate to TypeScript tuple types?"
+    answer: "A prefixItems array like [{type: number}, {type: number}] translates directly to [number, number]. When paired with items: {type: string}, it emits a rest tuple [number, number, ...string[]]."
+  - question: "Can $ref have sibling keywords like description or default in Draft 2020-12?"
+    answer: "Yes. Unlike Draft-07 where sibling keywords next to $ref were ignored, Draft 2020-12 evaluates sibling keywords such as description, deprecated, and additional annotations alongside the referenced sub-schema."
+  - question: "Does the Draft 2020-12 to TypeScript converter upload schemas externally?"
+    answer: "No. Schema parsing, Draft 2020-12 keyword translation, and TypeScript code emission run locally in your browser tab with zero server uploads."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+If you still write `"definitions"` and array-valued `"items"` tuples from Draft-07 tutorials, modern OpenAPI 3.1 and Draft 2020-12 validators will flag or misinterpret your schemas. Knowing the exact Draft 2020-12 keywords lets you write cleaner contracts that map one-for-one to TypeScript tuples, named interfaces, and strict object boundaries.
+
+> JSON Schema Draft 2020-12 replaces Draft-07's `definitions` with `$defs`, replaces tuple `items` arrays with `prefixItems`, allows sibling keywords next to `$ref`, and pairs cleanly with OpenAPI 3.1. This browser-based JSON Schema to TypeScript converter compiles both Draft-07 and Draft 2020-12 schemas locally without uploading your API contracts.
+
+<ToolCallout slug="json-schema-to-ts" />
+
+## Draft-07 vs. Draft 2020-12 keyword reference table
+
+Every Draft 2020-12 change below affects either how reusable types are hoisted or how tuples and extra object properties compile to TypeScript:
+
+| Capability | Draft-07 syntax | Draft 2020-12 syntax | TypeScript equivalent |
+| --- | --- | --- | --- |
+| Reusable sub-schemas | `"definitions": { "Money": ... }` | `"$defs": { "Money": ... }` | `export interface Money { ... }` |
+| Fixed-length tuple | `"items": [A, B], "additionalItems": false` | `"prefixItems": [A, B], "items": false` | `[A, B]` |
+| Variadic / rest tuple | `"items": [A, B], "additionalItems": C` | `"prefixItems": [A, B], "items": C` | `[A, B, ...C[]]` |
+| `$ref` + `description` | Sibling keywords ignored by spec | Sibling annotations evaluated alongside `$ref` | JSDoc comment preserved on referenced property |
+| Composition extra-key guard | `additionalProperties` (local only) | `unevaluatedProperties` (cross-branch) | Closed object vs. `[key: string]: unknown` |
+| Nullable primitive | `type: ["string", "null"]` | `type: ["string", "null"]` | `string \| null` |
+
+## Three Draft 2020-12 features in TypeScript
+
+### 1. Tuples with `prefixItems` and trailing `items`
+
+In Draft-07, `items` was overloaded to mean either "schema for every array item" (object) or "positional tuple schemas" (array). Draft 2020-12 separates those two roles cleanly:
+
+```json
+{
+  "title": "GeoReading",
+  "type": "object",
+  "required": ["coordinates", "boundingBox"],
+  "properties": {
+    "coordinates": {
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "items": { "type": "string" }
+    },
+    "boundingBox": {
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "items": false
+    }
+  }
+}
+```
+
+That schema compiles directly to strict TypeScript tuple types:
+
+```ts
+export interface GeoReading {
+  coordinates: [number, number, ...string[]];
+  boundingBox: [number, number, number, number];
+}
+```
+
+Notice how `"items": false` closes the tuple after the fourth number, while `"items": { "type": "string" }` emits a TypeScript variadic rest element `...string[]`.
+
+### 2. `$defs` and self-recursive `$ref` pointers
+
+Draft 2020-12 standardized `$defs` as the canonical container for local sub-schemas, avoiding collisions with domain keys named `definitions`. Recursive schemas—such as nested category trees or threaded comments—reference themselves cleanly:
+
+```json
+{
+  "$defs": {
+    "LineItem": {
+      "type": "object",
+      "required": ["sku", "quantity"],
+      "properties": {
+        "sku": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "subItems": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LineItem" }
+        }
+      }
+    }
+  }
+}
+```
+
+Because hoisted `$defs` entries are registered by JSON Pointer before properties are compiled, `#/$defs/LineItem` resolves immediately to `subItems?: LineItem[];` without infinite recursion.
+
+### 3. Sibling annotations next to `$ref`
+
+In Draft-07, adding `"description"` or `"deprecated": true` beside `"$ref": "#/$defs/Money"` was technically non-standard because `$ref` overrode all siblings. Draft 2020-12 treats `$ref` as an applicator whose sibling keywords still apply. That means a single `Money` interface can be reused across `subtotal`, `tax`, and `legacyFee` while preserving property-specific JSDoc comments and `@deprecated` tags on each field.
+
+## Next tools for OpenAPI and JSON workflows
+
+OpenAPI 3.1 adopts JSON Schema Draft 2020-12 directly. If you are generating an OpenAPI specification from sample payloads first, start with the [JSON to OpenAPI 3.1 Schema Generator](/tools/json-to-openapi) or tidy large schema files in the [JSON Formatter & Validator](/tools/json-formatter).
+
+## Frequently asked questions
+
+### What replaced `definitions` and `additionalItems` in JSON Schema Draft 2020-12?
+
+`$defs` replaced `definitions` as the standard sub-schema container, and `prefixItems` plus `items` replaced array-valued `items` plus `additionalItems` for defining tuples.
+
+### How does `prefixItems` translate to TypeScript tuple types?
+
+Each element in `prefixItems` becomes a positional tuple slot (`[number, number]`), and a schema-valued `items` sibling becomes a trailing rest type (`[number, number, ...string[]]`).
+
+### Can `$ref` have sibling keywords like `description` or `default` in Draft 2020-12?
+
+Yes. Draft 2020-12 evaluates sibling annotations alongside `$ref`, allowing field-level descriptions, defaults, and `@deprecated` hints without duplicating the referenced sub-schema.
+
+### Does the Draft 2020-12 to TypeScript converter upload schemas externally?
+
+No. Parsing, pointer resolution, and TypeScript generation execute locally in your browser tab without sending schema documents to any server.
