@@ -1,0 +1,144 @@
+---
+title: "Handling anyOf, oneOf, and Discriminated Unions in JSON Schema to TS"
+description: "Map JSON Schema oneOf, anyOf, and allOf composition keywords to clean TypeScript discriminated unions and merged interfaces without losing type narrowing."
+pubDate: 2026-12-10
+author: ananya-iyer
+relatedTools: ["json-schema-to-ts", "json-to-zod", "json-formatter"]
+tags: ["typescript", "json-schema", "discriminated-unions", "oneof"]
+howToSteps:
+  - "Define each union branch under $defs with a shared discriminator property using const or single-value enum."
+  - "Combine the branches with oneOf (mutually exclusive) or anyOf (inclusive union)."
+  - "Paste the schema into the JSON Schema to TypeScript generator and choose whether allOf branches merge or intersect."
+  - "Verify that TypeScript switch statements narrow each branch cleanly by the discriminator tag."
+faqs:
+  - question: "What is the difference between oneOf and anyOf when compiling to TypeScript?"
+    answer: "TypeScript's type system only has union types (A | B), so both oneOf (exactly one match) and anyOf (one or more matches) compile to A | B. Runtime validators enforce exclusivity for oneOf, while TypeScript enforces structural shape compatibility."
+  - question: "How do I get a TypeScript discriminated union from JSON Schema?"
+    answer: "Give every branch in oneOf or anyOf a shared property (such as kind or type) constrained with const or a single-element enum. TypeScript automatically narrows A | B inside switch or if checks on that literal field."
+  - question: "When should allOf merge properties instead of emitting A & B intersections?"
+    answer: "Merging allOf branches into a single flat interface produces cleaner IDE tooltips and avoids confusing intersection displays, whereas A & B intersections preserve nominal references to shared base definitions."
+  - question: "Does the converter keep private union schemas inside the browser?"
+    answer: "Yes. Every schema composition pass, pointer lookup, and TypeScript output runs locally in your browser tab without uploading your schema."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Most JSON Schema converters turn `oneOf` and `anyOf` into unreadable inline intersections or fallback `any` blobs. Getting clean, narrowable TypeScript discriminated unions requires structuring your discriminator property with `const` (or single-value `enum`) and hoisting shared variants into `$defs`.
+
+> To convert JSON Schema `oneOf` or `anyOf` into a TypeScript discriminated union, hoist each variant into `$defs`, add a shared tag field using `const`, and compile `$ref` pointers into `VariantA | VariantB`. This browser-based JSON Schema to TypeScript converter performs that mapping locally without uploading your schemas.
+
+<ToolCallout slug="json-schema-to-ts" />
+
+## How JSON Schema composition maps to TypeScript
+
+JSON Schema has three primary composition keywords (`oneOf`, `anyOf`, `allOf`), whereas TypeScript expresses composition using unions (`|`) and intersections (`&`). Understanding where runtime semantics differ from static types prevents subtle bugs:
+
+| JSON Schema keyword | Runtime JSON validation rule | Idiomatic TypeScript output | Best TypeScript pattern |
+| --- | --- | --- | --- |
+| `oneOf` | Payload must match **exactly one** sub-schema | `CardPayment \| BankTransferPayment` | Tagged union with `const` discriminator |
+| `anyOf` | Payload must match **one or more** sub-schemas | `TextBlock \| ImageBlock` | Tagged or structural union |
+| `allOf` | Payload must satisfy **all** sub-schemas | Merged `interface` or `Base & Extra` | Merge flat fields for DTOs; `&` for shared mixins |
+| `type: ["string", "null"]` | Value is string or `null` | `string \| null` | Explicit nullable property |
+
+## Three concrete union and composition examples
+
+### 1. Clean discriminated union with `oneOf` and `const`
+
+When a payment API returns either a card object or a bank transfer object, putting `"const"` on the `"kind"` field lets TypeScript narrow the union automatically inside a `switch` statement:
+
+```json
+{
+  "title": "PaymentEvent",
+  "type": "object",
+  "required": ["method"],
+  "properties": {
+    "method": {
+      "oneOf": [
+        { "$ref": "#/$defs/CardPayment" },
+        { "$ref": "#/$defs/BankTransferPayment" }
+      ]
+    }
+  },
+  "$defs": {
+    "CardPayment": {
+      "type": "object",
+      "required": ["kind", "last4"],
+      "properties": {
+        "kind": { "const": "card" },
+        "last4": { "type": "string" }
+      }
+    },
+    "BankTransferPayment": {
+      "type": "object",
+      "required": ["kind", "ibanSuffix"],
+      "properties": {
+        "kind": { "const": "bank_transfer" },
+        "ibanSuffix": { "type": "string" }
+      }
+    }
+  }
+}
+```
+
+Compiling this schema produces hoisted interfaces and a union that narrows on `event.method.kind`:
+
+```ts
+export interface PaymentEvent {
+  method: CardPayment | BankTransferPayment;
+}
+
+export interface CardPayment {
+  kind: "card";
+  last4: string;
+}
+
+export interface BankTransferPayment {
+  kind: "bank_transfer";
+  ibanSuffix: string;
+}
+```
+
+### 2. Why `anyOf` with inline nullable branches needs deduplication
+
+A common Draft-07 pattern represents a nullable enum using `anyOf`:
+
+```json
+{
+  "anyOf": [
+    { "type": "string", "enum": ["open", "closed"] },
+    { "type": "null" }
+  ]
+}
+```
+
+If an emitter wraps or duplicates branches carelessly, you end up with `("open" | "closed") | null | null`. Deduplicating union members cleanly produces `"open" | "closed" | null`, and parenthesizing unions only inside arrays (`("open" | "closed")[]`) keeps the generated TypeScript readable.
+
+### 3. `allOf` property merging vs. `&` intersection
+
+When a schema extends a `$ref` base object with two extra properties via `allOf`, choosing between merging and intersection changes the developer experience in VS Code:
+
+- **Merged object mode** resolves `$ref` targets and flattens all `properties` and `required` arrays into one clean `{ customerId: string; email: string; locale?: string | null; }` shape.
+- **Intersection mode** emits `CustomerSummary & { locale?: string | null; }`, which keeps a live link to `CustomerSummary` if you want structural reuse across multiple endpoints.
+
+Note one edge case: if an `allOf` combines two conflicting primitive types (such as `{ "type": "string" }` and `{ "type": "number" }`), TypeScript reduces `string & number` to `never`, flagging the impossible JSON Schema immediately.
+
+## Related tools for schema inspection
+
+Before generating TypeScript interfaces from a dense schema file, you can validate and pretty-print the raw JSON with the [JSON Formatter & Validator](/tools/json-formatter), or compare generated TypeScript interfaces against runtime validators using the [JSON to TypeScript Zod Schema Generator](/tools/json-to-zod).
+
+## Frequently asked questions
+
+### What is the difference between `oneOf` and `anyOf` when compiling to TypeScript?
+
+TypeScript only supports inclusive union types (`A | B`), so both `oneOf` and `anyOf` emit `A | B`. Keep in mind that `oneOf` enforces mutual exclusion at JSON validation time even though TypeScript allows overlapping structural matches unless a `const` discriminator separates them.
+
+### How do I get a TypeScript discriminated union from JSON Schema?
+
+Add a shared tag property (like `kind` or `type`) to every variant in `oneOf` or `anyOf` and constrain each variant's tag with `const` or a single-item `enum`.
+
+### When should `allOf` merge properties instead of emitting `A & B` intersections?
+
+Use merged object mode when you want flat, readable interface definitions with clean hover tooltips; switch to intersection mode (`A & B`) when your codebase depends on extending named base interfaces explicitly.
+
+### Does the converter keep private union schemas inside the browser?
+
+Yes. All `$ref` resolution, `allOf` merging, and TypeScript generation run locally in your browser tab without uploading data.

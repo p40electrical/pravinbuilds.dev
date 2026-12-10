@@ -1,0 +1,37 @@
+---
+title: "Tool #13 / 100: JSON Schema to TypeScript Interface Generator"
+description: "Ship log for Tool #13: compiling Draft-07 and Draft 2020-12 JSON Schemas into TypeScript interfaces with $defs hoisting, oneOf unions, and prefixItems tuples."
+pubDate: 2026-12-10
+author: ananya-iyer
+toolNumber: 13
+relatedTools: ["json-schema-to-ts", "json-to-zod", "json-to-openapi"]
+---
+
+Tool #13 is live: [JSON Schema to TypeScript Interface Generator](/tools/json-schema-to-ts).
+
+Most online JSON-Schema-to-TypeScript converters handle flat `properties` objects and fall apart on the first real contract containing recursive `$defs` pointers, Draft 2020-12 `prefixItems` tuples, or `allOf` extensions.
+
+## What shipped
+
+The compiler runs locally inside the browser tab (and automatically delegates schemas larger than 100 KB to a Web Worker) with zero external parser dependencies:
+
+- **Draft-07 and Draft 2020-12 support.** Hoists both `$defs` and `definitions` into named top-level `export interface` or `export type` declarations, resolves local JSON Pointers (`#/$defs/...`, `#/definitions/...`, `#/properties/...`, and `#`) with RFC 6901 `~1`/`~0` unescaping, and handles self-recursive types without infinite loops.
+- **Composition controls.** Compiles `oneOf` and `anyOf` into deduplicated TypeScript unions (`CardPayment | BankTransferPayment`), and lets you toggle `allOf` between flat property merging and `A & B` intersection syntax.
+- **Tuples, nullables, and JSDoc metadata.** Converts Draft 2020-12 `prefixItems` + `items` and Draft-07 array `items` + `additionalItems` into exact TypeScript tuples (`[number, number, ...string[]]`), preserves `type: ["string", "null"]` and OpenAPI `nullable: true`, emits JSDoc annotations, and honors `readOnly: true`.
+- **Linear-time JSON syntax diagnostics.** Pre-scans the raw JSON before `JSON.parse` so trailing commas, unescaped control characters, or missing colons report exact `Line X, Col Y` coordinates consistently across browsers.
+
+## Two lessons from building the compiler
+
+### 1. Merging `allOf` requires unwrapping `$ref` recursively before flattening
+
+My first pass at `allOf` merging only checked `branch.properties` on inline object branches. On real API schemas, the first `allOf` item is almost always `{ "$ref": "#/$defs/CustomerSummary" }` paired with an inline extension object `{ "properties": { "locale": { "type": ["string", "null"] } } }`. Unwrapping `$ref` pointers with cycle tracking before merging `properties`, `required`, and `additionalProperties`—and falling back cleanly to `&` intersections whenever a branch is a union or non-object schema—resolved both cases without losing field-level JSDoc comments.
+
+### 2. Draft 2020-12 `prefixItems` vs. `items` flips the meaning of `items`
+
+In Draft-07, `items` is an array for tuples and `additionalItems` describes trailing elements. In Draft 2020-12, `prefixItems` holds the positional schemas and `items` switches roles to describe trailing elements (or `false` to close the tuple). Checking `Array.isArray(schema.prefixItems)` first and passing `schema.items` as the rest schema—separate from Draft-07's `Array.isArray(schema.items)` + `schema.additionalItems`—kept both drafts producing accurate `[number, number, ...string[]]` and `[string, number]` tuples.
+
+## Progress
+
+13 of 100 tools shipped, each paired with documentation and a build log.
+
+Alongside the generator, three technical guides shipped today: keeping frontend TypeScript types synced with backend JSON Schemas, mapping `oneOf`/`anyOf` into clean TypeScript discriminated unions, and a Draft 2020-12 keyword reference for TypeScript developers.
