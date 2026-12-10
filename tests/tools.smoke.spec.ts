@@ -21,14 +21,14 @@ const targetSlugs = filterEnv
   : allSlugs;
 
 for (const slug of targetSlugs) {
-  test(`tool /tools/${slug} loads cleanly and runs Load Example`, async ({ page }) => {
+  test(`tool /tools/${slug}/ loads cleanly and runs Load Example`, async ({ page }) => {
     const consoleErrors: string[] = [];
     page.on("pageerror", (err) => consoleErrors.push(err.message));
     page.on("console", (msg) => {
       if (msg.type() === "error") consoleErrors.push(msg.text());
     });
 
-    await page.goto(`/tools/${slug}`);
+    await page.goto(`/tools/${slug}/`);
     await expect(page.locator("h1")).toBeVisible();
     await waitForHydration(page);
 

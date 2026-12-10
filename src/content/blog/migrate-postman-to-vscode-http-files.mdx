@@ -54,7 +54,7 @@ The two tools share one idea — a named request with a method, URL, headers, an
 
 **1. Export from Postman as v2.1.** Collection → `⋯` → Export → **Collection v2.1**. The v2.1 schema carries auth objects and body modes that the v1 export flattens away. Export each environment you use as well; without one, every `{{variable}}` arrives empty and you will fill in values by hand.
 
-**2. Convert before you copy.** Run the collection through the [Postman to .http converter](/tools/postman-to-http). It resolves inherited auth, rewrites path variables such as `:orderId` into `{{orderId}}`, and produces six files: the `.http` file, public and private environment files, a VS Code settings block, a `.env`, and a conversion report.
+**2. Convert before you copy.** Run the collection through the [Postman to .http converter](/tools/postman-to-http/). It resolves inherited auth, rewrites path variables such as `:orderId` into `{{orderId}}`, and produces six files: the `.http` file, public and private environment files, a VS Code settings block, a `.env`, and a conversion report.
 
 A single request comes out looking like this:
 

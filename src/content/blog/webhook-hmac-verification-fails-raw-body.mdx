@@ -112,7 +112,7 @@ A gateway may decompress a body and forward the decoded bytes, add or trim a tra
 ## How do you prove the body is the problem in under a minute?
 
 1. Add a temporary log of the raw byte length and SHA-256 of the body in your handler.
-2. Send one real delivery, then open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier) and paste that exact body.
+2. Send one real delivery, then open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier/) and paste that exact body.
 3. Enter the signing secret and the signature header from the provider's delivery log, and select the matching preset.
 4. Compare the report's `rawBody.sha256` and `bytes` with your log. If they differ, your handler is not seeing the provider's bytes. If they match but the verdict is `mismatch`, the secret, algorithm, or signed-prefix rule is wrong.
 5. Fix the handler, replay the same delivery, and confirm `status: "match"` before removing the log line.

@@ -31,6 +31,7 @@ Inspect `git diff main...HEAD` (or staged changes) and evaluate every section be
 ## 4. SEO & Tests
 - [ ] Unique `<title>` (`<= 65` chars), `<meta name="description">` (`<= 160` chars, `<= 155` target), single `<h1>`.
 - [ ] Valid `SoftwareApplication`, `FAQPage`, and `BreadcrumbList` JSON-LD in built tool HTML (`pnpm test:seo`).
+- [ ] Trailing-slash consistency: every canonical URL, JSON-LD `url`/`mainEntityOfPage`, internal `<a href>`, MDX link, `llms.txt` link, and `sitemap-0.xml` `<loc>` ends with `/` (verified by `pnpm test:seo`), and `sitemap-0.xml` includes truthful `<lastmod>` dates.
 - [ ] FAQs address real tool-specific edge cases (not copy-pasted boilerplate).
 - [ ] New URL passes the indexing gate: one intent, direct answer block, information gain, hub link, truthful dates; `pnpm seo:cadence` passes and nothing was submitted to the Google Indexing API.
 - [ ] `logic.ts` is pure and covered by passing Vitest tests; Playwright smoke tests (`pnpm test:e2e`) pass with zero console errors.

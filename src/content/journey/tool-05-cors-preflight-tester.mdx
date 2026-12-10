@@ -7,7 +7,7 @@ toolNumber: 5
 relatedTools: ["cors-preflight-tester", "curl-to-javascript-fetch"]
 ---
 
-Tool #5 is live: [CORS Preflight Tester](/tools/cors-preflight-tester).
+Tool #5 is live: [CORS Preflight Tester](/tools/cors-preflight-tester/).
 
 Every CORS checker I could find sends a request from a server and reports what came back. That tells you whether one origin can read one URL, but it cannot tell you which check failed inside the browser, and it requires your endpoint to accept requests from a third-party host. This one takes the opposite approach: paste the request and the response headers, and a local rules engine runs the Fetch Standard's preflight and actual-response checks against them. No request leaves the tab.
 

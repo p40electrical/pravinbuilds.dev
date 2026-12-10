@@ -203,7 +203,7 @@ export function CommandPalette({
                   <Command.Item
                     key={`quick-${tool.slug}`}
                     value={`quick ${tool.name} ${tool.category}`}
-                    onSelect={() => navigate(`/tools/${tool.slug}`)}
+                    onSelect={() => navigate(`/tools/${tool.slug}/`)}
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-ink aria-selected:bg-subtle"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">

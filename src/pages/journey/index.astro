@@ -27,7 +27,7 @@ const entries = (await getCollection("journey")).sort(
   <div class="mt-6 space-y-4">
     {entries.map((entry) => (
       <a
-        href={`/journey/${entry.id}`}
+        href={`/journey/${entry.id}/`}
         class="block rounded-lg border border-border-default bg-surface p-5 transition-colors hover:border-accent"
       >
         <div class="flex flex-wrap items-center gap-2 text-xs text-ink-muted">

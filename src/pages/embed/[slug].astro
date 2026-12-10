@@ -24,7 +24,7 @@ const { tool } = Astro.props as { tool: ToolMeta };
   <body class="bg-canvas p-3 font-sans text-ink">
     <ToolRunner client:load slug={tool.slug} />
     <div class="mt-2 text-right text-[11px] text-ink-muted">
-      Powered by <a href={`${Astro.site}tools/${tool.slug}`} target="_blank" rel="noopener" class="font-medium text-accent underline">pravinbuilds.dev</a>
+      Powered by <a href={new URL(`/tools/${tool.slug}/`, Astro.site).toString()} target="_blank" rel="noopener" class="font-medium text-accent underline">pravinbuilds.dev</a>
     </div>
   </body>
 </html>

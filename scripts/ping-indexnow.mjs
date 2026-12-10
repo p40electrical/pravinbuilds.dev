@@ -16,13 +16,13 @@ const changedFiles = execSync("git diff --name-only HEAD~1 HEAD", { encoding: "u
 const urls = new Set();
 for (const file of changedFiles) {
   const toolMatch = file.match(/^src\/tools\/([^/]+)\//);
-  if (toolMatch) urls.add(`${siteUrl}/tools/${toolMatch[1]}`);
+  if (toolMatch) urls.add(`${siteUrl}/tools/${toolMatch[1]}/`);
 
   const blogMatch = file.match(/^src\/content\/blog\/([^/]+)\.mdx?$/);
-  if (blogMatch) urls.add(`${siteUrl}/blog/${blogMatch[1]}`);
+  if (blogMatch) urls.add(`${siteUrl}/blog/${blogMatch[1]}/`);
 
   const journeyMatch = file.match(/^src\/content\/journey\/([^/]+)\.mdx?$/);
-  if (journeyMatch) urls.add(`${siteUrl}/journey/${journeyMatch[1]}`);
+  if (journeyMatch) urls.add(`${siteUrl}/journey/${journeyMatch[1]}/`);
 }
 
 if (urls.size === 0) {

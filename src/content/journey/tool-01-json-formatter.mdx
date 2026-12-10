@@ -2,13 +2,24 @@
 title: "Tool #1 / 100: Building a Zero-Upload JSON Formatter & Monorepo Foundation"
 description: "Kickoff of the 100-tool indie journey: decentralized meta.ts architecture, anti-AI-slop design system, and automated CI guardrails."
 pubDate: 2026-12-04
+updatedDate: 2026-12-10
 author: aarav-mehta
 toolNumber: 1
-relatedTools: ["json-formatter"]
+relatedTools: ["json-formatter", "json-api-diff-ignore-keys"]
 ---
 
-Tool #1 is live: [JSON Formatter & Validator](/tools/json-formatter).
+Tool #1 is live: [JSON Formatter & Validator](/tools/json-formatter/).
 
-Instead of deploying separate apps, every tool now lives in its own self-contained folder with pure logic tests, strict CSP privacy headers, and compressed URL-hash state sharing.
+Instead of deploying separate apps, every tool now lives in its own self-contained folder with pure logic tests, strict CSP privacy headers, and compressed URL-hash state sharing (`#s=z....` via native `CompressionStream`).
 
-Privacy is declared on the tool itself rather than as a sitewide promise: its note says parsing, key sorting, formatting, and file reads run in the tab with native JSON APIs, and nothing is uploaded. A future tool that needs a server can say so in its own note instead of contradicting a badge in the footer.
+## What shipped
+
+The tool pairs native `JSON.parse` and `JSON.stringify` formatting (`0`, `2`, or `4` spaces) with recursive alphabetical key sorting (`deepSortKeys`), byte/key/line stats, and a deterministic `Line X, Col Y` error scanner. When `JSON.parse` fails, a custom lightweight scanner walks strings, numbers, arrays, and objects to pinpoint the exact failing token position even on runtimes whose `SyntaxError` message omits line and column numbers.
+
+## The lesson: declare privacy per tool, not across the footer
+
+Privacy is declared on the tool itself rather than as a sitewide promise: its `meta.ts` says parsing, key sorting, formatting, and file reads run in the tab with native JSON APIs, and nothing is uploaded. Every `<textarea>` and output box carries `ph-no-capture` and `data-ph-no-capture` so session replay never captures pasted payloads. A future tool that needs a server can declare `execution: "server-assisted"` in its own `meta.ts` instead of contradicting a blanket badge in the footer.
+
+## Progress
+
+1 of 100 tools shipped, establishing the Astro + React island template, `ToolWorkspace` contract, and automated build-time SEO checks that every subsequent tool in the workshop inherits.

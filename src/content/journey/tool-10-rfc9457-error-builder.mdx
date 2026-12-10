@@ -7,7 +7,7 @@ toolNumber: 10
 relatedTools: ["rfc9457-error-builder", "json-to-openapi", "json-formatter"]
 ---
 
-Tool #10 is live: [RFC 9457 Problem Details JSON Builder](/tools/rfc9457-error-builder).
+Tool #10 is live: [RFC 9457 Problem Details JSON Builder](/tools/rfc9457-error-builder/).
 
 RFC 9457 is a small spec: five optional members and a media type. That size is a trap. A builder looks like four text inputs and a JSON preview, and then the first real error body comes back from an API gateway with `"status": "422"` and every client that switches on the status silently stops working. The spec says a member with the wrong JSON type must be ignored, not coerced. A form field gives you a string, so the builder has to do the cast at the boundary, and it has to show when a field would be dropped.
 

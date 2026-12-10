@@ -163,7 +163,7 @@ Stripe can include several `v1=` entries when you roll a signing secret. Checkin
 
 ## How do you check a failing comparison locally?
 
-Paste the raw body, the secret, and the header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier). The report shows the expected hex and base64 digest, the decoded byte length of every candidate, whether the timestamp is inside the window, and whether a JSON round-trip changed the signed bytes. If the expected digest matches but your server rejects the request, the difference is in your comparison code or in what your server thinks the body is — not in the secret.
+Paste the raw body, the secret, and the header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier/). The report shows the expected hex and base64 digest, the decoded byte length of every candidate, whether the timestamp is inside the window, and whether a JSON round-trip changed the signed bytes. If the expected digest matches but your server rejects the request, the difference is in your comparison code or in what your server thinks the body is — not in the secret.
 
 ## Frequently asked questions
 

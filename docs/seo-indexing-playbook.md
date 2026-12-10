@@ -13,13 +13,13 @@ deliberately excluded from indexing and from the sitemap.
 
 | Control | Where it lives | Notes |
 | --- | --- | --- |
-| XML sitemap | `@astrojs/sitemap` in `astro.config.mjs` | Emits `dist/sitemap-index.xml`; `/embed/` filtered out. No `lastmod` yet. |
+| XML sitemap | `@astrojs/sitemap` in `astro.config.mjs` | Emits `dist/sitemap-index.xml` and `dist/sitemap-0.xml`; `/embed/` filtered out; `lastmod` populated from real `updatedDate ?? pubDate` / `datePublished`. |
 | robots.txt | `public/robots.txt` | Allows all crawling except `/embed/`; points at the sitemap index. |
-| Canonicals | `src/layouts/BaseLayout.astro` | Every page emits a self-referencing canonical. |
+| Canonicals & trailing slashes | `astro.config.mjs` (`trailingSlash: "always"`), `BaseLayout.astro`, `ToolLayout.astro`, `ArticleLayout.astro` | Every page emits a self-referencing trailing-slash canonical matching `dist/` directory output, `sitemap-0.xml`, and Cloudflare Static Assets `auto-trailing-slash`. |
 | Embed noindex | `src/pages/embed/[slug].astro` + robots | Chrome-free embeds are `noindex, nofollow` and robot-blocked. |
-| Tool schema | `src/layouts/ToolLayout.astro` | `SoftwareApplication` + `FAQPage` + `BreadcrumbList` from `meta.ts`. |
-| Article schema | `src/layouts/ArticleLayout.astro` | `BlogPosting` + optional `HowTo`/`FAQPage`; author is currently an `Organization`. |
-| Build-time SEO gate | `scripts/verify-seo.mjs` (`pnpm test:seo`) | Titles, descriptions, one `<h1>`, canonical, JSON-LD types, sitemap presence. |
+| Tool schema & links | `src/layouts/ToolLayout.astro` | `SoftwareApplication` + `FAQPage` + `BreadcrumbList` from `meta.ts`, plus bidirectional links to companion guides and build logs (`relatedTools`). |
+| Article schema | `src/layouts/ArticleLayout.astro` | `BlogPosting` + optional `HowTo`/`FAQPage` with `Person` author from `src/lib/authors.ts`. |
+| Build-time SEO gate | `scripts/verify-seo.mjs` (`pnpm test:seo`) | Titles, descriptions, one `<h1>`, trailing-slash canonicals matching `dist/` and `sitemap-0.xml`, `<lastmod>` checks, zero non-trailing-slash internal links, JSON-LD types. |
 | New URL pacing gate | `scripts/seo-cadence.mjs` (`pnpm seo:cadence`) + `ops/seo/cadence.json` | Checks new indexable URLs per day/week against the current stage; the day boundary is Asia/Kolkata and PR runs fold in `origin/main`. |
 | Author bylines | `src/lib/authors.ts` + `ArticleLayout.astro` | Three named profiles (one per coding agent) render as bylines and `Person` JSON-LD on blog/journey pages; tools show no author. |
 | Publish times | `src/lib/publish-time.ts` | Deterministic times spread across the IST day, so posts are never all stamped at the same minute. |
@@ -116,7 +116,7 @@ LLMs add their own live-search fetchers. Use the same page quality for both.
 
 ### A. Clean crawling and AI access
 
-- [ ] Page returns HTTP 200, has no `noindex`, and declares a self-referencing canonical.
+- [ ] Page returns HTTP 200, has no `noindex`, and declares a self-referencing trailing-slash canonical matching `sitemap-0.xml` (all internal links to page routes also end with `/` so Googlebot never crawls redirecting non-trailing-slash duplicates).
 - [ ] Page is in the XML sitemap and linked from at least one hub or related-tool block.
 - [ ] Content that matters is in the server-rendered HTML (Astro static output), not injected
       only by client JavaScript.
@@ -266,8 +266,7 @@ phase tasks; do not fake the missing data in the meantime.
 1. **Author profiles:** three named authors in `src/lib/authors.ts` now drive the byline and
    `Person` JSON-LD, but they still lack bio pages, so `url`/`sameAs` on the author entity is
    missing.
-2. **Sitemap `lastmod`:** `@astrojs/sitemap` currently emits no `lastmod`. Add accurate values
-   derived from real publish/update dates, not build time.
+2. **Sitemap `lastmod` (implemented):** `astro.config.mjs` populates `lastmod` in `sitemap-0.xml` from each page's real `updatedDate ?? pubDate` or `datePublished` (and hub pages from their newest entry), never build time. Keep dates truthful on edits.
 3. **Search Console + GA4:** verify the property, submit the sitemap, and create the AI referral
    channel so Phase 2/3 tasks have data.
 4. **Indexation-rate record:** keep `ops/seo/indexation-log.csv` current (status per URL plus dated

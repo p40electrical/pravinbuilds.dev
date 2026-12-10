@@ -114,7 +114,7 @@ Some browsers populate `request.postData.params` instead of `request.postData.te
 1. **Filter noise first:** Load the `.har` capture and switch to **Errors (4xx/5xx)** or **API / XHR** so static `.js`, `.css`, and `.woff2` requests disappear.
 2. **Verify the failing payload:** Inspect the status badge (`422`, `500`), check `-i headers` if you need response headers in the terminal, and run the unredacted command once locally to confirm the bug reproduces.
 3. **Sanitize before pasting:** Toggle **Redact secrets**, copy the sanitized command (or export `All matching` as `replay.sh`), and attach it to the issue with the expected vs. actual HTTP status.
-4. **Promote to a code test:** When you need a JavaScript `fetch()` snippet for an integration test, click **Send to cURL to fetch** to pipe the generated command directly into the [cURL to JavaScript fetch Converter](/tools/curl-to-javascript-fetch), or inspect complex request bodies with the [JSON Formatter & Validator](/tools/json-formatter).
+4. **Promote to a code test:** When you need a JavaScript `fetch()` snippet for an integration test, click **Send to cURL to fetch** to pipe the generated command directly into the [cURL to JavaScript fetch Converter](/tools/curl-to-javascript-fetch/), or inspect complex request bodies with the [JSON Formatter & Validator](/tools/json-formatter/).
 
 ## Frequently asked questions
 

@@ -25,7 +25,7 @@ const categories = getCategories();
     <div class="mt-4 flex flex-wrap items-center gap-2">
       {categories.map((cat) => (
         <a
-          href={`/tools/category/${cat}`}
+          href={`/tools/category/${cat}/`}
           class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface px-3 py-1.5 text-xs font-medium capitalize text-ink transition-colors hover:border-accent"
         >
           <span>{cat}</span>
@@ -42,14 +42,14 @@ const categories = getCategories();
         <section>
           <div class="flex items-center justify-between">
             <h2 class="text-lg font-semibold capitalize tracking-tight text-ink">{cat}</h2>
-            <a href={`/tools/category/${cat}`} class="text-xs font-medium text-accent hover:underline">
+            <a href={`/tools/category/${cat}/`} class="text-xs font-medium text-accent hover:underline">
               View category →
             </a>
           </div>
           <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {catTools.map((tool) => (
               <a
-                href={`/tools/${tool.slug}`}
+                href={`/tools/${tool.slug}/`}
                 class="flex flex-col justify-between rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
               >
                 <div>

@@ -132,9 +132,9 @@ The content type matters. A cache or gateway that treats `application/json` as a
 
 ## Build and check the body before the handler ships
 
-Hand-writing JSON in a handler is where the type errors start. The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) assembles the object with a real integer status, checks reserved and duplicate extension names, validates JSON Pointer values, and shows the final HTTP response. It runs in the browser and does not send the error body anywhere.
+Hand-writing JSON in a handler is where the type errors start. The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder/) assembles the object with a real integer status, checks reserved and duplicate extension names, validates JSON Pointer values, and shows the final HTTP response. It runs in the browser and does not send the error body anywhere.
 
-For the next step, the [field-level validation errors guide](/blog/rfc-9457-validation-errors-extension-members) covers the `errors` array in detail, and the [Spring Boot and Express tutorial](/blog/rfc-9457-spring-boot-express-problem-detail) shows the smallest production handler for each framework.
+For the next step, the [field-level validation errors guide](/blog/rfc-9457-validation-errors-extension-members/) covers the `errors` array in detail, and the [Spring Boot and Express tutorial](/blog/rfc-9457-spring-boot-express-problem-detail/) shows the smallest production handler for each framework.
 
 ## Frequently asked questions
 

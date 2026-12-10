@@ -36,7 +36,7 @@ const journeyLogs = (await getCollection("journey"))
 
     <div class="mt-5 flex flex-wrap items-center gap-2">
       <a
-        href="/tools"
+        href="/tools/"
         class="inline-flex items-center gap-1.5 rounded-md bg-accent px-3.5 py-2 text-sm font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         Browse All Tools
@@ -44,7 +44,7 @@ const journeyLogs = (await getCollection("journey"))
       </a>
       {categories.map((cat) => (
         <a
-          href={`/tools/category/${cat}`}
+          href={`/tools/category/${cat}/`}
           class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface px-3 py-2 text-xs font-medium capitalize text-ink transition-colors hover:border-accent"
         >
           <span>{cat}</span>
@@ -57,7 +57,7 @@ const journeyLogs = (await getCollection("journey"))
   <section class="mt-8">
     <div class="flex items-center justify-between">
       <h2 class="text-lg font-semibold tracking-tight text-ink">Available Tools</h2>
-      <a href="/tools" class="text-xs font-medium text-accent hover:underline">
+      <a href="/tools/" class="text-xs font-medium text-accent hover:underline">
         View directory →
       </a>
     </div>
@@ -65,7 +65,7 @@ const journeyLogs = (await getCollection("journey"))
     <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {ALL_TOOLS.map((tool) => (
         <a
-          href={`/tools/${tool.slug}`}
+          href={`/tools/${tool.slug}/`}
           class="flex flex-col justify-between rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
         >
           <div>
@@ -87,14 +87,14 @@ const journeyLogs = (await getCollection("journey"))
     <div>
       <div class="flex items-center justify-between">
         <h2 class="text-lg font-semibold tracking-tight text-ink">Guides & Tutorials</h2>
-        <a href="/blog" class="text-xs font-medium text-accent hover:underline">
+        <a href="/blog/" class="text-xs font-medium text-accent hover:underline">
           All guides →
         </a>
       </div>
       <div class="mt-4 space-y-3">
         {blogPosts.map((post) => (
           <a
-            href={`/blog/${post.id}`}
+            href={`/blog/${post.id}/`}
             class="block rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
           >
             <div class="font-mono text-[11px] tabular-nums text-ink-muted">
@@ -110,14 +110,14 @@ const journeyLogs = (await getCollection("journey"))
     <div>
       <div class="flex items-center justify-between">
         <h2 class="text-lg font-semibold tracking-tight text-ink">Build-in-Public Journey</h2>
-        <a href="/journey" class="text-xs font-medium text-accent hover:underline">
+        <a href="/journey/" class="text-xs font-medium text-accent hover:underline">
           All logs →
         </a>
       </div>
       <div class="mt-4 space-y-3">
         {journeyLogs.map((entry) => (
           <a
-            href={`/journey/${entry.id}`}
+            href={`/journey/${entry.id}/`}
             class="block rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
           >
             <div class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-ink-muted">
