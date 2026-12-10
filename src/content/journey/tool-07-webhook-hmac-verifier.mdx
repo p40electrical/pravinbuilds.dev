@@ -7,7 +7,7 @@ toolNumber: 7
 relatedTools: ["webhook-hmac-verifier", "json-formatter", "cors-preflight-tester"]
 ---
 
-Tool #7 is live: [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier).
+Tool #7 is live: [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier/).
 
 Signature debugging usually goes the same way: a delivery fails with a 401, someone checks the secret, redeploys, and the next delivery fails identically. The secret was never the problem. The bytes were.
 
@@ -21,7 +21,7 @@ The tool recomputes HMAC digests with Web Crypto and compares them in constant t
 
 Alongside the match verdict, the report includes the expected hex and base64 digest, a ready-to-paste header value, the decoded byte length of every candidate, timestamp age against a configurable replay window, and the SHA-256 of the raw body.
 
-The unusual part is the raw-body fingerprint. The tool parses the pasted body, re-serializes it, and reports the first character where the round-trip diverges. That is the exact failure mode in [the raw-body pitfall guide](/blog/webhook-hmac-verification-fails-raw-body): a handler that signs `JSON.stringify(req.body)` produces a different digest from a provider that signed the original stream.
+The unusual part is the raw-body fingerprint. The tool parses the pasted body, re-serializes it, and reports the first character where the round-trip diverges. That is the exact failure mode in [the raw-body pitfall guide](/blog/webhook-hmac-verification-fails-raw-body/): a handler that signs `JSON.stringify(req.body)` produces a different digest from a provider that signed the original stream.
 
 ## The lesson: a boolean is the least useful output of a verifier
 

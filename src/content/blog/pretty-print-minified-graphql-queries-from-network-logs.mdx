@@ -93,7 +93,7 @@ There is no `query` field. The server looks up the hash in its registry. If you 
 1. Open **Network**, filter by `graphql`, and reproduce the action.
 2. Select the request. Open **Payload** (Chrome) or **Request** (Firefox).
 3. Use **Copy** or select the whole body. If the panel offers **Copy as fetch**, copy the value after `body:` rather than the entire snippet; the inspector accepts that body string.
-4. Paste into the [GraphQL Query Inspector](/tools/graphql-query-inspector). The mode badge should read **HTTP body** or **URL-encoded**.
+4. Paste into the [GraphQL Query Inspector](/tools/graphql-query-inspector/). The mode badge should read **HTTP body** or **URL-encoded**.
 5. Read the **Formatted** tab. Switch to **Variables** to confirm the values the server received, and **AST** when you need exact line and column locations.
 
 If the request is a `GET`, the query lives in the URL. Copy the query string or the full absolute URL; both are accepted. The URL path itself is ignored.
@@ -139,7 +139,7 @@ The formatted query is 23% larger than the decoded document, but still smaller t
 - Prefer the AST tab when you need to cite a location. Line and column numbers are stable for the exact text you pasted.
 - Re-run the formatted query against your own endpoint only after you understand the variables; formatting is safe, but replaying a mutation is not.
 
-If the query fails before formatting, the parser reports the first unexpected token with a line and column, plus the source line. That is usually enough to spot an unclosed selection set or a missing argument value. For a deeper look at the tree the parser builds, see [what GraphQL AST nodes cost and why linting needs them](/blog/graphql-ast-nodes-linting-cost-analysis). If the request looks valid but the server rejects a value, the [variable type mismatch guide](/blog/debug-graphql-variable-type-mismatches) covers the exact coercion rules.
+If the query fails before formatting, the parser reports the first unexpected token with a line and column, plus the source line. That is usually enough to spot an unclosed selection set or a missing argument value. For a deeper look at the tree the parser builds, see [what GraphQL AST nodes cost and why linting needs them](/blog/graphql-ast-nodes-linting-cost-analysis/). If the request looks valid but the server rejects a value, the [variable type mismatch guide](/blog/debug-graphql-variable-type-mismatches/) covers the exact coercion rules.
 
 ## Frequently asked questions
 

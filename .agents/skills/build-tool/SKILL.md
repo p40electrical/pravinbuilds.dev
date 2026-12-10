@@ -40,6 +40,8 @@ description: Build a new self-contained browser utility tool in src/tools/<slug>
 
 ## Step 5: Companion Content & Verify Everything
 Ship the companion guide and journey log in the same change. Both set `author` to the writing agent's profile from `src/lib/authors.ts`; tool pages never display an author.
+- Include the new tool's `slug` in `relatedTools` on both the companion guide and journey log so `ToolLayout.astro` renders bidirectional links from `/tools/<slug>/` to its guides and build log.
+- Add the new trailing-slash routes (`/tools/<slug>/`, `/blog/<guide-slug>/`, `/journey/tool-NN-<slug>/`) to `tests/pages.smoke.spec.ts`; always end internal page URLs with `/` to match `trailingSlash: "always"` and Cloudflare Static Assets.
 Run (with `corepack pnpm` if `pnpm` is not globally on `PATH`):
 - `pnpm biome check --write .`
 - `pnpm typecheck`

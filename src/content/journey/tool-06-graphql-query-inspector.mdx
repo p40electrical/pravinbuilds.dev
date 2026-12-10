@@ -7,7 +7,7 @@ toolNumber: 6
 relatedTools: ["graphql-query-inspector", "json-formatter", "cors-preflight-tester"]
 ---
 
-Tool #6 is live: [GraphQL Query & Variables Inspector](/tools/graphql-query-inspector).
+Tool #6 is live: [GraphQL Query & Variables Inspector](/tools/graphql-query-inspector/).
 
 Most GraphQL formatters stop at whitespace. That is useful when a Network panel gives you a 300-character line, but it leaves the harder questions unanswered: which operation is selected, which variables are declared but missing, and why the server rejected a value that looks fine in JavaScript. This tool does the formatting and then keeps going, using the parsed tree to check variables, fragments, and operation names.
 
@@ -26,7 +26,7 @@ The analysis layer reports:
 
 Custom input objects and scalars are marked **Needs schema** rather than guessed at. Built-in scalars and lists are checked exactly. Diagnostics are capped at 100 and bindings at 200 so a hostile or accidental paste cannot lock the tab.
 
-The UI keeps the query and variables editors on the left and the output tabs on the right at desktop widths, collapsing to one column on mobile. Share stores the query, variables, indentation, and location preference in the URL hash. The AST and Variables tabs can send their JSON to the [JSON Formatter](/tools/json-formatter), which is the natural next step when a binding preview is too small to read.
+The UI keeps the query and variables editors on the left and the output tabs on the right at desktop widths, collapsing to one column on mobile. Share stores the query, variables, indentation, and location preference in the URL hash. The AST and Variables tabs can send their JSON to the [JSON Formatter](/tools/json-formatter/), which is the natural next step when a binding preview is too small to read.
 
 No Web Worker was added. The parser makes one pass over the input, caps documents at 1,000,000 characters and selection nesting at 128 levels, and typical queries are a few kilobytes. Moving that to a worker would add latency and message-copying overhead without protecting the main thread from anything realistic. The Worker budget is still reserved for file-scale tools such as the HAR converter.
 

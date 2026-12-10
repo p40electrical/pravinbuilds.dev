@@ -143,4 +143,4 @@ It is an extension from RFC 5861. RFC 9111 defines the core directives and treat
 
 No. It forbids serving a stale copy without a successful revalidation. The stored copy stays, and a `304 Not Modified` from the origin lets the cache reuse it.
 
-Check any header you write with the [Cache-Control parser](/tools/cache-control-parser) before you ship it. It shows both lifetimes, subtracts the `Age` header, and lists the conflicts that make a directive do nothing.
+Check any header you write with the [Cache-Control parser](/tools/cache-control-parser/) before you ship it. It shows both lifetimes, subtracts the `Age` header, and lists the conflicts that make a directive do nothing.

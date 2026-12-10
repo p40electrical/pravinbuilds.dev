@@ -1,4 +1,5 @@
 ---
+import { getCollection } from "astro:content";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { type ToolMeta, getRelatedTools } from "@/lib/tools-loader";
 
@@ -8,9 +9,20 @@ interface Props {
 
 const { tool } = Astro.props;
 const related = getRelatedTools(tool);
-const pageUrl = new URL(`/tools/${tool.slug}`, Astro.site).toString();
+const pageUrl = new URL(`/tools/${tool.slug}/`, Astro.site).toString();
 const longTitle = `${tool.name} — Free Tool | pravinbuilds.dev`;
 const title = longTitle.length <= 65 ? longTitle : `${tool.name} | pravinbuilds.dev`;
+
+const [allBlogs, allJourneys] = await Promise.all([
+  getCollection("blog"),
+  getCollection("journey"),
+]);
+const companionGuides = allBlogs
+  .filter((post) => post.data.relatedTools.includes(tool.slug))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
+const companionJourneys = allJourneys
+  .filter((entry) => entry.data.relatedTools.includes(tool.slug))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
 
 const jsonLd = {
   "@context": "https://schema.org",
@@ -48,7 +60,7 @@ const jsonLd = {
           "@type": "ListItem",
           position: 2,
           name: "Tools",
-          item: new URL("/tools", Astro.site).toString(),
+          item: new URL("/tools/", Astro.site).toString(),
         },
         { "@type": "ListItem", position: 3, name: tool.name, item: pageUrl },
       ],
@@ -62,8 +74,8 @@ const jsonLd = {
 
   <nav aria-label="Breadcrumb" class="mb-4 text-xs text-ink-muted">
     <a href="/" class="hover:text-ink">Home</a> /
-    <a href="/tools" class="hover:text-ink">Tools</a> /
-    <a href={`/tools/category/${tool.category}`} class="capitalize hover:text-ink">{tool.category}</a> /
+    <a href="/tools/" class="hover:text-ink">Tools</a> /
+    <a href={`/tools/category/${tool.category}/`} class="capitalize hover:text-ink">{tool.category}</a> /
     <span class="text-ink">{tool.name}</span>
   </nav>
 
@@ -91,13 +103,43 @@ const jsonLd = {
       </div>
     </section>
 
+    {(companionGuides.length > 0 || companionJourneys.length > 0) && (
+      <section class="mt-10 border-t border-border-default pt-8">
+        <h2 class="text-lg font-semibold tracking-tight text-ink">Guides &amp; Build Log</h2>
+        <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {companionGuides.map((post) => (
+            <a
+              href={`/blog/${post.id}/`}
+              class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+            >
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">Guide</div>
+              <div class="mt-1 text-sm font-medium text-ink">{post.data.title}</div>
+              <p class="mt-1 text-xs text-ink-muted">{post.data.description}</p>
+            </a>
+          ))}
+          {companionJourneys.map((entry) => (
+            <a
+              href={`/journey/${entry.id}/`}
+              class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
+            >
+              <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
+                {entry.data.toolNumber ? `Build Log · Tool #${entry.data.toolNumber}` : "Build Log"}
+              </div>
+              <div class="mt-1 text-sm font-medium text-ink">{entry.data.title}</div>
+              <p class="mt-1 text-xs text-ink-muted">{entry.data.description}</p>
+            </a>
+          ))}
+        </div>
+      </section>
+    )}
+
     {related.length > 0 && (
       <section class="mt-10 border-t border-border-default pt-8">
         <h2 class="text-lg font-semibold tracking-tight text-ink">Related Tools</h2>
         <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {related.map((item) => (
             <a
-              href={`/tools/${item.slug}`}
+              href={`/tools/${item.slug}/`}
               class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
             >
               <div class="text-sm font-medium text-ink">{item.name}</div>

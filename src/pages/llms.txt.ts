@@ -14,7 +14,7 @@ export const GET: APIRoute = ({ site }) => {
     lines.push(`## ${cat.toUpperCase()} Tools`);
     for (const tool of ALL_TOOLS.filter((t) => t.category === cat)) {
       lines.push(
-        `- [${tool.name}](${base}/tools/${tool.slug}) (${tool.execution}): ${tool.description}`,
+        `- [${tool.name}](${base}/tools/${tool.slug}/) (${tool.execution}): ${tool.description}`,
       );
     }
     lines.push("");

@@ -138,4 +138,4 @@ When `Age` is greater than `s-maxage` in the response, you are not looking at th
 
 ## Check the exact header you send
 
-Framework defaults and CDN rules merge into one final header, and duplicate directives are resolved in favor of the first occurrence, so a second `max-age` that looks authoritative is silently ignored. Paste the full response header into the [Cache-Control parser](/tools/cache-control-parser), add the `Age` value, and compare the browser lifetime with the shared lifetime before you touch the CDN settings.
+Framework defaults and CDN rules merge into one final header, and duplicate directives are resolved in favor of the first occurrence, so a second `max-age` that looks authoritative is silently ignored. Paste the full response header into the [Cache-Control parser](/tools/cache-control-parser/), add the `Age` value, and compare the browser lifetime with the shared lifetime before you touch the CDN settings.

@@ -182,9 +182,9 @@ A day-long cache makes a policy change invisible to returning users for a day. `
 
 ## Test the headers before changing production
 
-Paste the intended request and response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester) to see the preflight and actual-response checks side by side. It runs locally, generates a passing header block, and produces Express, Spring Boot, or Nginx configuration from the same request. That catches a missing header name before a deploy.
+Paste the intended request and response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester/) to see the preflight and actual-response checks side by side. It runs locally, generates a passing header block, and produces Express, Spring Boot, or Nginx configuration from the same request. That catches a missing header name before a deploy.
 
-For the rules behind the `OPTIONS` request, read the [preflight explainer](/blog/why-browser-sends-cors-preflight-options). For the wildcard-plus-credentials error specifically, see the [credentials fix guide](/blog/fix-cors-wildcard-error-with-credentials).
+For the rules behind the `OPTIONS` request, read the [preflight explainer](/blog/why-browser-sends-cors-preflight-options/). For the wildcard-plus-credentials error specifically, see the [credentials fix guide](/blog/fix-cors-wildcard-error-with-credentials/).
 
 ## Frequently asked questions
 

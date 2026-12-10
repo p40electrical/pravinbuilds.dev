@@ -71,7 +71,7 @@ export async function decodeStateFromHash<T>(): Promise<T | null> {
 /** Pipes output directly into a downstream tool via sessionStorage (zero backend). */
 export function sendToTool(targetSlug: string, payload: string): void {
   sessionStorage.setItem(`${CHAIN_STORAGE_PREFIX}${targetSlug}`, payload);
-  window.location.href = `/tools/${targetSlug}`;
+  window.location.href = `/tools/${targetSlug}/`;
 }
 
 export function consumeChainedInput(currentSlug: string): string | null {

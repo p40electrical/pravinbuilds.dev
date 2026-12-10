@@ -74,7 +74,7 @@ Expect `202` or `200` from a correct handler. Then repeat the request with a one
 
 **4. Cross-check the digest in the browser.**
 
-Open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier), paste the file contents, the same secret, and `$SIG`, and confirm `status: "match"`. The report gives you the expected hex and base64 digest plus the raw body SHA-256, which is the value to compare with any server-side log.
+Open the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier/), paste the file contents, the same secret, and `$SIG`, and confirm `status: "match"`. The report gives you the expected hex and base64 digest plus the raw body SHA-256, which is the value to compare with any server-side log.
 
 ## How do you test a Stripe-style timestamped signature?
 
@@ -169,4 +169,4 @@ Build the signed payload as `timestamp + "." + rawBody`, send `t=` and `v1=` in 
 
 ### Where can I confirm the expected digest without writing code?
 
-Paste the body, secret, and header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier); it reports the expected hex and base64 values, the timestamp age, and whether JSON re-serialization changed the signed bytes.
+Paste the body, secret, and header into the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier/); it reports the expected hex and base64 values, the timestamp age, and whether JSON re-serialization changed the signed bytes.

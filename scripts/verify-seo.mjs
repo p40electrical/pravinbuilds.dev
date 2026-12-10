@@ -123,10 +123,124 @@ if (!fs.existsSync(path.join(distDir, "sitemap-index.xml"))) {
   errors.push("Missing dist/sitemap-index.xml");
 }
 
+const sitemap0Path = path.join(distDir, "sitemap-0.xml");
+const sitemapUrls = new Set();
+if (!fs.existsSync(sitemap0Path)) {
+  errors.push("Missing dist/sitemap-0.xml");
+} else {
+  const sitemapXml = fs.readFileSync(sitemap0Path, "utf8");
+  const urlBlocks = [...sitemapXml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
+  if (urlBlocks.length === 0) {
+    errors.push("dist/sitemap-0.xml contains zero <url> entries");
+  }
+  for (const [, block] of urlBlocks) {
+    const loc = block.match(/<loc>([^<]+)<\/loc>/)?.[1]?.trim();
+    const lastmod = block.match(/<lastmod>([^<]+)<\/lastmod>/)?.[1]?.trim();
+    if (!loc) {
+      errors.push("dist/sitemap-0.xml has a <url> entry without <loc>");
+      continue;
+    }
+    try {
+      const parsed = new URL(loc);
+      if (!parsed.pathname.endsWith("/")) {
+        errors.push(`dist/sitemap-0.xml <loc> is missing trailing slash: ${loc}`);
+      }
+      sitemapUrls.add(loc);
+    } catch {
+      errors.push(`dist/sitemap-0.xml has invalid <loc>: ${loc}`);
+    }
+    if (!lastmod || !/^\d{4}-\d{2}-\d{2}/.test(lastmod)) {
+      errors.push(`dist/sitemap-0.xml <loc> ${loc} is missing a valid <lastmod>`);
+    }
+  }
+}
+
+const allHtmlFiles = walkHtml(distDir).filter((file) => {
+  const rel = path.relative(distDir, file).split(path.sep).join("/");
+  return !rel.startsWith("embed/") && rel !== "404.html";
+});
+
+const ASSET_OR_FILE_EXT_RE = /\.[a-z0-9]{1,8}$/i;
+const SKIP_LINK_PREFIXES = ["/_astro/", "/fonts/", "/pagefind/", "/embed/"];
+
+function checkInternalJsonLdUrls(value, rel) {
+  if (typeof value === "string") return;
+  if (Array.isArray(value)) {
+    for (const item of value) checkInternalJsonLdUrls(item, rel);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [k, v] of Object.entries(value)) {
+    if ((k === "url" || k === "mainEntityOfPage" || k === "item") && typeof v === "string") {
+      try {
+        const parsed = new URL(v);
+        if (parsed.hostname === "pravinbuilds.dev" && !parsed.pathname.endsWith("/")) {
+          errors.push(`${rel}: JSON-LD "${k}" lacks trailing slash (${v})`);
+        }
+      } catch {
+        // Ignore non-URL strings.
+      }
+    } else {
+      checkInternalJsonLdUrls(v, rel);
+    }
+  }
+}
+
+for (const file of allHtmlFiles) {
+  const rel = path.relative(distDir, file).split(path.sep).join("/");
+  const html = fs.readFileSync(file, "utf8");
+  const expectedPath = rel === "index.html" ? "/" : `/${rel.replace(/index\.html$/, "")}`;
+
+  const canonicalMatch = html.match(/<link\s+rel="canonical"\s+href="([^"]+)"/i);
+  if (!canonicalMatch) {
+    errors.push(`${rel}: missing canonical link`);
+  } else {
+    const canonical = canonicalMatch[1];
+    try {
+      const parsed = new URL(canonical);
+      if (!parsed.pathname.endsWith("/")) {
+        errors.push(`${rel}: canonical URL lacks trailing slash (${canonical})`);
+      }
+      if (parsed.pathname !== expectedPath) {
+        errors.push(
+          `${rel}: canonical pathname "${parsed.pathname}" does not match built path "${expectedPath}"`,
+        );
+      }
+      if (sitemapUrls.size > 0 && !sitemapUrls.has(canonical)) {
+        errors.push(`${rel}: canonical URL missing from dist/sitemap-0.xml (${canonical})`);
+      }
+    } catch {
+      errors.push(`${rel}: invalid canonical URL (${canonical})`);
+    }
+  }
+
+  for (const [, rawHref] of html.matchAll(/<a\b[^>]*\bhref="(\/[^"]*)"/gi)) {
+    const [hrefPath] = rawHref.split(/[?#]/);
+    if (!hrefPath || hrefPath.startsWith("//")) continue;
+    if (SKIP_LINK_PREFIXES.some((prefix) => hrefPath.startsWith(prefix))) continue;
+    if (ASSET_OR_FILE_EXT_RE.test(hrefPath)) continue;
+    if (!hrefPath.endsWith("/")) {
+      errors.push(`${rel}: internal link "${rawHref}" lacks trailing slash (causes edge redirect)`);
+    }
+  }
+
+  for (const [, raw] of html.matchAll(
+    /<script type="application\/ld\+json">([\s\S]*?)<\/script>/gi,
+  )) {
+    try {
+      checkInternalJsonLdUrls(JSON.parse(raw), rel);
+    } catch {
+      // Invalid JSON-LD is reported by the tool loop above.
+    }
+  }
+}
+
 if (errors.length > 0) {
   console.error("SEO verification failed:");
   for (const e of errors) console.error(` - ${e}`);
   process.exit(1);
 }
 
-console.log(`SEO verification passed across ${toolPages.length} tool page(s).`);
+console.log(
+  `SEO verification passed across ${toolPages.length} tool page(s) and ${allHtmlFiles.length} total indexable page(s).`,
+);

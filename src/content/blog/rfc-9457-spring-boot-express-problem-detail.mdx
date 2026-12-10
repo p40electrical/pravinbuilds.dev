@@ -247,9 +247,9 @@ curl -i -X POST http://localhost:3000/users \
   -d '{"age": -1, "profile": {"color": "purple"}}'
 ```
 
-The response line must be `422`, the content type must be `application/problem+json`, and `status` must be an unquoted number. Paste the body into the [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) to check reserved names, the pointer format, and the extension types against the same rules a client will apply.
+The response line must be `422`, the content type must be `application/problem+json`, and `status` must be an unquoted number. Paste the body into the [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder/) to check reserved names, the pointer format, and the extension types against the same rules a client will apply.
 
-The [validation errors design guide](/blog/rfc-9457-validation-errors-extension-members) covers the item schema, and the [standards overview](/blog/rfc-9457-problem-details-rest-api-errors) explains why a wrong-typed member is ignored rather than coerced.
+The [validation errors design guide](/blog/rfc-9457-validation-errors-extension-members/) covers the item schema, and the [standards overview](/blog/rfc-9457-problem-details-rest-api-errors/) explains why a wrong-typed member is ignored rather than coerced.
 
 ## Frequently asked questions
 

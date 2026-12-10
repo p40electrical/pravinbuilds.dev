@@ -10,13 +10,14 @@
 - Analytics & Monetization: Cloudflare Web Analytics + PostHog (`src/lib/analytics.ts` dynamically imports `posthog-js` only when `PUBLIC_POSTHOG_KEY` is set, with strict input masking) + Buy Me a Coffee footer link.
 
 ## URL & Decentralized Folder Structure
+- **Trailing-slash convention (`trailingSlash: "always"`):** `astro.config.mjs` builds directory pages, `@astrojs/sitemap` emits trailing-slash `<loc>` URLs, and Cloudflare Workers Static Assets (`wrangler.jsonc`) redirects non-trailing-slash paths to `/.../`. Every canonical URL, `<a href>`, MDX link, `CommandPalette` URL, `sendToTool` target, `llms.txt` entry, `ping-indexnow.mjs` URL, JSON-LD `url`, and Playwright route for page endpoints MUST end with `/` (except file endpoints such as `/llms.txt` and `/sitemap-index.xml`). `pnpm test:seo` enforces this across all built HTML and `dist/sitemap-0.xml`.
 - `/` — Workshop home page (`src/pages/index.astro`).
-- `/tools` — Grouped tools directory (`src/pages/tools/index.astro`).
-- `/tools/[slug]` — Individual browser utility tools (`src/pages/tools/[slug].astro`, flat slugs, 2–4 lowercase kebab-case words).
-- `/tools/category/[category]` — Category hub pages auto-generated from decentralized tool metadata (`src/pages/tools/category/[category].astro`).
-- `/embed/[slug]` — Chrome-free iframe embed route with subtle attribution link (`src/pages/embed/[slug].astro`).
-- `/blog` & `/blog/[slug]` — SEO how-to guides and comparisons (MDX in `src/content/blog/`, rendered via `src/layouts/ArticleLayout.astro`).
-- `/journey` & `/journey/[slug]` — Build-in-public logs and milestones (MDX in `src/content/journey/`, rendered via `src/layouts/ArticleLayout.astro`).
+- `/tools/` — Grouped tools directory (`src/pages/tools/index.astro`).
+- `/tools/[slug]/` — Individual browser utility tools (`src/pages/tools/[slug].astro`, flat slugs, 2–4 lowercase kebab-case words).
+- `/tools/category/[category]/` — Category hub pages auto-generated from decentralized tool metadata (`src/pages/tools/category/[category].astro`).
+- `/embed/[slug]/` — Chrome-free iframe embed route with subtle attribution link (`src/pages/embed/[slug].astro`).
+- `/blog/` & `/blog/[slug]/` — SEO how-to guides and comparisons (MDX in `src/content/blog/`, rendered via `src/layouts/ArticleLayout.astro`).
+- `/journey/` & `/journey/[slug]/` — Build-in-public logs and milestones (MDX in `src/content/journey/`, rendered via `src/layouts/ArticleLayout.astro`).
 - `/llms.txt` — Auto-generated tool directory for AI search engines (`src/pages/llms.txt.ts`).
 - Every tool is completely self-contained in `src/tools/<slug>/` and auto-discovered via `import.meta.glob` in `src/lib/tools-loader.ts` and `src/components/ToolRunner.tsx`:
   - `meta.ts` — Decentralized tool metadata, SEO copy, per-tool `execution`/`privacyNote`, FAQs, related slugs, and chaining targets. NEVER maintain a monolithic tools registry file.
@@ -41,7 +42,7 @@
 ## SEO, Indexing Pace & AI Search (Non-Negotiable)
 Source of truth: `docs/seo-indexing-playbook.md`. Read it before publishing new URLs and complete the phase tasks that apply.
 
-- **Per-URL publish gate:** one intent per URL; a 2–3 sentence direct answer at the top of every guide; at least one information-gain element (original measurement, benchmark, concrete example, comparison table, or primary citation); self-referencing canonical, sitemap inclusion, and an internal link from a category hub or related-tool block (no orphans); truthful `datePublished`/`dateModified`; never fake freshness.
+- **Per-URL publish gate:** one intent per URL; a 2–3 sentence direct answer at the top of every guide; at least one information-gain element (original measurement, benchmark, concrete example, comparison table, or primary citation); self-referencing trailing-slash canonical matching the `dist/` directory path and `sitemap-0.xml` `<loc>`, an internal link from a category hub or related-tool/guide block (no orphans), and zero internal links lacking a trailing `/` (non-trailing-slash links cause Cloudflare edge redirects, duplicate crawls, and canonical mismatches); truthful `datePublished`/`dateModified`; never fake freshness. `ToolLayout.astro` automatically links back to companion guides and build logs via `relatedTools`.
 - **Indexing cadence:** the stage lives in `ops/seo/cadence.json`. The owner runs 3 coding agents, each shipping 1 tool + 1 journey log + 2–3 guides per day, so the new-domain cap is 15 new URLs/day and 105/week (3 agents × up to 5 URLs). Caps are a ceiling, not a quota: pause every agent if Search Console shows a growing “Discovered – not indexed” backlog. Growing (3–12 months): raise caps 10–30% per week only while indexation stays ≥80–90% and new pages surface for distinct queries. Established: pace by editorial review capacity (≈15–40 verified pages/reviewer/month) with the uniqueness test (hiding the keyword or product name still leaves distinct facts and value). A tool bundle is 3 URLs (tool + blog + journey).
 - **Publish day & merged URLs:** the daily boundary is `timezone` in `ops/seo/cadence.json` (Asia/Kolkata), so a page dated for the local IST day is never rejected as future by UTC CI. PR CI runs the gate with `SEO_BASE_REF=origin/main`, which counts URLs already merged today plus the PR's own, so several separately-passing PRs cannot combine into an over-cap day. The deploy gate re-counts the integrated tree on `main` as the final authority.
 - **Authors:** three fixed profiles live in `src/lib/authors.ts`, one per coding agent. Every blog and journey entry sets `author:` to the profile of the agent that wrote it; the byline and `Person` JSON-LD render from that field. Tool pages never display an author. Never invent an author name or reuse one profile for two agents.

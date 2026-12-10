@@ -122,9 +122,9 @@ If the real request is missing entirely, the preflight failed. If the real reque
 
 ## Check both responses before you deploy
 
-A local simulator helps because most CORS bugs are visible from the headers alone. Paste the request details and the response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester) to see which check fails, then apply the generated passing headers and compare. The tool runs the Fetch rules in your tab and sends no request to your API, so it is safe to use with production header values.
+A local simulator helps because most CORS bugs are visible from the headers alone. Paste the request details and the response headers into the [CORS Preflight Tester](/tools/cors-preflight-tester/) to see which check fails, then apply the generated passing headers and compare. The tool runs the Fetch rules in your tab and sends no request to your API, so it is safe to use with production header values.
 
-If the failure mentions the wildcard and credentials, read the [wildcard-with-credentials fix](/blog/fix-cors-wildcard-error-with-credentials). If you need the server-side configuration, the [Express, Spring Boot, and Nginx cheat sheet](/blog/cors-headers-cheat-sheet-express-spring-nginx) has copy-paste blocks for each stack.
+If the failure mentions the wildcard and credentials, read the [wildcard-with-credentials fix](/blog/fix-cors-wildcard-error-with-credentials/). If you need the server-side configuration, the [Express, Spring Boot, and Nginx cheat sheet](/blog/cors-headers-cheat-sheet-express-spring-nginx/) has copy-paste blocks for each stack.
 
 ## Frequently asked questions
 

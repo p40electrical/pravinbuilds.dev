@@ -140,9 +140,9 @@ Validation errors echo input, and input contains secrets. A message like `passwo
 
 ## Verify the body before you write the handler
 
-The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder) has a validation array editor. It checks the pointer format, warns about duplicate pointers, keeps `detail` as a string, and rejects reserved extension names. Load the 422 preset to get the RFC example, then change the pointers to match your own payload.
+The [RFC 9457 Problem Details builder](/tools/rfc9457-error-builder/) has a validation array editor. It checks the pointer format, warns about duplicate pointers, keeps `detail` as a string, and rejects reserved extension names. Load the 422 preset to get the RFC example, then change the pointers to match your own payload.
 
-The [RFC 9457 overview](/blog/rfc-9457-problem-details-rest-api-errors) lists the five standard members, and the [Spring Boot and Express guide](/blog/rfc-9457-spring-boot-express-problem-detail) shows how to emit this array from a controller.
+The [RFC 9457 overview](/blog/rfc-9457-problem-details-rest-api-errors/) lists the five standard members, and the [Spring Boot and Express guide](/blog/rfc-9457-spring-boot-express-problem-detail/) shows how to emit this array from a controller.
 
 ## Frequently asked questions
 

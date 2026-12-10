@@ -98,7 +98,7 @@ The response here is counter-intuitive at first: you are documenting a response 
 ## Building the payload schema from real deliveries
 
 1. Capture three deliveries with a request bin, including one where optional fields are missing.
-2. Paste the bodies into the [JSON to OpenAPI generator](/tools/json-to-openapi) one per line to merge them into a single schema.
+2. Paste the bodies into the [JSON to OpenAPI generator](/tools/json-to-openapi/) one per line to merge them into a single schema.
 3. Move the inferred `schema` object under `webhooks → <event> → post → requestBody`.
 4. Review `required`: a field missing from one delivery is optional, and a field that is sometimes `null` becomes a 3.1 type array.
 
