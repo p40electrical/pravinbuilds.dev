@@ -1,0 +1,128 @@
+---
+title: "Runtime API Validation in React + Vite Apps Using Zod and TypeScript"
+description: "Build an end-to-end typed fetch wrapper with Zod in React and Vite apps to catch API contract drift, surface structured errors, and protect UI state."
+pubDate: 2026-12-09
+author: aarav-mehta
+relatedTools: ["json-to-zod", "curl-to-javascript-fetch", "json-formatter"]
+tags: ["react", "vite", "zod", "typescript", "fetch"]
+howToSteps:
+  - "Generate a baseline Zod schema from captured API responses in your browser."
+  - "Create a typed fetchJson helper that accepts a z.ZodType<T> schema and calls safeParse on the JSON body."
+  - "Distinguish HTTP errors, JSON syntax errors, and Zod validation failures inside a single ApiValidationError type."
+  - "Pass the validated data into React state or TanStack Query without manual type assertions."
+faqs:
+  - question: "Why validate API responses in a React and Vite frontend?"
+    answer: "Vite compiles TypeScript into plain JavaScript, removing every interface before the browser runs your code. Runtime validation with Zod verifies that backend payloads still match what your React components expect before a missing field triggers a white-screen crash."
+  - question: "Does Zod add significant bundle size to a Vite production build?"
+    answer: "Zod v3 adds roughly 12–14 kB minified and gzipped to a client bundle, and Zod v4 mini/core tree-shakes even smaller. For most React apps, eliminating defensive optional-chaining bugs outweighs that footprint."
+  - question: "Should frontend fetch wrappers use .strict() or default strip mode?"
+    answer: "Use default strip mode (z.object) for frontend API reads so additive backend fields do not break users on cached clients. Reserve .strict() for contract tests or request payloads you construct yourself."
+  - question: "How should React handle a Zod safeParse failure from an API?"
+    answer: "Log the structured issues array (field path and expected vs received types) to your error tracker without dumping sensitive field values, and render a recoverable error state rather than letting undefined properties crash the component tree."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Most React and Vite apps cast `await response.json() as OrderResponse`, which tells TypeScript to trust the network without checking a single byte. Wrapping `fetch` with a Zod schema turns every API boundary into a verified contract that catches missing fields before your JSX tries to `.map()` over `undefined`.
+
+> Runtime API validation in React and Vite pairs a generated Zod schema with a typed `fetchJson` wrapper that calls `schema.safeParse(payload)` after `response.json()`. Running all parsing locally when designing schemas in the browser lets you ship verified types without adding backend codegen steps.
+
+<ToolCallout slug="json-to-zod" />
+
+## End-to-end typed fetch wrapper pattern
+
+Instead of scattering `safeParse` calls inside every `useEffect` or query hook, centralize HTTP status checks, JSON parsing, and Zod validation inside one small wrapper:
+
+```ts
+import { z } from "zod";
+
+export class ApiContractError extends Error {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly issues?: z.ZodIssue[],
+  ) {
+    super(message);
+    this.name = "ApiContractError";
+  }
+}
+
+export async function fetchValidated<TSchema extends z.ZodTypeAny>(
+  input: RequestInfo | URL,
+  schema: TSchema,
+  init?: RequestInit,
+): Promise<z.infer<TSchema>> {
+  const response = await fetch(input, {
+    ...init,
+    headers: {
+      Accept: "application/json",
+      ...init?.headers,
+    },
+  });
+
+  if (!response.ok) {
+    throw new ApiContractError(`HTTP ${response.status} from ${response.url}`, response.status);
+  }
+
+  const raw: unknown = await response.json();
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiContractError(
+      "API response failed runtime schema validation",
+      response.status,
+      parsed.error.issues,
+    );
+  }
+
+  return parsed.data;
+}
+```
+
+Notice two intentional details in this wrapper:
+
+1. `raw` is typed as `unknown`, never `any`. TypeScript will not let anyone return `raw` directly without passing through `schema.safeParse(raw)`.
+2. The return type is `Promise<z.infer<TSchema>>`, so React components and custom hooks automatically receive exact static types with zero manual interfaces to keep in sync.
+
+## Comparing API validation approaches in React + Vite
+
+| Approach | Catches backend drift at runtime? | Stripped by Vite build? | Bundle cost (gzipped) | Best fit |
+| --- | --- | --- | --- | --- |
+| `res.json() as MyType` | No | Yes | 0 kB | Never recommended for external APIs |
+| Manual `typeof` guards | Partial | No | ~0.5 kB | Tiny 2-field health checks |
+| Zod `safeParse` wrapper | Yes (full path + issue details) | No | ~12–14 kB (v3) | React + Vite apps with nested API DTOs |
+| OpenAPI codegen + runtime validator | Yes | No | Varies | Large multi-team monorepos with specs |
+
+## Three real-world React + Vite edge cases
+
+### 1. Additive fields breaking cached browser tabs
+
+If your backend adds a new `loyaltyPoints` field to `/api/orders` while users still have yesterday's Vite bundle cached, a `.strict()` schema will reject the entire response. For frontend read schemas, keep Zod's default `strip` behavior (`z.object({...})`) so unknown additive keys are dropped cleanly without failing validation.
+
+### 2. Query parameters and `import.meta.env` arrive as strings
+
+URL search parameters (`new URLSearchParams(window.location.search)`) and Vite environment variables (`import.meta.env.VITE_*`) are always strings at runtime. Enable **Coerce primitives** when generating schemas for query params or env configs so `z.coerce.number()` and `z.coerce.boolean()` parse `"25"` and `"true"` safely.
+
+### 3. Handling `204 No Content` and empty error bodies
+
+Calling `response.json()` on a `204 No Content` response or an HTML 502 gateway page throws a `SyntaxError` before Zod ever runs. Guard against `response.status === 204` or check `content-type` includes `application/json` inside your wrapper when calling endpoints that mix empty and JSON responses.
+
+## Pairing with cURL and JSON tooling
+
+If you are reproducing an API response from a terminal command before generating its React schema, start by converting the command with the [cURL to JavaScript Fetch Converter](/tools/curl-to-javascript-fetch), inspect or sort the JSON with the [JSON Formatter & Validator](/tools/json-formatter), and then generate the Zod validator from the captured body.
+
+## Frequently asked questions
+
+### Why validate API responses in a React and Vite frontend?
+
+Vite strips TypeScript interfaces during bundling. Without a runtime validator like Zod at the `fetch` boundary, a renamed backend key or unexpected `null` passes silently into React state and crashes rendering later with `Cannot read properties of undefined`.
+
+### Does Zod add significant bundle size to a Vite production build?
+
+Zod v3 adds roughly 12–14 kB minified and gzipped, which is small relative to React itself and prevents silent runtime crashes. Keeping schemas modular per route also lets Vite code-split route-specific validators automatically.
+
+### Should frontend fetch wrappers use .strict() or default strip mode?
+
+Frontend read wrappers should use default strip mode (`z.object`) so non-breaking backend additions do not reject valid responses. Reserve `.strict()` for outgoing form submissions, contract tests, or webhook consumers.
+
+### How should React handle a Zod safeParse failure from an API?
+
+Report `parsed.error.issues` (specifically `issue.path` and `issue.code`, avoiding raw user PII) to telemetry, and show a clean fallback UI with a retry action rather than rendering broken partial data.

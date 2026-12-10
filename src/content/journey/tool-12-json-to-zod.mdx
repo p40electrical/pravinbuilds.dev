@@ -1,0 +1,37 @@
+---
+title: "Tool #12 / 100: Multi-Sample JSON to TypeScript Zod Schema Generator"
+description: "Ship log for Tool #12: converting single or multi-sample JSON payloads into strict Zod v3/v4 schemas with exact syntax locations and hoisted sub-schemas."
+pubDate: 2026-12-09
+author: aarav-mehta
+toolNumber: 12
+relatedTools: ["json-to-zod", "json-to-openapi", "json-formatter"]
+---
+
+Tool #12 is live: [JSON to TypeScript Zod Schema Generator](/tools/json-to-zod).
+
+Most JSON-to-Zod converters take a single JSON object and emit `z.object({ ... })` with every key required. That works for a five-field demo and breaks on the first real API response where `notes` is `null` in row two and omitted completely in row three.
+
+## What shipped
+
+The converter parses either a single JSON document or multiple concatenated / NDJSON payloads in one pass inside the browser tab (and automatically offloads payloads over 100 KB to a Web Worker).
+
+Four capabilities that separate it from one-shot clones:
+
+- **Three-way field state across samples.** Keys present in every sample stay required; keys present in every sample with at least one `null` emit `.nullable()`; keys missing in any sample emit `.optional()`; keys that are both missing in one sample and `null` in another emit `.nullish()`.
+- **Zod v3 and Zod v4 targets.** Switching between `v3` and `v4` updates format validators (`z.string().uuid()` vs `z.uuid()`, `z.string().datetime()` vs `z.iso.datetime()`, `z.number().int()` vs `z.int()`) and object strictness (`z.object(...).strict()` vs `z.strictObject(...)`).
+- **Hoisted nested sub-schemas.** Toggling sub-schema hoisting extracts nested objects into top-level exported schemas in dependency order (`BillingSchema` before `AccountSchema`) instead of deeply nested inline trees.
+- **Exact `Line X, Col Y` error reporting.** A linear-time recursive-descent JSON scanner locates trailing commas, unescaped control characters, and missing colons before `JSON.parse` runs, giving consistent line/column coordinates across browsers.
+
+## The lesson: ISO datetime offsets and `.nullish()`
+
+Two bugs surfaced immediately once I tested the default 3-sample fixture instead of a single toy object.
+
+First, `z.string().datetime()` in Zod rejects ISO strings with numeric timezone offsets such as `+05:30` unless `{ offset: true }` is passed. Detecting whether *any* observed timestamp in the batch uses a non-`Z` offset and emitting `.datetime({ offset: true })` automatically prevents schemas generated from local API logs from failing on non-UTC responses.
+
+Second, filtering `null` values out before inferring the inner type matters more than it looks. If a field has `["Leave at desk", null]` across two samples and is absent in a third, treating `null` as just another union branch produces `z.union([z.string(), z.null()]).optional()` instead of the idiomatic `z.string().nullish()`. Separating presence tracking (`optional`) from `null` tracking (`nullable`) at the object-field level made the emitted TypeScript read the way a developer would actually write it.
+
+## Progress
+
+12 of 100 tools shipped, each paired with documentation and a build log.
+
+For this tool, three guides shipped alongside the generator: a Zod primitives and format mapping reference, a React + Vite typed `fetch` wrapper pattern, and a breakdown of why compile-time TypeScript interfaces fail without runtime validation.

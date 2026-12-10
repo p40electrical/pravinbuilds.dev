@@ -18,6 +18,7 @@ const routes = [
   "/tools/cache-control-parser",
   "/tools/rfc9457-error-builder",
   "/tools/json-api-diff-ignore-keys",
+  "/tools/json-to-zod",
   "/blog",
   "/blog/format-and-validate-json-safely",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens",
@@ -43,6 +44,9 @@ const routes = [
   "/blog/regression-test-rest-api-ignore-timestamps",
   "/blog/detect-silent-breaking-changes-json-api",
   "/blog/compare-staging-production-json-payloads",
+  "/blog/auto-generate-strict-zod-schemas-from-json",
+  "/blog/runtime-api-validation-react-vite-zod",
+  "/blog/zod-vs-typescript-interfaces-runtime-safety",
   "/journey",
   "/journey/tool-01-json-formatter",
   "/journey/tool-02-curl-to-fetch",
@@ -55,6 +59,7 @@ const routes = [
   "/journey/tool-09-cache-control-parser",
   "/journey/tool-10-rfc9457-error-builder",
   "/journey/tool-11-json-api-diff-ignore-keys",
+  "/journey/tool-12-json-to-zod",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -101,9 +106,13 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/cache-control-parser",
       "/tools/rfc9457-error-builder",
       "/tools/json-api-diff-ignore-keys",
+      "/tools/json-to-zod",
       "/blog/export-chrome-har-and-replay-with-curl",
       "/blog/compare-staging-production-json-payloads",
       "/blog/migrate-postman-to-vscode-http-files",
+      "/blog/auto-generate-strict-zod-schemas-from-json",
+      "/blog/runtime-api-validation-react-vite-zod",
+      "/blog/zod-vs-typescript-interfaces-runtime-safety",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
