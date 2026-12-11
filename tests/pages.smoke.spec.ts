@@ -22,6 +22,7 @@ const routes = [
   "/tools/json-to-zod/",
   "/tools/json-schema-to-ts/",
   "/tools/nested-json-to-csv/",
+  "/tools/csv-to-sql-insert/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -56,6 +57,9 @@ const routes = [
   "/blog/flatten-nested-json-to-excel-csv/",
   "/blog/excel-csv-utf8-bom-leading-zeros/",
   "/blog/stripe-shopify-json-to-csv-workflow/",
+  "/blog/csv-to-postgres-multi-row-insert/",
+  "/blog/sql-insert-batch-size-limits/",
+  "/blog/escape-csv-values-for-sql-insert/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -71,6 +75,7 @@ const routes = [
   "/journey/tool-12-json-to-zod/",
   "/journey/tool-13-json-schema-to-ts/",
   "/journey/tool-14-nested-json-to-csv/",
+  "/journey/tool-15-csv-to-sql-insert/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -121,6 +126,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-schema-to-ts/",
       "/tools/nested-json-to-csv/",
       "/tools/category/data/",
+      "/tools/csv-to-sql-insert/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -133,6 +139,10 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/flatten-nested-json-to-excel-csv/",
       "/blog/excel-csv-utf8-bom-leading-zeros/",
       "/blog/stripe-shopify-json-to-csv-workflow/",
+      "/blog/csv-to-postgres-multi-row-insert/",
+      "/blog/sql-insert-batch-size-limits/",
+      "/blog/escape-csv-values-for-sql-insert/",
+      "/journey/tool-15-csv-to-sql-insert/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
