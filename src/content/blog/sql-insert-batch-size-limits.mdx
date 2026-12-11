@@ -1,0 +1,121 @@
+---
+title: "Batch Size Limits for SQL INSERT Statements in Postgres, MySQL, and SQLite"
+description: "Compare INSERT batch limits in PostgreSQL (65,535 parameters), MySQL (packet size), and SQLite (32,766 variables), and pick a safe rows-per-statement value."
+pubDate: 2026-12-11
+author: kabir-nair
+relatedTools: ["csv-to-sql-insert", "json-to-zod", "json-formatter"]
+tags: ["sql", "postgresql", "mysql", "sqlite", "bulk-insert"]
+howToSteps:
+  - "Look up your engine's bound-value limit and your table's column count."
+  - "Divide the limit by the column count, then subtract headroom for columns added later."
+  - "Cap the batch by the statement or packet size ceiling, not just the parameter count."
+  - "Generate the INSERT file and confirm the tool did not have to clamp the batch you requested."
+faqs:
+  - question: "What is the maximum number of rows in a single SQL INSERT statement?"
+    answer: "There is no row limit in the SQL grammar; the limit comes from bound parameters and statement size. PostgreSQL and MySQL cap a prepared statement at 65,535 parameters, and SQLite allows 32,766 host parameters on 3.32.0 and later. Divide the parameter ceiling by the column count to get the row ceiling, so a 20-column table allows about 3,276 rows per statement."
+  - question: "Why is the PostgreSQL limit 65,535 parameters?"
+    answer: "The parameter count in the PostgreSQL frontend/backend protocol is carried in a 16-bit field, so the largest value it can represent is 65,535. The limit applies to bound parameters, not to literal values written directly into the SQL text. That is why a single INSERT with 100,000 inline literals can still run, while the same statement parameterized by a driver fails at 65,536 placeholders."
+  - question: "Does sqlite3 have a limit on rows per INSERT?"
+    answer: "SQLite limits host parameters to 32,766 by default since version 3.32.0, and 999 in older builds. It also limits a single SQL statement to SQLITE_MAX_SQL_LENGTH, which defaults to 1 GB. Because both limits are compile-time settings, a custom SQLite build can differ, so the safe approach is to keep batches small and test against the exact library version you ship."
+  - question: "Is one big INSERT faster than many small ones?"
+    answer: "A single large INSERT inside one transaction avoids per-statement commit overhead, but past a few thousand rows the gain flattens while the cost of a failed statement grows: one bad value rejects the whole batch. Batching 500 to 2,000 rows and wrapping the file in one transaction usually beats both extremes and keeps retries cheap."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Every "bulk insert is too slow" fix eventually runs into a hard engine limit that is expressed in parameters, not rows. The number that matters is the value count per statement, and it changes when you add a column to the table.
+
+> An INSERT batch is limited by parameters, not rows: PostgreSQL and MySQL allow 65,535 bound values per statement, and SQLite allows 32,766 host parameters on 3.32.0 and later. Divide that number by your column count to get rows per statement, then check the packet or statement-size ceiling.
+
+<ToolCallout slug="csv-to-sql-insert" />
+
+## The database-by-database limit table
+
+| Engine | Bound values per statement | Text or packet ceiling | Rows at 8 columns | Rows at 20 columns |
+| --- | --- | --- | --- | --- |
+| PostgreSQL | 65,535 parameters | 1 GB statement size | 8,191 | 3,276 |
+| MySQL 8.0 | 65,535 placeholders | `max_allowed_packet` 64 MB default | 8,191 | 3,276 |
+| MySQL 5.7 | 65,535 placeholders | `max_allowed_packet` 4 MB default | 8,191 | 3,276 |
+| SQLite 3.32+ | 32,766 host parameters | `SQLITE_MAX_SQL_LENGTH` 1 GB default | 4,095 | 1,638 |
+| SQLite before 3.32 | 999 host parameters | `SQLITE_MAX_SQL_LENGTH` 1 GB default | 124 | 49 |
+| SQL Server | 2,100 parameters per call | 65,536 × packet size | 262 | 105 |
+
+The row counts are floor(limit / columns). They are the ceiling for a single parameterized statement, not a recommended batch size: a batch at the ceiling is fragile, because adding one column next quarter silently pushes it over.
+
+## Why 65,535 keeps appearing
+
+PostgreSQL's parameter count travels in a 16-bit field in the frontend/backend protocol, so 65,535 is the largest value it can carry. MySQL lands on the same number because its prepared-statement protocol also counts placeholders in 16 bits. The coincidence is convenient but it does not make the limit about rows: a 3-column table gets over 20,000 rows at the ceiling, while a 60-column table gets about 1,000.
+
+There is a second, unrelated ceiling that catches teams who work around the parameter limit by building one enormous SQL string. MySQL's `max_allowed_packet` limits a single packet, and its 8.0 default is 64 MB, up from 4 MB in 5.7. The `mysql2` Node driver's `VALUES ?` expansion is exactly this case: it inlines the rows on the client, so the parameter limit never fires and a packet-too-large error does instead.
+
+## SQLite's limit changed, and that breaks old advice
+
+SQLite raised its default host-parameter limit from 999 to 32,766 in version 3.32.0, released in May 2020. A lot of batch-size advice still quotes 999, which is correct only for older builds. Both `SQLITE_MAX_VARIABLE_NUMBER` and `SQLITE_MAX_SQL_LENGTH` are compile-time constants, so a custom or embedded build can differ from the stock library.
+
+```sql
+-- Check the limits of the SQLite build you actually run
+SELECT sqlite_version();
+```
+
+If your application embeds SQLite through a native module, test the batch size against that module's bundled version rather than the version on your laptop.
+
+## Choosing a batch size in practice
+
+The arithmetic is simple, but the operating constraints are not:
+
+1. Compute the ceiling: `floor(parameter_limit / column_count)`.
+2. Take 25 to 50 percent of it. This leaves room for schema growth and keeps a failed statement cheap to retry.
+3. Check the text size of one statement against the packet or statement limit. Wide text columns hit the byte ceiling long before the parameter ceiling.
+4. Put the whole import in one transaction. Commit overhead dominates long before parameter limits do.
+
+```text
+PostgreSQL, 8 columns:  floor(65,535 / 8) = 8,191   ceiling
+                      8,191 / 2         = 4,095   practical batch
+PostgreSQL, 60 columns: floor(65,535 / 60) = 1,092  ceiling
+```
+
+A 500-row batch is a reasonable default for fixtures and reviewable seeds. A 2,000-row batch is reasonable for machine-generated loads. Anything above 4,000 rows per statement is usually optimizing the wrong thing.
+
+## How literal INSERTs differ from parameterized ones
+
+The table above describes bound parameters. When a generator inlines values as literals, the parameter ceiling does not apply at all, because there are no placeholders:
+
+```sql
+INSERT INTO events (id, kind, payload) VALUES
+  (1, 'signup', '{"plan":"free"}'),
+  (2, 'signup', '{"plan":"pro"}');
+```
+
+That statement can contain far more than 65,535 values. What still applies is statement length, packet size, and the operational cost of a single failed statement. Literal output is convenient for a `.sql` file you run by hand; it is the wrong format for a driver call with user-supplied values, which should always use placeholders.
+
+## Verifying a batch before you run it
+
+Before running a generated file, confirm the statement count and the largest statement size:
+
+```bash
+grep -c '^INSERT INTO' seed.sql
+awk '/^INSERT INTO/{ if (length > max) max = length } END { print max }' seed.sql
+```
+
+The first command counts statements, the second reports the longest line. If the longest line is near your packet limit, lower rows per statement instead of raising `max_allowed_packet`. The generator shows both the statement count and the byte size, and clamps the batch to the dialect ceiling when the product of rows and columns would exceed it.
+
+## Frequently asked questions
+
+### What is the maximum number of rows in a single SQL INSERT statement?
+
+There is no row limit in the SQL grammar; the limit comes from bound parameters and statement size. PostgreSQL and MySQL cap a prepared statement at 65,535 parameters, and SQLite allows 32,766 host parameters on 3.32.0 and later. Divide the parameter ceiling by the column count to get the row ceiling, so a 20-column table allows about 3,276 rows per statement.
+
+### Why is the PostgreSQL limit 65,535 parameters?
+
+The parameter count in the PostgreSQL frontend/backend protocol is carried in a 16-bit field, so the largest value it can represent is 65,535. The limit applies to bound parameters, not to literal values written directly into the SQL text. That is why a single INSERT with 100,000 inline literals can still run, while the same statement parameterized by a driver fails at 65,536 placeholders.
+
+### Does sqlite3 have a limit on rows per INSERT?
+
+SQLite limits host parameters to 32,766 by default since version 3.32.0, and 999 in older builds. It also limits a single SQL statement to `SQLITE_MAX_SQL_LENGTH`, which defaults to 1 GB. Because both limits are compile-time settings, a custom SQLite build can differ, so the safe approach is to keep batches small and test against the exact library version you ship.
+
+### Is one big INSERT faster than many small ones?
+
+A single large INSERT inside one transaction avoids per-statement commit overhead, but past a few thousand rows the gain flattens while the cost of a failed statement grows: one bad value rejects the whole batch. Batching 500 to 2,000 rows and wrapping the file in one transaction usually beats both extremes and keeps retries cheap.
+
+## Next steps
+
+To turn a CSV export into statements that fit these limits, use the [CSV to SQL INSERT Batch Generator](/tools/csv-to-sql-insert/), which shows the inferred types, the statement count, and the byte size before you run anything. For the escaping rules that decide whether those statements are safe, read [Avoiding SQL Injection and Encoding Bugs When Seeding Databases from CSV](/blog/escape-csv-values-for-sql-insert/).

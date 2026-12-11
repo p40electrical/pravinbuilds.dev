@@ -1,0 +1,153 @@
+---
+title: "Turning Messy CSV Exports into Safe Multi-Row PostgreSQL INSERT Queries"
+description: "Turn messy CSV exports into safe multi-row PostgreSQL INSERT statements: quote escaping, NULLs, dates, batch sizing, and row-level validation."
+pubDate: 2026-12-11
+author: kabir-nair
+relatedTools: ["csv-to-sql-insert", "json-to-openapi", "json-to-zod"]
+tags: ["postgresql", "csv", "sql", "data-import"]
+howToSteps:
+  - "Export the spreadsheet or CRM report as UTF-8 CSV and keep the header row."
+  - "Paste the CSV into the CSV to SQL INSERT generator and select PostgreSQL as the dialect."
+  - "Check the inferred column types, especially identifiers with leading zeros and date columns."
+  - "Set rows per INSERT, then copy or download the generated .sql file and run it with psql -f."
+faqs:
+  - question: "How do I convert a CSV file to a PostgreSQL INSERT statement?"
+    answer: "Paste the CSV into a converter that reads RFC 4180 quoting, then choose PostgreSQL as the target. The generator writes INSERT INTO table (columns) VALUES (...), (...); with each string literal single-quoted and every embedded single quote doubled. Confirm the inferred column types before running the file, because a numeric-looking identifier such as a ZIP code should stay text."
+  - question: "Is it faster to seed PostgreSQL with COPY or with multi-row INSERT?"
+    answer: "COPY is faster for a large, clean CSV because the server parses the file directly and skips SQL parsing per row. Multi-row INSERT is the better choice when the data needs transformation during import, when the seed must be reviewable in a pull request, when the CSV is small, or when you cannot place a file on the server. Even with INSERT, wrapping the whole seed in one transaction is essential for speed."
+  - question: "How many rows should one INSERT statement contain?"
+    answer: "Divide the engine's bound-parameter limit by the column count. PostgreSQL allows 65,535 parameters per statement, so a 7-column table tops out at 9,361 rows, and an 8-column table at 8,191. Leave headroom for extra columns added later, and prefer 500 to 2,000 rows per statement for readable output and bounded statement size."
+  - question: "Why does PostgreSQL reject my date strings?"
+    answer: "A bare string like '2024-01-31' is valid input for a date column only when the target column tells PostgreSQL to cast it. An explicit DATE '2024-01-31' literal is unambiguous and fails early if the value is malformed. The same rule applies to TIMESTAMP literals, and SQLite, which has no date type, should receive a plain ISO 8601 string instead."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A spreadsheet export is not SQL. The moment a customer name contains an apostrophe or a note contains a comma, a hand-built `INSERT` statement stops being valid, and the error usually points at a line the export tool generated rather than at the data that caused it.
+
+> A CSV-to-PostgreSQL INSERT generator reads a CSV export in your browser and writes escaped multi-row `INSERT INTO ... VALUES` statements, inferring each column's type and mapping empty cells to NULL. Use it to seed a database from a spreadsheet export without hand-escaping quotes or guessing how many rows fit in one statement.
+
+<ToolCallout slug="csv-to-sql-insert" />
+
+## What a CSV export actually contains
+
+A CSV file is a sequence of records with no types. Every cell is text, and the only structure is the delimiter plus the quoting rules in RFC 4180:
+
+- A field containing the delimiter, a quote, or a newline must be wrapped in double quotes.
+- A double quote inside a quoted field is written twice.
+- Line endings may be CRLF on Windows exports and LF elsewhere.
+
+SQL has different rules. String literals use single quotes, an embedded single quote is doubled, identifiers may need their own quoting, and NULL is a keyword rather than an empty cell. A converter's job is to translate between those two rule sets without silently changing values.
+
+## The four characters that break a hand-built INSERT
+
+Take this export from a CRM:
+
+```csv
+id,full_name,notes,signup_date
+1,"O'Brien, Sean","Renewed; tier ""gold""",2024-04-02
+2,"Ada Lovelace","wrote the first algorithm",2024-01-15
+```
+
+Copying the cells into a query by hand produces something like this:
+
+```sql
+INSERT INTO customers (id, full_name, notes, signup_date) VALUES
+  (1, 'O'Brien, Sean', 'Renewed; tier "gold"', 2024-04-02);
+```
+
+PostgreSQL stops at the apostrophe in `O'Brien`, because the string ended early. Three more failures hide behind that first one:
+
+1. An unescaped single quote terminates the literal, and everything after it is parsed as SQL.
+2. A comma inside an unquoted value shifts the following values into the wrong columns, even when the statement parses.
+3. A Windows path such as `C:\temp` is fine in PostgreSQL but becomes a tab character in MySQL, where a backslash is still an escape character.
+4. A newline inside a quoted CSV cell produces a SQL string literal that spans lines, which is legal but unreadable and easy to break during review.
+
+The corrected statement doubles the quote and keeps the comma where it belongs:
+
+```sql
+INSERT INTO customers (id, full_name, notes, signup_date) VALUES
+  (1, 'O''Brien, Sean', 'Renewed; tier "gold"', DATE '2024-04-02'),
+  (2, 'Ada Lovelace', 'wrote the first algorithm', DATE '2024-01-15');
+```
+
+## COPY, multi-row INSERT, or one INSERT per row
+
+PostgreSQL has three practical ways to load a CSV, and they are not interchangeable.
+
+| Approach | Who parses the CSV | Handles messy quoting | Reviewable in a pull request | Best fit |
+| --- | --- | --- | --- | --- |
+| `COPY` or `\copy` | The PostgreSQL server | Yes, but a bad row aborts the load | No, the CSV is a binary artifact | Large, clean, one-off loads |
+| Multi-row `INSERT ... VALUES` | You, before the load | Yes, at generation time | Yes, the SQL is a text diff | Seeds, fixtures, transformed exports |
+| One `INSERT` per row | You | Yes, but 10,000 statements | Yes, and painfully long | Small edits to existing rows |
+
+For a 10,000-row fixture that must be reviewed and re-run in CI, multi-row `INSERT` is the right tool. For a one-time migration of a 2 GB export, `COPY` wins because it avoids parsing SQL for every row. Many teams use both: `COPY` for the bulk load, multi-row `INSERT` for the small reference tables.
+
+## Three edge cases that decide whether the import is correct
+
+### 1. An empty cell is not the word NULL
+
+A CSV cannot distinguish "the value is empty" from "the value is unknown" unless the exporter agreed on a sentinel. Most exports mean the former. Treating an empty cell as NULL is usually correct for optional columns and wrong for a required text column that legitimately allows an empty string.
+
+The converter defaults to empty-as-NULL and lets you turn it off. It never guesses that the literal text `NULL` means SQL NULL, because that guess silently deletes a real value that happened to be spelled that way.
+
+### 2. Leading zeros mean the column is text
+
+Identifier columns are the classic failure. A ZIP code of `00501` becomes `501` the moment it is emitted as an unquoted number, and a phone number with a leading `+` stops being a number entirely.
+
+Type inference has to look at the whole column, not one row. The generator only emits an integer when every non-empty value is a valid number without a leading zero, and it shows the inferred type for each column so you can catch a mismatch before running the SQL. When in doubt, declare the target column as `text`.
+
+### 3. Dates need an explicit literal
+
+`2024-02-29` is a valid date; `2024-02-30` is not, and a converter should treat the second as text rather than emit an invalid `DATE` literal. An explicit `DATE '2024-02-29'` also documents the intent and fails at parse time instead of during a silent cast.
+
+Timestamps are trickier. MySQL's `TIMESTAMP` literal does not accept a timezone offset, so an ISO string ending in `Z` has to lose the zone or move into a `timestamptz` column with the offset preserved in the value. The generator flags that case instead of dropping it quietly.
+
+## Sizing the batch
+
+A multi-row `INSERT` is one statement, so the batch size controls two things at once: how many statements the file contains and how large each one is. PostgreSQL's bound-parameter ceiling is 65,535 values per statement, which is a parameter count, not a row count:
+
+```text
+rows per statement = floor(65,535 / column count)
+
+7 columns  -> 9,361 rows
+8 columns  -> 8,191 rows
+20 columns -> 3,276 rows
+```
+
+Those numbers only bind if the statement is later parameterized by a driver. Literal `INSERT` statements still need a sane size because a single giant statement is harder to retry, harder to read in a diff, and more likely to hit a client or proxy limit. A batch of 500 to 2,000 rows is a practical default; this generator clamps the value you enter to the dialect's ceiling and tells you when it does.
+
+Wrapping the whole file in one transaction matters more than the batch size. Ten thousand separate autocommit inserts force ten thousand fsyncs; the same rows inside `BEGIN; ... COMMIT;` commit once.
+
+## Verifying the import
+
+After running the file, check the shape of the data rather than trusting the row count alone:
+
+```sql
+SELECT count(*) FROM customers;
+SELECT count(*) FROM customers WHERE signup_date IS NULL;
+SELECT full_name FROM customers WHERE full_name LIKE '%''%';
+```
+
+The third query finds names that contained an apostrophe. If it returns nothing and you know the source CSV had one, the escaping went wrong somewhere upstream.
+
+## Frequently asked questions
+
+### How do I convert a CSV file to a PostgreSQL INSERT statement?
+
+Paste the CSV into a converter that reads RFC 4180 quoting, then choose PostgreSQL as the target. The generator writes `INSERT INTO table (columns) VALUES (...), (...);` with each string literal single-quoted and every embedded single quote doubled. Confirm the inferred column types before running the file, because a numeric-looking identifier such as a ZIP code should stay text.
+
+### Is it faster to seed PostgreSQL with COPY or with multi-row INSERT?
+
+`COPY` is faster for a large, clean CSV because the server parses the file directly and skips SQL parsing per row. Multi-row `INSERT` is the better choice when the data needs transformation during import, when the seed must be reviewable in a pull request, when the CSV is small, or when you cannot place a file on the server. Even with `INSERT`, wrapping the whole seed in one transaction is essential for speed.
+
+### How many rows should one INSERT statement contain?
+
+Divide the engine's bound-parameter limit by the column count. PostgreSQL allows 65,535 parameters per statement, so a 7-column table tops out at 9,361 rows, and an 8-column table at 8,191. Leave headroom for extra columns added later, and prefer 500 to 2,000 rows per statement for readable output and bounded statement size.
+
+### Why does PostgreSQL reject my date strings?
+
+A bare string like `'2024-01-31'` is valid input for a date column only when the target column tells PostgreSQL to cast it. An explicit `DATE '2024-01-31'` literal is unambiguous and fails early if the value is malformed. The same rule applies to `TIMESTAMP` literals, and SQLite, which has no date type, should receive a plain ISO 8601 string instead.
+
+## Next steps
+
+If the source is JSON rather than CSV, the [JSON to OpenAPI 3.1 Schema Generator](/tools/json-to-openapi/) infers a table-shaped contract first, and the [JSON to Zod Schema Generator](/tools/json-to-zod/) gives you a runtime check for the payload before it reaches the database. For the batch arithmetic behind these limits, see [Batch Size Limits for SQL INSERT Statements](/blog/sql-insert-batch-size-limits/).
