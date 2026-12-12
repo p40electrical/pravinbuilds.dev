@@ -1,0 +1,41 @@
+---
+title: "Tool #16 / 100: NDJSON to JSON Array Converter"
+description: "Ship log for Tool #16: wrapping newline-delimited logs into a JSON array with line/column errors, SSE data: support, and exact 64-bit integers."
+pubDate: 2026-12-12
+author: kabir-nair
+toolNumber: 16
+relatedTools: ["ndjson-to-json", "json-formatter", "nested-json-to-csv"]
+---
+
+Tool #16 is live: [NDJSON to JSON Array Converter](/tools/ndjson-to-json/).
+
+The seed was simple: "the logs are newline-delimited and the import wants an array." Most converters for that request are a one-line transform wrapped in a textarea. Three things in real exports make the one-liner wrong: the first bad line, the 19-digit identifier, and the stream that starts every record with `data:`.
+
+## What shipped
+
+- **Physical line numbers in every error.** Each non-empty line is parsed independently, so a failure reports `Line 12, Col 8` against the file you pasted, even when blank lines or a BOM shifted the visible content. The first malformed line stops the run unless line skipping is enabled.
+- **Invalid-line mode with a complete list.** Turn on Skip invalid lines and the converter emits every valid record while listing the exact lines that were dropped. That is the difference between "this export is broken" and "row 4,921 has a trailing comma".
+- **SSE `data:` unwrapping.** Server-Sent Events streams prefix each payload with `data: `. The option strips that prefix, ignores `event:`, `id:`, `retry:`, and comment lines, skips the `[DONE]` sentinel, and reports error columns against the original stream position.
+- **Exact 64-bit integers.** A JSON number is an IEEE-754 double in JavaScript. Integer literals outside strings that cannot round-trip above `9,007,199,254,740,991` are emitted as decimal strings by default, preserving Snowflake IDs and nanosecond timestamps that would otherwise change silently. The option can be turned off, and the UI warns when it is off and digits are at risk.
+- **Tolerant framing.** A UTF-8 BOM, CRLF or lone CR endings, blank lines, a missing final newline, and mixed top-level values (objects, arrays, scalars) all convert without preprocessing.
+- **Local processing and sharing.** Inputs over 100 KB move to a Web Worker so typing and scrolling stay responsive, and the URL hash can restore the input and options without a server round trip.
+
+## The lesson: you cannot fix precision after `JSON.parse`
+
+My first plan for large integers was the usual one: parse the line, check for unsafe numbers, and stringify a replacement if needed. It is a dead end. By the time `JSON.parse` returns, the literal has already become a double. `JSON.parse('{"id":7312456789012345678}')` yields `7312456789012346000`, and no amount of post-processing recovers the original digits.
+
+The working approach is to leave the parser's input alone until the risky literals have been made safe. The converter walks each line character by character while tracking string state, catches integer literals that are not followed by `.`, `e`, or `E`, compares them with `BigInt` against the safe range, and quotes only those literals before parsing. The result is valid JSON that `JSON.parse` can consume without losing digits, and the emitted array contains exact decimal strings.
+
+That scanner is also where the subtle bugs live. It must not rewrite digits inside string values, must respect escaped quotes, must skip exponents and decimals, must reject invalid leading zeros (so `01` stays a parse error instead of becoming a string), and must not attempt `BigInt` on absurdly long literals. Fourteen unit tests cover those paths plus BOM, CRLF, SSE, duplicate keys, pretty-printed input that is not NDJSON, sorting, Unicode, and a 10,000-record batch. The limit checks (250,000 records, 1,000,000 lines) return an actionable message instead of letting the tab exhaust memory.
+
+The honest trade-off: the output type changes. An ID that was a JSON number becomes a JSON string when preservation is on. That is why the option is visible and defaulted to exactness rather than hidden: silently changing a number is worse than visibly changing its type, but a downstream consumer that insists on numbers needs to know which one it is getting.
+
+## Verification
+
+The tool was checked with `pnpm biome check`, `pnpm typecheck`, fourteen Vitest cases, a production build, the SEO verifier, the cadence gate, and the Playwright suite at 1440×900 and 375×812. The page carries the per-tool privacy badge, two JSON-LD graphs, and trailing-slash links throughout.
+
+## Progress
+
+16 of 100 tools shipped, each paired with a guide and a build log.
+
+Three guides shipped with it: [what NDJSON is and how it differs from a JSON array](/blog/what-is-ndjson-json-lines-vs-json-array/), [converting BigQuery and Elasticsearch exports](/blog/convert-bigquery-elastic-ndjson-to-json-array/), and [fixing `Unexpected token` errors when parsing NDJSON](/blog/fix-unexpected-token-json-parse-ndjson/).
