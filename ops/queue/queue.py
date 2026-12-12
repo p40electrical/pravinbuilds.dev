@@ -55,12 +55,15 @@ def resolve_default_db_path() -> Path:
 DEFAULT_DB_PATH = resolve_default_db_path()
 DEFAULT_TOOLS_CSV = BASE_DIR / "tools.csv"
 DEFAULT_BLOGS_CSV = BASE_DIR / "blogs.csv"
+DEFAULT_BACKLINKS_CSV = BASE_DIR / "backlinks.csv"
 DEFAULT_EXPORT_CSV = BASE_DIR / "status_export.csv"
 
 VALID_STATUSES = ("todo", "in_progress", "done", "failed")
 VALID_TASK_TYPES = ("verification", "change", "bug", "chore")
 VALID_TASK_PRIORITIES = ("high", "medium", "low")
 VALID_TASK_STATUSES = ("todo", "in_progress", "done")
+VALID_BACKLINK_STATUSES = ("todo", "in_progress", "done", "skipped")
+VALID_BACKLINK_LINK_TYPES = ("dofollow", "nofollow", "mixed")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS tools (
@@ -111,6 +114,46 @@ CREATE INDEX IF NOT EXISTS idx_tools_status_id ON tools(status, tool_id);
 CREATE INDEX IF NOT EXISTS idx_tools_agent ON tools(agent_name);
 CREATE INDEX IF NOT EXISTS idx_blogs_tool_id ON blogs(tool_id);
 CREATE INDEX IF NOT EXISTS idx_manual_tasks_status ON manual_tasks(status, task_id);
+"""
+
+BACKLINKS_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS backlinks (
+    backlink_id TEXT PRIMARY KEY,
+    site_name TEXT NOT NULL,
+    url TEXT NOT NULL,
+    submit_url TEXT,
+    dr INTEGER,
+    category TEXT NOT NULL DEFAULT 'tool-directory',
+    link_type TEXT NOT NULL DEFAULT 'dofollow' CHECK (link_type IN ('dofollow', 'nofollow', 'mixed')),
+    requirements TEXT,
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done', 'skipped')),
+    target_url TEXT,
+    post_title TEXT,
+    post_url TEXT,
+    rel_check TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS backlink_posts (
+    post_id TEXT PRIMARY KEY,
+    backlink_id TEXT NOT NULL REFERENCES backlinks(backlink_id) ON DELETE CASCADE,
+    title TEXT,
+    url TEXT,
+    target_url TEXT,
+    rel_check TEXT,
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done', 'skipped')),
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_backlinks_status ON backlinks(status, backlink_id);
+CREATE INDEX IF NOT EXISTS idx_backlinks_category ON backlinks(category);
+CREATE INDEX IF NOT EXISTS idx_backlinks_link_type ON backlinks(link_type);
+CREATE INDEX IF NOT EXISTS idx_backlink_posts_site ON backlink_posts(backlink_id);
 """
 
 TOOLS_EXPORT_COLUMNS = [
@@ -185,8 +228,13 @@ def connect_ro(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def init_db(db_path: Path, tools_csv: Path, blogs_csv: Path) -> tuple[int, int]:
-    """Create schema if missing and idempotently import tools.csv and blogs.csv."""
+def init_db(
+    db_path: Path,
+    tools_csv: Path,
+    blogs_csv: Path,
+    backlinks_csv: Path | None = None,
+) -> tuple[int, int, int]:
+    """Create schema if missing and idempotently import the seed CSVs."""
     if not tools_csv.exists():
         raise FileNotFoundError(f"Tools CSV not found: {tools_csv}")
     if not blogs_csv.exists():
@@ -196,10 +244,16 @@ def init_db(db_path: Path, tools_csv: Path, blogs_csv: Path) -> tuple[int, int]:
         tools_rows = list(csv.DictReader(tf))
     with blogs_csv.open("r", encoding="utf-8-sig", newline="") as bf:
         blogs_rows = list(csv.DictReader(bf))
+    backlink_rows: list[dict[str, str]] = []
+    if backlinks_csv is not None and backlinks_csv.exists():
+        with backlinks_csv.open("r", encoding="utf-8-sig", newline="") as lf:
+            backlink_rows = list(csv.DictReader(lf))
 
     conn = connect_rw(db_path)
     try:
         conn.executescript(SCHEMA_SQL)
+        ensure_backlinks_schema(conn)
+        added_backlinks = 0
         conn.execute("BEGIN IMMEDIATE;")
 
         conn.executemany(
@@ -257,11 +311,12 @@ def init_db(db_path: Path, tools_csv: Path, blogs_csv: Path) -> tuple[int, int]:
                 for row in blogs_rows
             ],
         )
+        added_backlinks = import_backlink_rows(conn, backlink_rows)
         conn.execute("COMMIT;")
 
         tool_count = conn.execute("SELECT COUNT(*) FROM tools;").fetchone()[0]
         blog_count = conn.execute("SELECT COUNT(*) FROM blogs;").fetchone()[0]
-        return int(tool_count), int(blog_count)
+        return int(tool_count), int(blog_count), added_backlinks
     except Exception:
         if conn.in_transaction:
             conn.execute("ROLLBACK;")
@@ -724,6 +779,626 @@ def delete_manual_task(db_path: Path, task_id: str) -> None:
         conn.close()
 
 
+def ensure_backlinks_schema(conn: sqlite3.Connection) -> None:
+    """Create the backlink tables and move old single-post values into posts."""
+    conn.executescript(BACKLINKS_SCHEMA_SQL)
+    migrate_legacy_backlink_posts(conn)
+
+
+def _next_post_id(conn: sqlite3.Connection, backlink_id: str) -> str:
+    """Return the next free post ID for a site, e.g. L001-P2."""
+    max_num = 0
+    for row in conn.execute(
+        "SELECT post_id FROM backlink_posts WHERE backlink_id = ?;", (backlink_id,)
+    ).fetchall():
+        raw = str(row["post_id"])
+        suffix = raw.rsplit("-P", 1)[-1]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+    return f"{backlink_id}-P{max_num + 1}"
+
+
+def _insert_backlink_post(
+    conn: sqlite3.Connection,
+    backlink_id: str,
+    title: str | None = None,
+    url: str | None = None,
+    target_url: str | None = None,
+    rel_check: str | None = None,
+    status: str = "todo",
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Insert one post row for a site and return it."""
+    clean_status = status.strip().lower()
+    if clean_status not in VALID_BACKLINK_STATUSES:
+        raise ValueError(f"Invalid status '{status}'.")
+    post_id = _next_post_id(conn, backlink_id)
+    now_iso = format_utc_iso(utc_now())
+    conn.execute(
+        """
+        INSERT INTO backlink_posts (
+            post_id, backlink_id, title, url, target_url, rel_check, status,
+            notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            post_id,
+            backlink_id,
+            (title or "").strip() or None,
+            (url or "").strip() or None,
+            (target_url or "").strip() or None,
+            (rel_check or "").strip() or None,
+            clean_status,
+            (notes or "").strip() or None,
+            now_iso,
+            now_iso,
+        ),
+    )
+    conn.execute(
+        "UPDATE backlinks SET updated_at = ? WHERE backlink_id = ?;",
+        (now_iso, backlink_id),
+    )
+    row = conn.execute(
+        "SELECT * FROM backlink_posts WHERE post_id = ?;", (post_id,)
+    ).fetchone()
+    return dict(row)
+
+
+def migrate_legacy_backlink_posts(conn: sqlite3.Connection) -> None:
+    """Copy old post_title/post_url columns into backlink_posts once per site."""
+    rows = conn.execute(
+        """
+        SELECT b.* FROM backlinks b
+        WHERE (COALESCE(b.post_title, '') <> '' OR COALESCE(b.post_url, '') <> ''
+               OR COALESCE(b.target_url, '') <> '' OR COALESCE(b.rel_check, '') <> '')
+          AND NOT EXISTS (
+              SELECT 1 FROM backlink_posts p WHERE p.backlink_id = b.backlink_id
+          );
+        """
+    ).fetchall()
+    for row in rows:
+        _insert_backlink_post(
+            conn,
+            row["backlink_id"],
+            title=row["post_title"],
+            url=row["post_url"],
+            target_url=row["target_url"],
+            rel_check=row["rel_check"],
+            status=row["status"],
+            notes=row["notes"],
+        )
+
+
+def attach_backlink_posts(
+    conn: sqlite3.Connection, items: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Add a posts list and counts to each backlink item."""
+    if not items:
+        return items
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backlink_posts';"
+    ).fetchone()
+    if not has_table:
+        for item in items:
+            item["posts"] = []
+            item["post_count"] = 0
+            item["posts_done"] = 0
+        return items
+    ids = [str(i["backlink_id"]) for i in items]
+    placeholders = ",".join("?" for _ in ids)
+    rows = conn.execute(
+        f"SELECT * FROM backlink_posts WHERE backlink_id IN ({placeholders}) "
+        "ORDER BY backlink_id ASC, post_id ASC;",
+        ids,
+    ).fetchall()
+    by_site: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_site.setdefault(str(row["backlink_id"]), []).append(dict(row))
+    for item in items:
+        posts = by_site.get(str(item["backlink_id"]), [])
+        item["posts"] = posts
+        item["post_count"] = len(posts)
+        item["posts_done"] = sum(1 for p in posts if p["status"] == "done")
+    return items
+
+
+def _next_backlink_number(conn: sqlite3.Connection) -> int:
+    """Return the highest numeric part of existing backlink IDs."""
+    max_num = 0
+    for row in conn.execute("SELECT backlink_id FROM backlinks;").fetchall():
+        raw = str(row["backlink_id"])
+        if raw.startswith("L") and raw[1:].isdigit():
+            max_num = max(max_num, int(raw[1:]))
+    return max_num
+
+
+def import_backlink_rows(
+    conn: sqlite3.Connection, rows: list[dict[str, str]]
+) -> int:
+    """Insert seed rows whose URL is not tracked yet. Returns the number added."""
+    existing = {
+        str(r[0]).strip().lower()
+        for r in conn.execute("SELECT url FROM backlinks;").fetchall()
+    }
+    next_num = _next_backlink_number(conn)
+    now_iso = format_utc_iso(utc_now())
+    added = 0
+    for row in rows:
+        site = (row.get("site_name") or "").strip()
+        url = (row.get("url") or "").strip()
+        if not site or not url or url.lower() in existing:
+            continue
+        next_num += 1
+        raw_dr = (row.get("dr") or "").strip()
+        dr_value = int(raw_dr) if raw_dr.isdigit() else None
+        link_type = (row.get("link_type") or "dofollow").strip().lower()
+        if link_type not in VALID_BACKLINK_LINK_TYPES:
+            link_type = "dofollow"
+        category = (row.get("category") or "tool-directory").strip()
+        conn.execute(
+            """
+            INSERT INTO backlinks (
+                backlink_id, site_name, url, submit_url, dr, category,
+                link_type, requirements, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?)
+            """,
+            (
+                f"L{next_num:03d}",
+                site,
+                url,
+                (row.get("submit_url") or "").strip() or None,
+                dr_value,
+                category or "tool-directory",
+                link_type,
+                (row.get("requirements") or "").strip() or None,
+                now_iso,
+                now_iso,
+            ),
+        )
+        existing.add(url.lower())
+        added += 1
+    return added
+
+
+def seed_backlinks(db_path: Path, csv_path: Path) -> tuple[int, int]:
+    """Import new rows from backlinks.csv. Returns (added, total)."""
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Backlinks CSV not found: {csv_path}")
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        added = import_backlink_rows(conn, rows)
+        total = int(conn.execute("SELECT COUNT(*) FROM backlinks;").fetchone()[0])
+        conn.execute("COMMIT;")
+        return added, total
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def list_backlinks(
+    db_path: Path,
+    status: str | None = None,
+    link_type: str | None = None,
+    category: str | None = None,
+    search: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return tracked backlink targets with optional filters."""
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if link_type:
+            clauses.append("link_type = ?")
+            params.append(link_type)
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        if search:
+            like = f"%{search.strip()}%"
+            clauses.append(
+                "(site_name LIKE ? OR url LIKE ? OR notes LIKE ? OR post_title LIKE ? "
+                "OR post_url LIKE ? OR category LIKE ? OR EXISTS ("
+                "SELECT 1 FROM backlink_posts p WHERE p.backlink_id = backlinks.backlink_id "
+                "AND (p.title LIKE ? OR p.url LIKE ? OR p.notes LIKE ?)))"
+            )
+            params.extend([like] * 9)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = (
+            "SELECT * FROM backlinks "
+            f"{where} "
+            "ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 "
+            "WHEN 'done' THEN 2 ELSE 3 END, dr DESC, site_name ASC"
+        )
+        if limit:
+            sql += " LIMIT ?"
+            params.append(int(limit))
+        rows = conn.execute(sql + ";", params).fetchall()
+        return attach_backlink_posts(conn, [dict(r) for r in rows])
+    finally:
+        conn.close()
+
+
+def create_backlink(
+    db_path: Path,
+    site_name: str,
+    url: str,
+    submit_url: str | None = None,
+    dr: int | None = None,
+    category: str = "tool-directory",
+    link_type: str = "dofollow",
+    requirements: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Add a new backlink target by hand."""
+    clean_site = site_name.strip()
+    clean_url = url.strip()
+    if not clean_site or not clean_url:
+        raise ValueError("Site name and URL are required.")
+    clean_type = link_type.strip().lower()
+    if clean_type not in VALID_BACKLINK_LINK_TYPES:
+        raise ValueError(
+            f"Invalid link_type '{link_type}'. Must be one of {VALID_BACKLINK_LINK_TYPES}."
+        )
+    now_iso = format_utc_iso(utc_now())
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        next_num = _next_backlink_number(conn) + 1
+        next_id = f"L{next_num:03d}"
+        conn.execute(
+            """
+            INSERT INTO backlinks (
+                backlink_id, site_name, url, submit_url, dr, category,
+                link_type, requirements, status, notes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'todo', ?, ?, ?)
+            """,
+            (
+                next_id,
+                clean_site,
+                clean_url,
+                (submit_url or "").strip() or None,
+                dr,
+                category.strip() or "tool-directory",
+                clean_type,
+                (requirements or "").strip() or None,
+                (notes or "").strip() or None,
+                now_iso,
+                now_iso,
+            ),
+        )
+        created = conn.execute(
+            "SELECT * FROM backlinks WHERE backlink_id = ?;", (next_id,)
+        ).fetchone()
+        conn.execute("COMMIT;")
+        return dict(created)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def update_backlink(
+    db_path: Path,
+    backlink_id: str,
+    status: str | None = None,
+    post_title: str | None = None,
+    post_url: str | None = None,
+    target_url: str | None = None,
+    rel_check: str | None = None,
+    notes: str | None = None,
+    note: str | None = None,
+    dr: int | None = None,
+    category: str | None = None,
+    link_type: str | None = None,
+    requirements: str | None = None,
+    site_name: str | None = None,
+    url: str | None = None,
+    submit_url: str | None = None,
+    clear_blank: bool = False,
+) -> dict[str, Any]:
+    """Update one backlink target. `note` appends a timestamped line to notes.
+
+    By default a blank text value means "leave unchanged". Pass `clear_blank=True`
+    (the web UI does) so an empty field erases the stored value.
+    """
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        row = conn.execute(
+            "SELECT * FROM backlinks WHERE backlink_id = ?;", (backlink_id,)
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Backlink '{backlink_id}' not found.")
+
+        next_status = row["status"]
+        completed_at = row["completed_at"]
+        if status is not None:
+            clean_status = status.strip().lower()
+            if clean_status not in VALID_BACKLINK_STATUSES:
+                raise ValueError(
+                    f"Invalid status '{status}'. Must be one of {VALID_BACKLINK_STATUSES}."
+                )
+            next_status = clean_status
+            completed_at = (
+                format_utc_iso(utc_now()) if clean_status == "done" else None
+            )
+
+        next_type = row["link_type"]
+        if link_type is not None:
+            clean_type = link_type.strip().lower()
+            if clean_type not in VALID_BACKLINK_LINK_TYPES:
+                raise ValueError(f"Invalid link_type '{link_type}'.")
+            next_type = clean_type
+
+        next_notes = row["notes"]
+        if notes is not None:
+            next_notes = notes.strip() or None
+        if note is not None and note.strip():
+            stamp = utc_now().strftime("%Y-%m-%d")
+            line = f"{stamp}: {note.strip()}"
+            next_notes = f"{next_notes}\n{line}" if next_notes else line
+
+        def pick(value: str | None, current: Any, keep_blank: bool = False) -> Any:
+            if value is None:
+                return current
+            cleaned = value.strip()
+            if cleaned:
+                return cleaned
+            return current if (keep_blank or not clear_blank) else None
+
+        conn.execute(
+            """
+            UPDATE backlinks
+            SET site_name = ?, url = ?, requirements = ?, submit_url = ?, status = ?,
+                target_url = ?, post_title = ?, post_url = ?, rel_check = ?,
+                notes = ?, dr = ?, category = ?, link_type = ?,
+                updated_at = ?, completed_at = ?
+            WHERE backlink_id = ?
+            """,
+            (
+                pick(site_name, row["site_name"], keep_blank=True),
+                pick(url, row["url"], keep_blank=True),
+                pick(requirements, row["requirements"]),
+                pick(submit_url, row["submit_url"]),
+                next_status,
+                pick(target_url, row["target_url"]),
+                pick(post_title, row["post_title"]),
+                pick(post_url, row["post_url"]),
+                pick(rel_check, row["rel_check"]),
+                next_notes,
+                dr if dr is not None else row["dr"],
+                pick(category, row["category"]),
+                next_type,
+                format_utc_iso(utc_now()),
+                completed_at,
+                backlink_id,
+            ),
+        )
+
+        # Keep the first post row in step with the legacy post columns.
+        if any(
+            value is not None
+            for value in (post_title, post_url, target_url, rel_check)
+        ):
+            first_post = conn.execute(
+                "SELECT * FROM backlink_posts WHERE backlink_id = ? "
+                "ORDER BY post_id ASC LIMIT 1;",
+                (backlink_id,),
+            ).fetchone()
+            if first_post is None:
+                _insert_backlink_post(
+                    conn,
+                    backlink_id,
+                    title=post_title,
+                    url=post_url,
+                    target_url=target_url,
+                    rel_check=rel_check,
+                    status=next_status,
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE backlink_posts
+                    SET title = ?, url = ?, target_url = ?, rel_check = ?,
+                        status = ?, updated_at = ?
+                    WHERE post_id = ?
+                    """,
+                    (
+                        pick(post_title, first_post["title"], keep_blank=True),
+                        pick(post_url, first_post["url"], keep_blank=True),
+                        pick(target_url, first_post["target_url"], keep_blank=True),
+                        pick(rel_check, first_post["rel_check"], keep_blank=True),
+                        first_post["status"],
+                        format_utc_iso(utc_now()),
+                        first_post["post_id"],
+                    ),
+                )
+
+        updated = conn.execute(
+            "SELECT * FROM backlinks WHERE backlink_id = ?;", (backlink_id,)
+        ).fetchone()
+        conn.execute("COMMIT;")
+        return dict(updated)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def add_backlink_post(
+    db_path: Path,
+    backlink_id: str,
+    title: str | None = None,
+    url: str | None = None,
+    target_url: str | None = None,
+    rel_check: str | None = None,
+    status: str = "todo",
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Add one post or listing on a tracked site."""
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        exists = conn.execute(
+            "SELECT 1 FROM backlinks WHERE backlink_id = ?;", (backlink_id,)
+        ).fetchone()
+        if exists is None:
+            raise LookupError(f"Backlink '{backlink_id}' not found.")
+        post = _insert_backlink_post(
+            conn,
+            backlink_id,
+            title=title,
+            url=url,
+            target_url=target_url,
+            rel_check=rel_check,
+            status=status,
+            notes=notes,
+        )
+        conn.execute("COMMIT;")
+        return post
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def update_backlink_post(
+    db_path: Path,
+    backlink_id: str,
+    post_id: str,
+    title: str | None = None,
+    url: str | None = None,
+    target_url: str | None = None,
+    rel_check: str | None = None,
+    status: str | None = None,
+    notes: str | None = None,
+    clear_blank: bool = False,
+) -> dict[str, Any]:
+    """Update one post on a site. A blank value clears the field when asked."""
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        row = conn.execute(
+            "SELECT * FROM backlink_posts WHERE post_id = ? AND backlink_id = ?;",
+            (post_id, backlink_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Post '{post_id}' not found on '{backlink_id}'.")
+
+        next_status = row["status"]
+        if status is not None:
+            clean_status = status.strip().lower()
+            if clean_status not in VALID_BACKLINK_STATUSES:
+                raise ValueError(f"Invalid status '{status}'.")
+            next_status = clean_status
+
+        def pick(value: str | None, current: Any) -> Any:
+            if value is None:
+                return current
+            cleaned = value.strip()
+            if cleaned:
+                return cleaned
+            return None if clear_blank else current
+
+        now_iso = format_utc_iso(utc_now())
+        conn.execute(
+            """
+            UPDATE backlink_posts
+            SET title = ?, url = ?, target_url = ?, rel_check = ?, status = ?,
+                notes = ?, updated_at = ?
+            WHERE post_id = ?
+            """,
+            (
+                pick(title, row["title"]),
+                pick(url, row["url"]),
+                pick(target_url, row["target_url"]),
+                pick(rel_check, row["rel_check"]),
+                next_status,
+                pick(notes, row["notes"]),
+                now_iso,
+                post_id,
+            ),
+        )
+        conn.execute(
+            "UPDATE backlinks SET updated_at = ? WHERE backlink_id = ?;",
+            (now_iso, backlink_id),
+        )
+        updated = conn.execute(
+            "SELECT * FROM backlink_posts WHERE post_id = ?;", (post_id,)
+        ).fetchone()
+        conn.execute("COMMIT;")
+        return dict(updated)
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def delete_backlink_post(db_path: Path, backlink_id: str, post_id: str) -> None:
+    """Delete one post from a site."""
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        cur = conn.execute(
+            "DELETE FROM backlink_posts WHERE post_id = ? AND backlink_id = ?;",
+            (post_id, backlink_id),
+        )
+        if cur.rowcount == 0:
+            raise LookupError(f"Post '{post_id}' not found on '{backlink_id}'.")
+        conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
+def delete_backlink(db_path: Path, backlink_id: str) -> None:
+    """Delete a tracked backlink target."""
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+        conn.execute("BEGIN IMMEDIATE;")
+        cur = conn.execute(
+            "DELETE FROM backlinks WHERE backlink_id = ?;", (backlink_id,)
+        )
+        if cur.rowcount == 0:
+            raise LookupError(f"Backlink '{backlink_id}' not found.")
+        conn.execute("COMMIT;")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK;")
+        raise
+    finally:
+        conn.close()
+
+
 def read_queue_state(db_path: Path) -> dict[str, Any]:
     """Read summary, all tools with nested blogs, manual_tasks, and server_time in read-only WAL mode."""
     conn = connect_ro(db_path)
@@ -743,6 +1418,23 @@ def read_queue_state(db_path: Path) -> dict[str, Any]:
             ).fetchall()
         else:
             manual_rows = []
+        has_backlinks = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='backlinks';"
+        ).fetchone()
+        if has_backlinks:
+            backlink_rows = attach_backlink_posts(
+                conn,
+                [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM backlinks "
+                        "ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 "
+                        "WHEN 'done' THEN 2 ELSE 3 END, dr DESC, site_name ASC;"
+                    ).fetchall()
+                ],
+            )
+        else:
+            backlink_rows = []
     finally:
         conn.close()
 
@@ -780,6 +1472,22 @@ def read_queue_state(db_path: Path) -> dict[str, Any]:
             manual_counts[m_item["status"]] += 1
         manual_tasks.append(m_item)
 
+    backlink_counts = {s: 0 for s in VALID_BACKLINK_STATUSES}
+    backlink_types = {t: 0 for t in VALID_BACKLINK_LINK_TYPES}
+    backlinks = []
+    posts_total = 0
+    posts_done = 0
+    for raw in backlink_rows:
+        item_b = raw if isinstance(raw, dict) else dict(raw)
+        item_b.setdefault("posts", [])
+        if item_b["status"] in backlink_counts:
+            backlink_counts[item_b["status"]] += 1
+        if item_b["link_type"] in backlink_types:
+            backlink_types[item_b["link_type"]] += 1
+        posts_total += len(item_b["posts"])
+        posts_done += sum(1 for p in item_b["posts"] if p["status"] == "done")
+        backlinks.append(item_b)
+
     return {
         "server_time": format_utc_iso(utc_now()),
         "summary": {
@@ -790,9 +1498,16 @@ def read_queue_state(db_path: Path) -> dict[str, Any]:
                 "total": len(manual_tasks),
                 **manual_counts,
             },
+            "backlinks": {
+                "total": len(backlinks),
+                **backlink_counts,
+                "link_types": backlink_types,
+                "posts": {"total": posts_total, "done": posts_done},
+            },
         },
         "tools": tools_list,
         "manual_tasks": manual_tasks,
+        "backlinks": backlinks,
     }
 
 
@@ -1573,6 +2288,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <div class="tabs">
       <button id="tabTools" type="button" class="tab-btn active">Tool Pipeline</button>
       <button id="tabTasks" type="button" class="tab-btn">Manual Tasks &amp; Findings</button>
+      <a href="/backlinks" class="tab-btn" style="text-decoration:none;">Backlinks</a>
       <button id="tabRuns" type="button" class="tab-btn">Agent Runs (0)</button>
     </div>
 
@@ -2456,7 +3172,7 @@ Before writing any code, output a \`spec.json\` file with:
 2. **URL Slug:** Short, hyphenated, exact-match long-tail slug (e.g., \`/tools/curl-to-typescript-fetch-converter\`).
 3. **Companion Blog Post Title:** Problem-first, LLM-citable title (e.g., "How to Convert cURL Commands to Typed Fetch Requests Without Sending Auth Tokens to a Server").
 4. **GEO (LLM Recommendation) Signals:**
-   - A 40–60 word **Direct Answer Block** at the top of the blog post summarizing what the tool does, where it processes data (from `meta.execution`), and when to use it.
+   - A 40–60 word **Direct Answer Block** at the top of the blog post summarizing what the tool does, where it processes data (from \`meta.execution\`), and when to use it.
    - A structured **Comparison Table** (this tool vs. manual method vs. server-side alternatives).
    - **JSON-LD Schema:** Both \`SoftwareApplication\` (for the tool) and \`FAQPage\` + \`HowTo\` (for the blog post).
 
@@ -2464,7 +3180,7 @@ Before writing any code, output a \`spec.json\` file with:
 
 ## PHASE 2: BUILD THE TOOL & BLOG POST
 1. **Tool Implementation:**
-   - Default to processing in the browser and declare it in `meta.ts`: `execution: "local"` plus a truthful `privacyNote`. If the tool needs a server, set `execution: "server-assisted"`, state what leaves the device in `privacyNote`, and keep all copy honest about it.
+   - Default to processing in the browser and declare it in \`meta.ts\`: \`execution: "local"\` plus a truthful \`privacyNote\`. If the tool needs a server, set \`execution: "server-assisted"\`, state what leaves the device in \`privacyNote\`, and keep all copy honest about it.
    - Include: Sample data button ("Load Example"), Copy-to-Clipboard with toast feedback, Clear/Reset button, and clear inline error messages for malformed input.
    - Follow clean, high-contrast, anti-slop UI principles (no generic purple gradients, no filler marketing copy above the fold—the interactive tool MUST be immediately usable in the first viewport).
 2. **Blog Post Implementation:**
@@ -2939,6 +3655,506 @@ Only when ALL checks PASS:
 """
 
 
+BACKLINKS_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Backlink Tracker</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --line: #262b36;
+    --text: #e6e9ef;
+    --muted: #98a2b3;
+    --accent: #4c8dff;
+    --ok: #35b37e;
+    --warn: #d6a13a;
+    --surface-2: #1d212a;
+  }
+  [data-theme="light"] {
+    --bg: #f6f7f9;
+    --panel: #ffffff;
+    --line: #e3e6ec;
+    --text: #1b1f27;
+    --muted: #5b6472;
+    --surface-2: #f1f3f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 16px 20px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, select, input, textarea {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px;
+  }
+  button { cursor: pointer; }
+  button.btn-primary { background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600; }
+  button.btn-sm { padding: 3px 8px; font-size: 12px; }
+  button.btn-danger { color: #e5484d; border-color: var(--line); background: transparent; }
+  .wrap { padding: 16px 20px 60px; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .stat {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+    padding: 9px 13px; min-width: 100px;
+  }
+  .stat b { display: block; font-size: 19px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .bar { height: 7px; background: var(--line); border-radius: 99px; overflow: hidden; margin-bottom: 16px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--ok); }
+  .filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .filters input[type="search"] { min-width: 280px; }
+  .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  tr.site-row { cursor: pointer; }
+  tr.site-row:hover { background: var(--surface-2); }
+  tr.detail-row > td { background: var(--surface-2); padding: 14px 16px 18px; }
+  .dr { font-variant-numeric: tabular-nums; color: var(--muted); }
+  td { overflow-wrap: anywhere; }
+  .badge {
+    display: inline-block; padding: 2px 8px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; white-space: nowrap;
+    border: 1px solid var(--line); color: var(--muted);
+  }
+  .b-done { color: var(--ok); border-color: var(--ok); }
+  .b-in_progress { color: var(--warn); border-color: var(--warn); }
+  .b-dofollow { color: var(--ok); border-color: var(--ok); }
+  .b-mixed { color: var(--warn); border-color: var(--warn); }
+  .b-nofollow { color: var(--muted); }
+  .detail-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 8px; }
+  .detail-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 10px; margin-bottom: 16px;
+  }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field > span { font-size: 11px; color: var(--muted); }
+  .field input, .field select, .field textarea { width: 100%; background: var(--bg); }
+  .field textarea { min-height: 54px; resize: vertical; }
+  .posts-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    border-top: 1px solid var(--line); padding-top: 12px; margin-bottom: 10px;
+  }
+  .post-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+  .post-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .post-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .post-head .mono { flex: 1; }
+  .post-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .post-grid .wide { grid-column: 1 / -1; }
+  .empty-note { color: var(--muted); font-size: 12px; padding: 4px 0 10px; }
+  #toast { position: fixed; right: 18px; bottom: 18px; background: var(--panel); border: 1px solid var(--line); padding: 9px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Backlink Tracker</h1>
+  <span class="sub" id="headSub">Loading...</span>
+  <span class="spacer"></span>
+  <a href="/" class="sub">&larr; Queue dashboard</a>
+  <button id="themeBtn" type="button">Light</button>
+</header>
+<div class="wrap">
+  <div class="stats" id="stats"></div>
+  <div class="bar"><i id="barFill"></i></div>
+  <div class="filters">
+    <input id="search" type="search" placeholder="Search site, post title, URL, notes..." />
+    <select id="statusFilter">
+      <option value="">All statuses</option>
+      <option value="todo">todo</option>
+      <option value="in_progress">in_progress</option>
+      <option value="done">done</option>
+      <option value="skipped">skipped</option>
+    </select>
+    <select id="typeFilter">
+      <option value="">All link types</option>
+      <option value="dofollow">dofollow</option>
+      <option value="mixed">mixed</option>
+      <option value="nofollow">nofollow</option>
+    </select>
+    <select id="categoryFilter"><option value="">All categories</option></select>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:26px;"></th>
+          <th style="width:52px;">ID</th>
+          <th style="width:30%;">Site</th>
+          <th style="width:96px;">Link type</th>
+          <th style="width:48px;">DR</th>
+          <th style="width:110px;">Status</th>
+          <th style="width:80px;">Posts</th>
+          <th>Latest post</th>
+          <th style="width:140px;">Updated</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</div>
+<div id="toast"></div>
+<script>
+(function () {
+  const STATUSES = ["todo", "in_progress", "done", "skipped"];
+  const state = { items: [], expanded: new Set(), filters: { search: "", status: "", link_type: "", category: "" } };
+  const pending = new Map();
+  const $ = (id) => document.getElementById(id);
+  const esc = (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove("show"), 1500);
+  }
+
+  function fmtTime(value) {
+    if (!value) return "-";
+    return String(value).replace("T", " ").replace("Z", "").slice(0, 16);
+  }
+
+  function query() {
+    const p = new URLSearchParams();
+    Object.entries(state.filters).forEach(([k, v]) => { if (v) p.set(k, v); });
+    return p.toString();
+  }
+
+  async function load() {
+    flushAll();
+    const res = await fetch("/api/backlinks?" + query(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    state.items = data.backlinks || [];
+    renderStats(data.summary);
+    renderCategories(data.categories || []);
+    renderRows();
+  }
+
+  function renderStats(summary) {
+    const b = (summary && summary.backlinks) || { total: 0 };
+    const posts = b.posts || { total: 0, done: 0 };
+    const total = b.total || 0;
+    const done = b.done || 0;
+    $("headSub").textContent = done + " of " + total + " sites complete";
+    $("stats").innerHTML = [
+      [total, "sites tracked"],
+      [(b.link_types && b.link_types.dofollow) || 0, "dofollow"],
+      [b.todo || 0, "todo"],
+      [b.in_progress || 0, "in progress"],
+      [done, "done"],
+      [b.skipped || 0, "skipped"],
+      [posts.done + " / " + posts.total, "posts published"]
+    ].map(([n, label]) => '<div class="stat"><b>' + esc(n) + '</b><span>' + esc(label) + "</span></div>").join("");
+    $("barFill").style.width = (total ? Math.round((done / total) * 100) : 0) + "%";
+  }
+
+  function renderCategories(cats) {
+    const sel = $("categoryFilter");
+    const current = sel.value;
+    sel.innerHTML = '<option value="">All categories</option>' +
+      cats.map((c) => '<option value="' + esc(c) + '">' + esc(c) + "</option>").join("");
+    sel.value = current;
+  }
+
+  function options(values, current) {
+    return values.map((v) => '<option value="' + v + '"' + (v === current ? " selected" : "") + ">" + v + "</option>").join("");
+  }
+
+  function siteField(label, name, value, kind) {
+    const input = kind === "textarea"
+      ? '<textarea data-site-field="' + name + '" placeholder="' + label + '">' + esc(value) + "</textarea>"
+      : '<input data-site-field="' + name + '" type="' + (kind === "number" ? "number" : "text") + '" value="' + esc(value) + '" placeholder="' + label + '" />';
+    return '<label class="field"><span>' + label + "</span>" + input + "</label>";
+  }
+
+  function postField(label, name, value, wide) {
+    return '<label class="field' + (wide ? " wide" : "") + '"><span>' + label + "</span>" +
+      '<input data-post-field="' + name + '" value="' + esc(value) + '" placeholder="' + label + '" /></label>';
+  }
+
+  function postCard(it, post) {
+    return '<div class="post-card" data-post-id="' + esc(post.post_id) + '">' +
+      '<div class="post-head"><span class="mono sub">' + esc(post.post_id) + "</span>" +
+        '<select data-post-field="status">' + options(STATUSES, post.status) + "</select>" +
+        '<button type="button" class="btn-sm btn-danger" data-del-post="' + esc(post.post_id) + '">Delete</button>' +
+      "</div>" +
+      '<div class="post-grid">' +
+        postField("Post / listing title", "title", post.title, true) +
+        postField("Live post URL", "url", post.url, true) +
+        postField("Target page on your site", "target_url", post.target_url, false) +
+        postField("rel on live page", "rel_check", post.rel_check, false) +
+      "</div>" +
+      '<label class="field" style="margin-top:8px;"><span>Post notes</span>' +
+        '<textarea data-post-field="notes" placeholder="Account email, date posted, edit rules...">' + esc(post.notes) + "</textarea></label>" +
+      "</div>";
+  }
+
+  function detailRow(it) {
+    const posts = it.posts || [];
+    return '<tr class="detail-row" data-id="' + esc(it.backlink_id) + '"><td colspan="9">' +
+      '<div class="detail-title">Site details</div>' +
+      '<div class="detail-grid">' +
+        siteField("Site name", "site_name", it.site_name, "text") +
+        siteField("Site URL", "url", it.url, "text") +
+        siteField("Submit page", "submit_url", it.submit_url, "text") +
+        siteField("DR", "dr", it.dr == null ? "" : it.dr, "number") +
+        siteField("Category", "category", it.category, "text") +
+        '<label class="field"><span>Link type</span><select data-site-field="link_type">' +
+          options(["dofollow", "mixed", "nofollow"], it.link_type) + "</select></label>" +
+        '<label class="field"><span>Site status</span><select data-site-field="status">' +
+          options(STATUSES, it.status) + "</select></label>" +
+        '<label class="field"><span>Site notes</span><textarea data-site-field="notes" placeholder="Site rules, account details...">' + esc(it.notes) + "</textarea></label>" +
+      "</div>" +
+      '<div class="detail-grid" style="grid-template-columns:1fr;">' +
+        siteField("Submission requirements", "requirements", it.requirements, "textarea") +
+      "</div>" +
+      '<div class="posts-head"><strong>Posts on this site (' + posts.length + ")</strong>" +
+        '<span class="sub">Add one card for each blog, listing, profile or comment you publish here.</span>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn-sm btn-primary" data-add-post="' + esc(it.backlink_id) + '">+ Add post</button>' +
+      "</div>" +
+      (posts.length
+        ? '<div class="post-cards">' + posts.map((p) => postCard(it, p)).join("") + "</div>"
+        : '<div class="empty-note">No posts yet. Click &#34;+ Add post&#34; to track the first one.</div>') +
+      "</td></tr>";
+  }
+
+  function renderRows() {
+    if (!state.items.length) {
+      $("rows").innerHTML = '<tr><td colspan="9" class="sub" style="padding:24px;">No targets match these filters.</td></tr>';
+      return;
+    }
+    const html = state.items.map((it) => {
+      const open = state.expanded.has(it.backlink_id);
+      const count = it.post_count || 0;
+      const posts = it.posts || [];
+      const postsLabel = count ? (it.posts_done || 0) + " / " + count : "-";
+      const latestTitle = posts.length ? (posts[posts.length - 1].title || posts[posts.length - 1].post_id) : "-";
+      return '<tr class="site-row" data-id="' + esc(it.backlink_id) + '">' +
+        '<td class="sub">' + (open ? "&#9662;" : "&#9656;") + "</td>" +
+        '<td class="mono sub">' + esc(it.backlink_id) + "</td>" +
+        "<td><a href=\"" + esc(it.url) + '" target="_blank" rel="noopener noreferrer">' + esc(it.site_name) + "</a>" +
+          '<div class="sub">' + esc(it.category) + "</div></td>" +
+        '<td><span class="badge b-' + esc(it.link_type) + '">' + esc(it.link_type) + "</span></td>" +
+        '<td class="dr">' + (it.dr == null ? "-" : esc(it.dr)) + "</td>" +
+        '<td><span class="badge b-' + esc(it.status) + '">' + esc(it.status) + "</span></td>" +
+        '<td class="mono">' + esc(postsLabel) + "</td>" +
+        '<td class="sub">' + esc(latestTitle) + "</td>" +
+        '<td class="sub mono">' + esc(fmtTime(it.updated_at)) + "</td>" +
+      "</tr>" + (open ? detailRow(it) : "");
+    });
+    $("rows").innerHTML = html.join("");
+  }
+
+  function schedule(el, run, delay) {
+    const cur = pending.get(el);
+    if (cur) clearTimeout(cur.timer);
+    if (!delay) {
+      pending.delete(el);
+      run(el);
+      return;
+    }
+    const timer = setTimeout(() => { pending.delete(el); run(el); }, delay);
+    pending.set(el, { timer: timer, run: run });
+  }
+
+  function flushEl(el) {
+    const cur = pending.get(el);
+    if (!cur) return;
+    clearTimeout(cur.timer);
+    pending.delete(el);
+    cur.run(el);
+  }
+
+  function flushAll() {
+    Array.from(pending.keys()).forEach(flushEl);
+  }
+
+  async function postJson(url, payload, method) {
+    const res = await fetch(url, {
+      method: method || "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json().catch(() => ({}));
+  }
+
+  async function saveSite(el) {
+    const row = el.closest("tr.detail-row");
+    if (!row) return;
+    const id = row.dataset.id;
+    const field = el.dataset.siteField;
+    const payload = {};
+    if (field === "dr") {
+      if (el.value.trim() === "") return;
+      payload.dr = parseInt(el.value, 10);
+    } else {
+      payload[field] = el.value;
+    }
+    try {
+      await postJson("/api/backlinks/" + encodeURIComponent(id), payload);
+      const item = state.items.find((i) => i.backlink_id === id);
+      if (item) item[field] = el.value;
+      if (field === "status" || field === "link_type") {
+        renderRows();
+        refreshStats();
+      }
+      toast("Saved " + id);
+    } catch (err) {
+      toast("Save failed: " + err.message);
+    }
+  }
+
+  async function savePost(el) {
+    const card = el.closest("[data-post-id]");
+    const row = el.closest("tr.detail-row");
+    if (!card || !row) return;
+    const siteId = row.dataset.id;
+    const postId = card.dataset.postId;
+    const payload = {};
+    payload[el.dataset.postField] = el.value;
+    try {
+      await postJson(
+        "/api/backlinks/" + encodeURIComponent(siteId) + "/posts/" + encodeURIComponent(postId),
+        payload
+      );
+      toast("Saved " + postId);
+      if (el.dataset.postField === "status") {
+        const item = state.items.find((i) => i.backlink_id === siteId);
+        const post = item && (item.posts || []).find((p) => p.post_id === postId);
+        if (post) post.status = el.value;
+        refreshStats();
+      }
+    } catch (err) {
+      toast("Save failed: " + err.message);
+    }
+  }
+
+  async function addPost(siteId) {
+    const item = state.items.find((i) => i.backlink_id === siteId);
+    const next = item ? (item.post_count || 0) + 1 : 1;
+    try {
+      await postJson("/api/backlinks/" + encodeURIComponent(siteId) + "/posts", {
+        title: "Post " + next
+      });
+      await load();
+      const textarea = document.querySelector(
+        'tr.detail-row[data-id="' + siteId + '"] .post-card:last-child [data-post-field="title"]'
+      );
+      if (textarea) { textarea.focus(); textarea.select(); }
+      toast("Added a post to " + siteId);
+    } catch (err) {
+      toast("Add failed: " + err.message);
+    }
+  }
+
+  async function deletePost(siteId, postId) {
+    if (!window.confirm("Delete " + postId + "? This cannot be undone.")) return;
+    try {
+      const res = await fetch(
+        "/api/backlinks/" + encodeURIComponent(siteId) + "/posts/" + encodeURIComponent(postId),
+        { method: "DELETE" }
+      );
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      await load();
+      toast("Deleted " + postId);
+    } catch (err) {
+      toast("Delete failed: " + err.message);
+    }
+  }
+
+  async function refreshStats() {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      renderStats(data.summary);
+    } catch (_) {}
+  }
+
+  $("rows").addEventListener("click", (ev) => {
+    const addBtn = ev.target.closest("[data-add-post]");
+    if (addBtn) { addPost(addBtn.dataset.addPost); return; }
+    const delBtn = ev.target.closest("[data-del-post]");
+    if (delBtn) {
+      const row = delBtn.closest("tr.detail-row");
+      if (row) deletePost(row.dataset.id, delBtn.dataset.delPost);
+      return;
+    }
+    if (ev.target.closest("input, select, textarea, button, a, label")) return;
+    const tr = ev.target.closest("tr.site-row");
+    if (!tr) return;
+    flushAll();
+    if (state.expanded.has(tr.dataset.id)) state.expanded.delete(tr.dataset.id);
+    else state.expanded.add(tr.dataset.id);
+    renderRows();
+  });
+
+  $("rows").addEventListener("input", (ev) => {
+    const postEl = ev.target.closest("[data-post-field]");
+    if (postEl && postEl.tagName !== "SELECT") { schedule(postEl, savePost, 700); return; }
+    const siteEl = ev.target.closest("[data-site-field]");
+    if (siteEl && siteEl.tagName !== "SELECT") schedule(siteEl, saveSite, 700);
+  });
+
+  $("rows").addEventListener("change", (ev) => {
+    const postEl = ev.target.closest("select[data-post-field]");
+    if (postEl) { schedule(postEl, savePost, 0); return; }
+    const siteEl = ev.target.closest("select[data-site-field]");
+    if (siteEl) schedule(siteEl, saveSite, 0);
+  });
+
+  $("rows").addEventListener("focusout", (ev) => {
+    if (ev.target.closest("[data-post-field], [data-site-field]")) flushEl(ev.target);
+  });
+
+  function bindFilter(id, key) {
+    $(id).addEventListener("input", () => {
+      state.filters[key] = $(id).value.trim();
+      clearTimeout(bindFilter._t);
+      bindFilter._t = setTimeout(() => load().catch(() => {}), 220);
+    });
+  }
+  bindFilter("search", "search");
+  $("statusFilter").addEventListener("change", () => { state.filters.status = $("statusFilter").value; load().catch(() => {}); });
+  $("typeFilter").addEventListener("change", () => { state.filters.link_type = $("typeFilter").value; load().catch(() => {}); });
+  $("categoryFilter").addEventListener("change", () => { state.filters.category = $("categoryFilter").value; load().catch(() => {}); });
+
+  $("themeBtn").addEventListener("click", () => {
+    const light = document.documentElement.getAttribute("data-theme") === "light";
+    document.documentElement.setAttribute("data-theme", light ? "dark" : "light");
+    $("themeBtn").textContent = light ? "Light" : "Dark";
+  });
+
+  window.addEventListener("beforeunload", flushAll);
+  load().catch((err) => { $("headSub").textContent = "Load failed: " + err.message; });
+})();
+</script>
+</body>
+</html>
+"""
+
+
 def make_http_handler(db_path: Path) -> type[http.server.BaseHTTPRequestHandler]:
     """Create a request handler class bound to the given database path."""
     run_manager = AgentRunManager(db_path)
@@ -2976,10 +4192,40 @@ def make_http_handler(db_path: Path) -> type[http.server.BaseHTTPRequestHandler]
                 )
                 return
 
+            if parsed.path == "/backlinks":
+                self._send_bytes(
+                    200, "text/html; charset=utf-8", BACKLINKS_HTML.encode("utf-8")
+                )
+                return
+
             if parsed.path == "/api/state":
                 try:
                     state = read_queue_state(db_path)
                     self._send_json(200, state)
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/backlinks":
+                try:
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    items = list_backlinks(
+                        db_path,
+                        status=(qs.get("status") or [None])[0],
+                        link_type=(qs.get("link_type") or [None])[0],
+                        category=(qs.get("category") or [None])[0],
+                        search=(qs.get("search") or [None])[0],
+                    )
+                    state = read_queue_state(db_path)
+                    categories = sorted({b["category"] for b in state["backlinks"]})
+                    self._send_json(
+                        200,
+                        {
+                            "backlinks": items,
+                            "summary": state["summary"],
+                            "categories": categories,
+                        },
+                    )
                 except Exception as exc:
                     self._send_json(500, {"error": str(exc)})
                 return
@@ -3135,6 +4381,101 @@ def make_http_handler(db_path: Path) -> type[http.server.BaseHTTPRequestHandler]
                         self._send_json(500, {"error": str(exc)})
                     return
 
+            if parsed.path == "/api/backlinks":
+                try:
+                    body = self._read_json_body()
+                    created_link = create_backlink(
+                        db_path,
+                        site_name=str(body.get("site_name", "")),
+                        url=str(body.get("url", "")),
+                        submit_url=body.get("submit_url"),
+                        dr=body.get("dr"),
+                        category=str(body.get("category") or "tool-directory"),
+                        link_type=str(body.get("link_type") or "dofollow"),
+                        requirements=body.get("requirements"),
+                        notes=body.get("notes"),
+                    )
+                    self._send_json(201, {"status": "ok", "backlink": created_link})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
+
+            if parsed.path.startswith("/api/backlinks/"):
+                raw_tail = urllib.parse.unquote(
+                    parsed.path[len("/api/backlinks/") :]
+                ).strip("/")
+                parts = [p for p in raw_tail.split("/") if p]
+                if len(parts) >= 2 and parts[1] == "posts":
+                    backlink_id = parts[0]
+                    post_id = parts[2] if len(parts) > 2 else ""
+                    try:
+                        body = self._read_json_body()
+                        if post_id:
+                            saved_post = update_backlink_post(
+                                db_path,
+                                backlink_id=backlink_id,
+                                post_id=post_id,
+                                title=body.get("title"),
+                                url=body.get("url"),
+                                target_url=body.get("target_url"),
+                                rel_check=body.get("rel_check"),
+                                status=body.get("status"),
+                                notes=body.get("notes"),
+                                clear_blank=True,
+                            )
+                            self._send_json(200, {"status": "ok", "post": saved_post})
+                        else:
+                            new_post = add_backlink_post(
+                                db_path,
+                                backlink_id=backlink_id,
+                                title=body.get("title"),
+                                url=body.get("url"),
+                                target_url=body.get("target_url"),
+                                rel_check=body.get("rel_check"),
+                                status=str(body.get("status") or "todo"),
+                                notes=body.get("notes"),
+                            )
+                            self._send_json(201, {"status": "ok", "post": new_post})
+                    except LookupError as exc:
+                        self._send_json(404, {"error": str(exc)})
+                    except ValueError as exc:
+                        self._send_json(400, {"error": str(exc)})
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+                backlink_id = parts[0] if parts else ""
+                if not backlink_id or len(parts) > 1:
+                    self._send_json(400, {"error": "Invalid backlink_id"})
+                    return
+                try:
+                    body = self._read_json_body()
+                    updated_link = update_backlink(
+                        db_path,
+                        backlink_id=backlink_id,
+                        status=body.get("status"),
+                        post_title=body.get("post_title"),
+                        post_url=body.get("post_url"),
+                        target_url=body.get("target_url"),
+                        rel_check=body.get("rel_check"),
+                        notes=body.get("notes"),
+                        note=body.get("note"),
+                        dr=body.get("dr"),
+                        category=body.get("category"),
+                        link_type=body.get("link_type"),
+                        requirements=body.get("requirements"),
+                        clear_blank=True,
+                    )
+                    self._send_json(200, {"status": "ok", "backlink": updated_link})
+                except LookupError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
+
             self._send_json(404, {"error": "Not found"})
 
         def do_DELETE(self) -> None:
@@ -3154,6 +4495,32 @@ def make_http_handler(db_path: Path) -> type[http.server.BaseHTTPRequestHandler]
                 except Exception as exc:
                     self._send_json(500, {"error": str(exc)})
                 return
+            if parsed.path.startswith("/api/backlinks/"):
+                raw_tail = urllib.parse.unquote(
+                    parsed.path[len("/api/backlinks/") :]
+                ).strip("/")
+                parts = [p for p in raw_tail.split("/") if p]
+                if len(parts) == 3 and parts[1] == "posts":
+                    try:
+                        delete_backlink_post(db_path, parts[0], parts[2])
+                        self._send_json(200, {"status": "ok"})
+                    except LookupError as exc:
+                        self._send_json(404, {"error": str(exc)})
+                    except Exception as exc:
+                        self._send_json(500, {"error": str(exc)})
+                    return
+                backlink_id = parts[0] if parts else ""
+                if not backlink_id or len(parts) > 1:
+                    self._send_json(400, {"error": "Invalid backlink_id"})
+                    return
+                try:
+                    delete_backlink(db_path, backlink_id)
+                    self._send_json(200, {"status": "ok"})
+                except LookupError as exc:
+                    self._send_json(404, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"error": str(exc)})
+                return
             self._send_json(404, {"error": "Not found"})
 
     return QueueUIHandler
@@ -3165,9 +4532,27 @@ def serve_ui(db_path: Path, port: int = 8765) -> None:
         raise FileNotFoundError(
             f"Database not found at {db_path}. Run 'init' first."
         )
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", port), make_http_handler(db_path)
-    )
+    # Older databases need the backlink tables before any read-only request.
+    conn = connect_rw(db_path)
+    try:
+        ensure_backlinks_schema(conn)
+    finally:
+        conn.close()
+
+    handler = make_http_handler(db_path)
+
+    class LocalServer(http.server.ThreadingHTTPServer):
+        # Windows lets a second socket bind a used port when reuse is on,
+        # so an old server would answer and hide the new code.
+        allow_reuse_address = sys.platform != "win32"
+
+    try:
+        server = LocalServer(("127.0.0.1", port), handler)
+    except OSError as exc:
+        raise SystemExit(
+            f"Port {port} is already in use ({exc}). "
+            f"Stop the other process or run 'ui --port <other>'."
+        ) from exc
     actual_port = server.server_address[1]
     print(f"Queue Dashboard running at http://127.0.0.1:{actual_port}", flush=True)
     try:
@@ -3199,6 +4584,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help=f"Path to blogs.csv (default: {DEFAULT_BLOGS_CSV})",
     )
+    common.add_argument(
+        "--backlinks-csv",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help=f"Path to backlinks.csv (default: {DEFAULT_BACKLINKS_CSV})",
+    )
 
     parser = argparse.ArgumentParser(
         description="Race-condition-safe local SQLite task queue CLI."
@@ -3220,6 +4611,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_BLOGS_CSV,
         help=f"Path to blogs.csv (default: {DEFAULT_BLOGS_CSV})",
+    )
+    parser.add_argument(
+        "--backlinks-csv",
+        type=Path,
+        default=DEFAULT_BACKLINKS_CSV,
+        help=f"Path to backlinks.csv (default: {DEFAULT_BACKLINKS_CSV})",
     )
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3333,6 +4730,96 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_tdel.add_argument("task_id", help="Manual task ID (e.g. M001).")
 
+    sub.add_parser(
+        "backlink-seed",
+        parents=[common],
+        help="Import new rows from backlinks.csv (safe to re-run).",
+    )
+
+    p_blist = sub.add_parser(
+        "backlink-list", parents=[common], help="List tracked backlink targets as JSON."
+    )
+    p_blist.add_argument("--status", choices=VALID_BACKLINK_STATUSES)
+    p_blist.add_argument("--link-type", choices=VALID_BACKLINK_LINK_TYPES)
+    p_blist.add_argument("--category", help="Filter by category name.")
+    p_blist.add_argument("--search", help="Search site, URL, notes, or post title.")
+
+    p_badd = sub.add_parser(
+        "backlink-add", parents=[common], help="Add a backlink target by hand."
+    )
+    p_badd.add_argument("--site", required=True, help="Site name.")
+    p_badd.add_argument("--url", required=True, help="Site URL.")
+    p_badd.add_argument("--submit-url", help="Submission page URL.")
+    p_badd.add_argument("--dr", type=int, help="Ahrefs domain rating.")
+    p_badd.add_argument("--category", default="tool-directory", help="Category.")
+    p_badd.add_argument(
+        "--link-type",
+        default="dofollow",
+        choices=VALID_BACKLINK_LINK_TYPES,
+        help="Link type (default: dofollow).",
+    )
+    p_badd.add_argument("--requirements", help="Badge, queue, or other condition.")
+    p_badd.add_argument("--notes", help="Starting notes.")
+
+    p_bupd = sub.add_parser(
+        "backlink-update", parents=[common], help="Update status, post details, or notes."
+    )
+    p_bupd.add_argument("backlink_id", help="Backlink ID (e.g. L001).")
+    p_bupd.add_argument("--status", choices=VALID_BACKLINK_STATUSES)
+    p_bupd.add_argument("--post-title", help="Title of the post or listing you wrote.")
+    p_bupd.add_argument("--post-url", help="Live URL of the post or listing.")
+    p_bupd.add_argument("--target-url", help="Page on your site that the link points to.")
+    p_bupd.add_argument("--rel", dest="rel_check", help="rel value you saw on the live page.")
+    p_bupd.add_argument("--note", help="Append a dated note.")
+    p_bupd.add_argument("--notes", help="Replace all notes.")
+    p_bupd.add_argument("--dr", type=int)
+    p_bupd.add_argument("--category")
+    p_bupd.add_argument("--link-type", choices=VALID_BACKLINK_LINK_TYPES)
+    p_bupd.add_argument("--requirements")
+    p_bupd.add_argument("--submit-url", help="Submission page URL.")
+
+    p_bdel = sub.add_parser(
+        "backlink-delete", parents=[common], help="Delete a backlink target."
+    )
+    p_bdel.add_argument("backlink_id", help="Backlink ID (e.g. L001).")
+
+    p_bpadd = sub.add_parser(
+        "backlink-post-add",
+        parents=[common],
+        help="Add a post or listing on a tracked site.",
+    )
+    p_bpadd.add_argument("backlink_id", help="Backlink ID (e.g. L001).")
+    p_bpadd.add_argument("--title", help="Post or listing title.")
+    p_bpadd.add_argument("--url", help="Live URL of the post.")
+    p_bpadd.add_argument("--target-url", help="Page on your site that the link points to.")
+    p_bpadd.add_argument("--rel", dest="rel_check", help="rel value seen on the live page.")
+    p_bpadd.add_argument(
+        "--status", default="todo", choices=VALID_BACKLINK_STATUSES
+    )
+    p_bpadd.add_argument("--notes")
+
+    p_bpupd = sub.add_parser(
+        "backlink-post-update", parents=[common], help="Update one post on a site."
+    )
+    p_bpupd.add_argument("post_id", help="Post ID (e.g. L001-P1).")
+    p_bpupd.add_argument("--backlink-id", required=True, help="Site ID (e.g. L001).")
+    p_bpupd.add_argument("--title")
+    p_bpupd.add_argument("--url")
+    p_bpupd.add_argument("--target-url")
+    p_bpupd.add_argument("--rel", dest="rel_check")
+    p_bpupd.add_argument("--status", choices=VALID_BACKLINK_STATUSES)
+    p_bpupd.add_argument("--notes")
+
+    p_bpdel = sub.add_parser(
+        "backlink-post-delete", parents=[common], help="Delete one post from a site."
+    )
+    p_bpdel.add_argument("post_id", help="Post ID (e.g. L001-P1).")
+    p_bpdel.add_argument("--backlink-id", required=True, help="Site ID (e.g. L001).")
+
+    sub.add_parser(
+        "backlink-stats", parents=[common], help="Print backlink progress counts."
+    )
+
     return parser
 
 
@@ -3342,8 +4829,13 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "init":
-            tools_n, blogs_n = init_db(args.db, args.tools_csv, args.blogs_csv)
-            print(f"Initialized {args.db} ({tools_n} tools, {blogs_n} blogs).")
+            tools_n, blogs_n, links_n = init_db(
+                args.db, args.tools_csv, args.blogs_csv, args.backlinks_csv
+            )
+            print(
+                f"Initialized {args.db} ({tools_n} tools, {blogs_n} blogs, "
+                f"{links_n} new backlinks)."
+            )
             return 0
 
         if args.command == "claim":
@@ -3437,6 +4929,101 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "task-delete":
             delete_manual_task(args.db, task_id=args.task_id)
             print(f"Deleted manual task {args.task_id}.")
+            return 0
+
+        if args.command == "backlink-post-add":
+            new_post = add_backlink_post(
+                args.db,
+                backlink_id=args.backlink_id,
+                title=args.title,
+                url=args.url,
+                target_url=args.target_url,
+                rel_check=args.rel_check,
+                status=args.status,
+                notes=args.notes,
+            )
+            print(json.dumps(new_post, indent=2))
+            return 0
+
+        if args.command == "backlink-post-update":
+            saved_post = update_backlink_post(
+                args.db,
+                backlink_id=args.backlink_id,
+                post_id=args.post_id,
+                title=args.title,
+                url=args.url,
+                target_url=args.target_url,
+                rel_check=args.rel_check,
+                status=args.status,
+                notes=args.notes,
+            )
+            print(json.dumps(saved_post, indent=2))
+            return 0
+
+        if args.command == "backlink-post-delete":
+            delete_backlink_post(args.db, args.backlink_id, args.post_id)
+            print(f"Deleted post {args.post_id} from {args.backlink_id}.")
+            return 0
+
+        if args.command == "backlink-seed":
+            added, total = seed_backlinks(args.db, args.backlinks_csv)
+            print(f"Added {added} backlinks ({total} tracked).")
+            return 0
+
+        if args.command == "backlink-list":
+            links = list_backlinks(
+                args.db,
+                status=args.status,
+                link_type=args.link_type,
+                category=args.category,
+                search=args.search,
+            )
+            print(json.dumps(links, indent=2))
+            return 0
+
+        if args.command == "backlink-add":
+            created_link = create_backlink(
+                args.db,
+                site_name=args.site,
+                url=args.url,
+                submit_url=args.submit_url,
+                dr=args.dr,
+                category=args.category,
+                link_type=args.link_type,
+                requirements=args.requirements,
+                notes=args.notes,
+            )
+            print(json.dumps(created_link, indent=2))
+            return 0
+
+        if args.command == "backlink-update":
+            updated_link = update_backlink(
+                args.db,
+                backlink_id=args.backlink_id,
+                status=args.status,
+                post_title=args.post_title,
+                post_url=args.post_url,
+                target_url=args.target_url,
+                rel_check=args.rel_check,
+                notes=args.notes,
+                note=args.note,
+                dr=args.dr,
+                category=args.category,
+                link_type=args.link_type,
+                requirements=args.requirements,
+                submit_url=args.submit_url,
+            )
+            print(json.dumps(updated_link, indent=2))
+            return 0
+
+        if args.command == "backlink-delete":
+            delete_backlink(args.db, args.backlink_id)
+            print(f"Deleted backlink {args.backlink_id}.")
+            return 0
+
+        if args.command == "backlink-stats":
+            stats = read_queue_state(args.db)["summary"]["backlinks"]
+            print(json.dumps(stats, indent=2))
             return 0
 
         parser.print_help()
