@@ -1,0 +1,205 @@
+---
+title: "Converting BigQuery and Elastic NDJSON Exports into Standard JSON Arrays"
+description: "BigQuery and Elasticsearch exports are line-framed JSON. Compare browser, jq, Python, and Node conversion with exact line errors and 64-bit integers."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["ndjson-to-json", "json-formatter", "nested-json-to-csv"]
+tags: ["bigquery", "elasticsearch", "ndjson", "json-array"]
+howToSteps:
+  - "Download the export and decompress it if the object name ends in .gz."
+  - "Inspect one line to confirm it contains a complete JSON object rather than an Elasticsearch _search response wrapper."
+  - "Convert the lines to a JSON array in the browser or with a per-line script, preserving exact 19-digit identifiers."
+  - "Compare the array length with the source row count and spot-check nested repeated fields before loading it downstream."
+faqs:
+  - question: "Does BigQuery export JSON as newline-delimited JSON?"
+    answer: "Yes. Both bq extract with --destination_format NEWLINE_DELIMITED_JSON and EXPORT DATA with format = 'JSON' write one JSON object per line, including nested and repeated fields. A single export can span multiple Cloud Storage URIs, so combine the shards before counting records."
+  - question: "How do I convert an Elasticsearch _bulk file into a JSON array?"
+    answer: "A _bulk file is not plain document-per-line NDJSON: every index or create operation is an action line followed by a source line, and update operations carry a doc wrapper. Either pair and filter the lines before conversion or export the _source values from a _search response. Delete operations have no source line, so a blind every-other-line rule can misalign."
+  - question: "Why did a 19-digit session ID change during conversion?"
+    answer: "JSON.parse returns JavaScript numbers as IEEE-754 doubles, which cannot represent every integer above 9,007,199,254,740,991 exactly. Enable Keep unsafe integers exact to emit those integer literals as decimal strings, or keep the identifier as a string at the source. BigQuery may also stringify INT64 values depending on the export path, so inspect a sample line first."
+  - question: "Can the browser converter read a gzipped NDJSON export directly?"
+    answer: "No. Decompress the .gz object first, for example with gunzip -c export.ndjson.gz > export.ndjson, then paste or open the plain .ndjson file. The converter reads text, not compressed bytes, so this also keeps the line numbers stable."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+BigQuery and Elasticsearch arrived at newline-delimited JSON from different directions. BigQuery uses it because a query result can be streamed as rows without building one enormous array; Elasticsearch uses line-oriented bulk APIs because a client can append operations without coordinating a single JSON document. In both cases, the export is a sequence of records, not an array.
+
+> BigQuery's NEWLINE_DELIMITED_JSON extracts and many Elasticsearch exports write one JSON document per line. To build a standard JSON array, parse each non-empty line independently, keep the records in order, and serialize them inside square brackets with commas. A browser converter does this locally and reports the first bad line with its column instead of failing on the whole file.
+
+<ToolCallout slug="ndjson-to-json" />
+
+## What a BigQuery JSON export actually looks like
+
+Both export paths produce one compact JSON object per line:
+
+```bash
+bq extract \
+  --destination_format NEWLINE_DELIMITED_JSON \
+  --compression GZIP \
+  project:analytics.events \
+  gs://example-exports/events-*.ndjson.gz
+```
+
+```sql
+EXPORT DATA
+  OPTIONS (
+    uri = 'gs://example-exports/events-*.ndjson',
+    format = 'JSON',
+    overwrite = true
+  )
+AS
+SELECT event_id, event_ts, event_name, event_params
+FROM `project.analytics.events`
+WHERE event_date = '2026-12-12';
+```
+
+A two-record file looks like this. The repeated `event_params` field stays nested, and the large numeric identifier is exactly the kind of value that changes when it passes through a JavaScript number:
+
+```text
+{"event_id":"01JGD3M8T9","session_id":7312456789012345678,"event_ts":"2026-12-12T09:14:03.221000Z","event_name":"page_view","event_params":[{"key":"route","value":{"string_value":"/blog/ndjson-to-json/"}},{"key":"status","value":{"int_value":"200"}}]}
+{"event_id":"01JGD3M9A1","session_id":7312456789012345679,"event_ts":"2026-12-12T09:14:04.018000Z","event_name":"scroll","event_params":[{"key":"depth","value":{"int_value":"75"}}]}
+```
+
+Wrapping those lines in an array is mechanically simple: add `[` before the first record, `,` between records, and `]` after the last. The difficult parts are preserving the nested values, reporting the exact line that fails, and keeping 64-bit identifiers intact. The [NDJSON explainer](/blog/what-is-ndjson-json-lines-vs-json-array/) covers the framing; this guide covers the export workflow.
+
+## What Elasticsearch gives you instead
+
+An Elasticsearch `_search` response is one JSON object with a `hits.hits` array. It is not NDJSON, and pasting the whole response into a line-oriented converter produces one record containing the wrapper metadata. Extract the sources first:
+
+```bash
+curl -s 'https://search.example.com/logs-*/_search?size=1000' \
+  -H 'Content-Type: application/json' \
+  -d '{"query":{"match_all":{}}}' \
+  | jq -c '.hits.hits[]._source' > documents.ndjson
+```
+
+Now `documents.ndjson` is ordinary document-per-line NDJSON and can be converted to an array. The `_bulk` API is a different shape: each operation is an action line followed by a source line. It looks like NDJSON because every line is JSON, but the lines are not all documents:
+
+```text
+{"index":{"_index":"logs","_id":"evt_1047"}}
+{"id":"evt_1047","level":"info","route":"/blog/ndjson-to-json/"}
+{"delete":{"_index":"logs","_id":"evt_1001"}}
+```
+
+A naive conversion gives you an array whose elements alternate between action metadata and documents. Pair the lines according to the operation type, or avoid the bulk file entirely and export `_source` values from a search response.
+
+## Four conversion routes compared
+
+There is no shortage of ways to turn line-framed records into an array. The trade-offs are memory, error reporting, and numeric fidelity.
+
+| Route | Command or setup | Memory profile | First-error location | 19-digit integers | Data leaves the machine |
+| --- | --- | --- | --- | --- | --- |
+| Browser converter | Paste or open the `.ndjson` file | Tab, with a Web Worker above 100 KB | Line and column | Preserved as strings by default | No |
+| `jq` slurp | `jq -s . export.ndjson > export.json` | Loads every record | Line and column in parse errors | jq 1.7+ preserves decimal literals more faithfully; older builds use doubles | No |
+| Python per-line loop | Small script with `json.loads` per line | Loads the resulting list | Custom line number plus `exc.colno` | Python integers are arbitrary precision | No |
+| Node `readline` | Stream and `JSON.parse` per line | Constant input memory, list output | Custom line number | Doubles; use a string-preserving parser for IDs | No |
+
+The browser route is the quickest when you need to audit a shard or attach the result to a bug report. The Python route is the most comfortable when the export is already part of an ETL job. `jq` is ideal for a quick shell one-liner, but remember that it still builds the entire array in memory.
+
+## A two-record conversion, including the nested fields
+
+Here is the array form of the BigQuery sample. The converter's default Keep unsafe integers exact option is why `session_id` appears as a string rather than a rounded number:
+
+```json
+[
+  {
+    "event_id": "01JGD3M8T9",
+    "session_id": "7312456789012345678",
+    "event_ts": "2026-12-12T09:14:03.221000Z",
+    "event_name": "page_view",
+    "event_params": [
+      {
+        "key": "route",
+        "value": { "string_value": "/blog/ndjson-to-json/" }
+      },
+      {
+        "key": "status",
+        "value": { "int_value": "200" }
+      }
+    ]
+  },
+  {
+    "event_id": "01JGD3M9A1",
+    "session_id": "7312456789012345679",
+    "event_ts": "2026-12-12T09:14:04.018000Z",
+    "event_name": "scroll",
+    "event_params": [
+      {
+        "key": "depth",
+        "value": { "int_value": "75" }
+      }
+    ]
+  }
+]
+```
+
+Two details are worth checking before you load this anywhere. First, the order is the order of the lines, not a guaranteed chronological order. A BigQuery export can be split across several Cloud Storage objects, and those shards have no global ordering. If sequence matters, export an explicit sort key and sort after loading. Second, `event_ts` remains a string. Do not let a spreadsheet or an ORM silently convert it to a local-time `Date`; timestamp precision and time-zone meaning are easier to preserve as text.
+
+## Three edge cases that break export conversions
+
+### 1. Gzipped shards and multiple URIs
+
+`bq extract` with `--compression GZIP` and an `events-*.ndjson.gz` destination creates several objects, not one file. Combine and decompress them before counting:
+
+```bash
+gunzip -c events-*.ndjson.gz > events.ndjson
+```
+
+The browser converter does not read compressed bytes. Decompressing first also gives you a stable line count for the final check: the number of array elements should equal the number of non-empty physical lines.
+
+### 2. `_bulk` action lines and delete operations
+
+The pairing rule is not simply "take every second line". An `index` or `create` action consumes a source line, an `update` action consumes a `{"doc": ...}` line, and a `delete` action has no source line at all. When a bulk file contains mixed operations, a modulo-two filter drifts after the first delete. Parse the action line, consume the correct number of following lines, and only then serialize the document or update payload. This is a case where a small script is safer than a command-line trick.
+
+### 3. `NULL`, missing fields, and duplicate keys
+
+BigQuery's JSON export represents a SQL `NULL` as JSON `null` when the field is present; a field absent from the selected schema is simply missing from the object. Those are different states, and flattening the array into a table can collapse both into an empty cell. Keep the JSON array as the source of truth long enough to document the difference.
+
+Duplicate keys are a separate JSON hazard: `{"id":"a","id":"b"}` is accepted by most parsers with last-key-wins behavior, even though the JSON specification recommends unique names. BigQuery and Elasticsearch normally emit unique field names, but log payloads embedded as strings can contain duplicates after a manual merge. If an audit matters, validate key uniqueness before the array becomes an input to a schema registry.
+
+## A correct per-line Python converter
+
+This version keeps physical line numbers, skips blank lines without losing the offset, and uses `ensure_ascii=False` so non-English values stay readable:
+
+```python
+import json
+from pathlib import Path
+
+source = Path("events.ndjson")
+records = []
+
+for line_number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), start=1):
+    if not line.strip():
+        continue
+    try:
+        records.append(json.loads(line))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"Line {line_number}, Col {exc.colno}: {exc.msg}") from exc
+
+Path("events.json").write_text(
+    json.dumps(records, indent=2, ensure_ascii=False),
+    encoding="utf-8",
+)
+```
+
+The important detail is `enumerate(..., start=1)` over the full line list rather than a pre-filtered list. Filtering first and then enumerating would renumber the records, so a reported line 7 would no longer match the editor.
+
+## Frequently asked questions
+
+### Does BigQuery export JSON as newline-delimited JSON?
+
+Yes. Both `bq extract` with `--destination_format NEWLINE_DELIMITED_JSON` and `EXPORT DATA` with `format = 'JSON'` write one JSON object per line, including nested and repeated fields. A single export can span multiple Cloud Storage URIs, so combine the shards before counting records.
+
+### How do I convert an Elasticsearch `_bulk` file into a JSON array?
+
+A `_bulk` file is not plain document-per-line NDJSON: every `index` or `create` operation is an action line followed by a source line, and `update` operations carry a `doc` wrapper. Either pair and filter the lines before conversion or export the `_source` values from a `_search` response. `delete` operations have no source line, so a blind every-other-line rule can misalign.
+
+### Why did a 19-digit session ID change during conversion?
+
+`JSON.parse` returns JavaScript numbers as IEEE-754 doubles, which cannot represent every integer above 9,007,199,254,740,991 exactly. Enable Keep unsafe integers exact to emit those integer literals as decimal strings, or keep the identifier as a string at the source. BigQuery may also stringify INT64 values depending on the export path, so inspect a sample line first.
+
+### Can the browser converter read a gzipped NDJSON export directly?
+
+No. Decompress the `.gz` object first, for example with `gunzip -c export.ndjson.gz > export.ndjson`, then paste or open the plain `.ndjson` file. The converter reads text, not compressed bytes, so this also keeps the line numbers stable.
+
+If the export fails to parse at all, the [JSON.parse error guide](/blog/fix-unexpected-token-json-parse-ndjson/) maps the common messages to their causes. For a spreadsheet-oriented next step, flatten the array with [Nested JSON to Excel-Ready CSV](/tools/nested-json-to-csv/).
