@@ -1,0 +1,38 @@
+---
+title: "Tool #15 / 100: Protobuf .proto to Sample JSON Generator"
+description: "Ship log for Tool #15: building a zero-dependency Proto3/Proto2 .proto parser that emits canonical ProtoJSON payloads and grpcurl commands in the browser."
+pubDate: 2026-12-12
+author: aarav-mehta
+toolNumber: 15
+relatedTools: ["proto-to-json-sample", "json-formatter", "json-schema-to-ts"]
+---
+
+Tool #15 is live: [Protobuf .proto to Sample JSON Generator](/tools/proto-to-json-sample/).
+
+Microservices developers testing gRPC endpoints routinely waste ten minutes hand-crafting a sample JSON body from a `.proto` file—only to hit `grpcurl` unmarshal errors because an `int64` wasn't quoted, a `Timestamp` was formatted as `{ seconds, nanos }`, or two `oneof` branches were left populated at once.
+
+## What shipped
+
+The converter runs locally inside the browser tab (offloading `.proto` files larger than 100 KB to a Web Worker) with zero external parser dependencies:
+
+- **Full recursive-descent `.proto` lexer & parser.** Handles Proto3, Proto2, and Edition headers, `package` declarations, `import` statements, `//` and `/* ... */` comments, nested `message` and `enum` scopes, `map<K, V>`, `oneof`, `repeated`/`optional`/`required`, `[json_name = "..."]` field options, and `service` / `rpc` definitions.
+- **Canonical Proto3 JSON mapping.** Quotes `int64`, `uint64`, `sint64`, `fixed64`, and `sfixed64` as decimal strings by default, encodes `bytes` as base64, resolves `google.protobuf.Timestamp`, `Duration`, `Struct`, `Value`, `ListValue`, `Any`, `FieldMask`, `Empty`, and wrapper types, and chooses the first non-zero enum value when an `UNSPECIFIED = 0` sentinel exists.
+- **Target message & RPC selector + `grpcurl` command builder.** Automatically extracts every message and RPC in the `.proto` file so you can switch targets from a dropdown and copy a ready-to-run `grpcurl -plaintext -d '...' localhost:50051 pkg.Service/Method` command.
+- **Exact `Line X, Col Y` error diagnostics.** Reports precise line and column coordinates for missing semicolons, unterminated block comments, invalid field numbers, or unclosed braces without catastrophic regex backtracking.
+- **URL-hash sharing and tool chaining.** Compresses schema and options into `#s=...` fragments and chains directly into [JSON Formatter & Validator](/tools/json-formatter/).
+
+## One technical lesson: `oneof` mutual exclusion vs. schema exploration
+
+Early prototypes of `.proto` sample generators emit every field inside a `message`, including every member of a `oneof` block. That looks convenient as a visual reference, but the moment a developer pastes that JSON into Postman gRPC or `grpcurl`, `protojson.Unmarshal` rejects it because a `oneof` can only carry one active field.
+
+Separating `oneofMode` into `"first"` (default, valid wire payload) and `"all"` (with an explicit inline warning banner) keeps the default output immediately runnable against a live gRPC server while still letting engineers inspect every branch when needed.
+
+## Guides shipped alongside it
+
+- [Generating Valid Sample JSON Payloads from .proto Files for gRPC Testing](/blog/generate-sample-json-from-proto-files/) — canonical Proto3 JSON rules, `json_name` overrides, `oneof` safety, and recursive depth bounds.
+- [Proto3 JSON Mapping Rules: Timestamps, Enums, and Int64 Strings Explained](/blog/proto3-json-mapping-timestamps-enums-int64/) — full scalar, enum, map, and Well-Known Type conversion table.
+- [Testing gRPC Services with Postman and grpcurl Using Generated JSON](/blog/test-grpc-services-postman-grpcurl-json/) — copy-paste `grpcurl` template, reflectionless `-proto` workflow, and troubleshooting guide.
+
+## Progress
+
+15 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.
