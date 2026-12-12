@@ -1,0 +1,38 @@
+---
+title: "Tool #15 / 100: YAML Frontmatter to JSON Converter"
+description: "Ship log for Tool #15: a dependency-free frontmatter parser that converts one or many Markdown YAML blocks into JSON with exact line and column errors."
+pubDate: 2026-12-12
+author: kabir-nair
+toolNumber: 15
+relatedTools: ["yaml-frontmatter-to-json", "json-formatter", "json-to-zod"]
+---
+
+Tool #15 is live: [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/).
+
+Every static site author has opened a Markdown file, changed one frontmatter key, and watched the build fail on a tab character. Online YAML-to-JSON converters exist, but they usually accept raw YAML only, stop at the first file, and report errors as a `YAMLException` with no useful position.
+
+## What shipped
+
+The converter extracts the frontmatter between `---` delimiters and maps it to JSON with a parser written from scratch — no YAML package, no network call, no bundle bloat.
+
+- **One file or a batch.** Pasting several Markdown files returns a single JSON array with one object per file, in paste order. Include the Markdown body as an extra field when the JSON feeds a search index.
+- **Block scalars, flow collections, and lists of maps.** Literal `|`, folded `>`, chomping indicators, `tags: [a, b]`, nested objects, and `- platform: github` sequences all convert correctly, which is where most hand-rolled frontmatter parsers give up.
+- **Exact line and column errors.** Duplicate keys, tab indentation, unquoted colons, unterminated quotes, and missing closing delimiters report the line and column of the block, not just a generic failure.
+- **Dates stay strings.** `pubDate: 2026-12-12` becomes `"pubDate": "2026-12-12"`, not a UTC timestamp that renders as the previous day in western timezones.
+- **Local only.** Parsing runs in the tab. The share link stores compressed state in the URL hash, which the browser never sends to a server.
+
+## The lesson: splitting documents is a guess, so make the guess explicit
+
+Finding the first `---` block is easy. Finding where the second file starts is not, because a Markdown body can contain a `---` horizontal rule, and YAML itself uses `---` as a document separator. Three different roles, identical text.
+
+My first version treated every `---` line after a closed block as a new document. The sample fixture exposed the bug immediately: a horizontal rule followed by another delimiter produced an empty `{}` record and swallowed the real second post.
+
+The fix is a rule you can explain: a `---` line starts a new document only when the next non-blank line is a `key:` mapping entry. Prose, headings, and code fences never match that pattern, so horizontal rules are ignored. The trade-off is honest — a horizontal rule followed directly by a line like `Note: something` would still be misread as a new record, so the tool tells you that batch input expects each file to begin with a key.
+
+The second lesson was smaller but more important for correctness: YAML 1.1 date casting is lossy for a metadata tool. Parsers that turn `2026-12-12` into a timestamp hand back a date object whose rendered form depends on the reader's timezone. For an audit tool, preserving the literal string is the only truthful behavior, and quoting the value in the FAQ is easier than explaining a timestamp round trip.
+
+## Progress
+
+15 of 100 tools shipped, each with a companion guide and a build log.
+
+Three guides shipped with this tool: auditing Astro and Hugo frontmatter as JSON, building a small client-side search index from frontmatter metadata, and a field guide to the YAML syntax traps that break static site builds.

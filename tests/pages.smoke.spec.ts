@@ -20,6 +20,7 @@ const routes = [
   "/tools/json-api-diff-ignore-keys/",
   "/tools/json-to-zod/",
   "/tools/json-schema-to-ts/",
+  "/tools/yaml-frontmatter-to-json/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -51,6 +52,9 @@ const routes = [
   "/blog/sync-json-schema-to-typescript-types/",
   "/blog/json-schema-oneof-to-typescript-union/",
   "/blog/json-schema-2020-12-typescript-guide/",
+  "/blog/audit-astro-hugo-frontmatter-json/",
+  "/blog/frontmatter-search-index-json/",
+  "/blog/yaml-frontmatter-syntax-traps/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -65,6 +69,7 @@ const routes = [
   "/journey/tool-11-json-api-diff-ignore-keys/",
   "/journey/tool-12-json-to-zod/",
   "/journey/tool-13-json-schema-to-ts/",
+  "/journey/tool-15-yaml-frontmatter-to-json/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -113,6 +118,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-api-diff-ignore-keys/",
       "/tools/json-to-zod/",
       "/tools/json-schema-to-ts/",
+      "/tools/yaml-frontmatter-to-json/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -122,6 +128,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/sync-json-schema-to-typescript-types/",
       "/blog/json-schema-oneof-to-typescript-union/",
       "/blog/json-schema-2020-12-typescript-guide/",
+      "/blog/audit-astro-hugo-frontmatter-json/",
+      "/blog/frontmatter-search-index-json/",
+      "/blog/yaml-frontmatter-syntax-traps/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
