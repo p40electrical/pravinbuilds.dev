@@ -20,3 +20,4 @@ When the user runs `/ship-tool <slug or idea>`:
    - A concise PR summary (PR URL, tool slug, value-add feature, test results).
    - A suggested evergreen `/blog/<slug>` companion tutorial title.
    - Short, non-hype launch drafts for X/Twitter, LinkedIn, and Indie Hackers referencing the live `/tools/<slug>` URL.
+8. **Post-Merge Cleanup:** Once the PR is merged, remove any dedicated worktree (`git worktree remove` + `git worktree prune`), switch the main workspace back to `main` and pull if used directly, and delete the merged local and remote task branch.

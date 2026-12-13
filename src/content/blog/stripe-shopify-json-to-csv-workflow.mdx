@@ -1,0 +1,145 @@
+---
+title: "Converting Stripe and Shopify Nested API Exports for Non-Technical Teams"
+description: "A repeatable no-code workflow for turning Stripe charges and Shopify orders JSON into flat CSV handoffs for finance and operations teams."
+pubDate: 2026-12-10
+author: kabir-nair
+relatedTools: ["nested-json-to-csv", "json-formatter", "json-to-openapi"]
+tags: ["stripe", "shopify", "csv", "operations"]
+howToSteps:
+  - "Download the Stripe or Shopify JSON export and keep the original file as the audit copy."
+  - "Paste the export into the browser flattener; a single data or orders array is unwrapped automatically."
+  - "Explode the line-item array that finance needs, and join secondary refund or fulfillment arrays to avoid a cartesian product."
+  - "Enable the UTF-8 BOM and text guard, then download a CSV with one row per line item."
+  - "Reconcile the control total against the API export, spot-check three rows, and attach a short column dictionary to the handoff."
+faqs:
+  - question: "How do I flatten Stripe charges and line items without Python?"
+    answer: "Paste the Stripe list response into a browser-based JSON-to-CSV flattener. It unwraps the data array, maps customer and metadata objects to dot-notation columns, and turns line items or refunds into child rows. Copy or download the CSV when the record count and control total match the export."
+  - question: "Shopify orders contain line_items and fulfillments. Which one should explode?"
+    answer: "Explode the array that defines the reporting grain. For a product-level sales report that is line_items; for a fulfillment report it may be fulfillments. Do not explode both at once unless you intentionally want the cartesian product, because every fulfillment would repeat against every line item."
+  - question: "Are Stripe amounts in dollars or cents?"
+    answer: "Stripe amount fields are integer minor units: 129900 in USD means 1,299.00, and the same integer in a zero-decimal currency means 129,900. Shopify price fields are usually decimal strings such as 1299.50. Keep the currency column and normalize units before summing either export."
+  - question: "Can I share a flattened CSV with a non-technical teammate safely?"
+    answer: "The flattener runs locally, but the CSV still contains whatever customer data the API returned. Remove or mask emails, phone numbers, addresses, and internal metadata before sharing, and never export or paste a secret API key. The tool only needs the response body, not credentials."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+An operations analyst should not need a Python environment to turn a Stripe or Shopify export into a finance-ready sheet. The repeated work is structural: unwrap the API list, keep the parent fields, explode the line items, and preserve IDs and accents when the CSV reaches Excel.
+
+> A repeatable no-code workflow is to download the JSON response, paste it into a browser flattener that unwraps the `data` or `orders` array, explode the line-item array into child rows, join secondary arrays, and export a UTF-8 CSV with Excel guards. The JSON stays in the browser tab, so the analyst can hand off a flat file without installing pandas or uploading customer data.
+
+<ToolCallout slug="nested-json-to-csv" />
+
+## What Stripe and Shopify actually return
+
+Both platforms return a wrapper object around a list, but the useful fields sit at different depths.
+
+| Export | Top-level shape | Object fields | Array fields | Recommended grain |
+| --- | --- | --- | --- | --- |
+| Stripe charges list | `{ "data": [...] }` | `customer`, `billing_details`, `metadata` | `refunds`, `payment_method_details` | One row per charge or refund |
+| Stripe invoices | `{ "data": [...] }` | `customer`, `subscription_details` | `lines.data`, `discounts` | One row per invoice line |
+| Shopify orders | `{ "orders": [...] }` | `customer`, `shipping_address`, `billing_address` | `line_items`, `fulfillments`, `refunds` | One row per order line |
+| Shopify products | `{ "products": [...] }` | `seo`, `featured_image` | `variants`, `images` | One row per variant |
+
+The wrapper is not the report. A 500-charge Stripe response is not 500 useful rows if each charge has three refunds; you have to choose whether the report grain is the charge or the refund.
+
+## Mapping the fields a finance team asks for
+
+A generic “flatten everything” export creates hundreds of columns and no shared vocabulary. A better handoff starts from the questions the receiving team asks.
+
+| Question from finance or ops | Stripe path | Shopify path | Column after flattening |
+| --- | --- | --- | --- |
+| Who paid? | `customer.email` | `customer.email` | `customer.email` |
+| What was bought? | `lines.data.description` | `line_items.title` | `line_items.title` |
+| How many? | `lines.data.quantity` | `line_items.quantity` | `line_items.quantity` |
+| What did it cost? | `amount` | `line_items.price` | `amount` or `line_items.price` |
+| What currency? | `currency` | `currency` | `currency` |
+| Which internal order? | `metadata.order_id` | `note_attributes` | `metadata.order_id` |
+
+Stripe `metadata` is where teams put their own order IDs, cost centres, and channel tags. Because metadata keys vary by integration, the flattened export may have `metadata.order_id` on some rows and no value on others. That is a schema-drift signal, not a flattening bug.
+
+## A six-step handoff that does not require a script
+
+1. **Download the response, not the dashboard screenshot.** Save the JSON body from the API, a Stripe export, or a Shopify app export. Keep it as the audit copy.
+2. **Paste it into the flattener.** A single `data` or `orders` array is unwrapped automatically; a multi-array object is left intact so you can choose.
+3. **Pick the reporting grain.** Explode `line_items` for product-level sales, or `refunds` for a refund report. Join the other array rather than exploding both.
+4. **Check the record-to-row count.** Two orders with three total line items should produce three rows. If you see six, a sibling array is multiplying the output.
+5. **Apply Excel guards.** Enable the UTF-8 BOM for international names and the text guard for IDs that start with zero or run past 15 digits.
+6. **Reconcile before sharing.** Sum the amount column and compare it with the API total, then spot-check one parent row, one child row, and one empty-array row.
+
+The reconciliation step is what turns a CSV into a trustworthy handoff. It also catches a wrong grain before someone builds a dashboard on it.
+
+## Stripe amounts are minor units; Shopify prices are strings
+
+This is the most common source of a 100x error in a finance spreadsheet.
+
+Stripe reports `amount` as an integer in the currency's smallest unit. A USD charge of `129900` is 1,299.00, but a zero-decimal currency such as JPY uses the same integer as 129,900. Shopify's `price` and `total_price` fields are usually decimal strings such as `"1299.50"`.
+
+| Platform | Example value | Meaning | Safe transformation |
+| --- | --- | --- | --- |
+| Stripe USD | `129900` | 1,299.00 USD | Divide by 100 in a separate amount column |
+| Stripe JPY | `129900` | 129,900 JPY | Do not divide by 100 |
+| Shopify | `"1299.50"` | 1,299.50 in the order currency | Parse as decimal, not integer |
+
+Keep the currency column in the CSV and document the unit in the column dictionary. A formula that blindly divides every amount by 100 will be wrong for zero-decimal currencies.
+
+## Three edge cases in real exports
+
+### 1. Metadata keys that appear on only some rows
+
+Stripe metadata is a free-form object. One charge may have `metadata.order_id`, `metadata.channel`, and `metadata.cost_center`; the next may have only one of them. The flattener unions the keys into columns and leaves blanks where a row did not have that key.
+
+That is the correct table shape, but it complicates a pivot table. Decide which metadata keys are contractual and which are optional, then document the difference.
+
+### 2. Line items and fulfillments are sibling arrays
+
+A Shopify order can have three line items and two fulfillments. Exploding both arrays produces six rows, with each fulfillment repeated against every line item. The row count is mathematically correct but the report grain is not.
+
+Explode `line_items` for a sales report. Join `fulfillments` into one cell, or run a second pass with `fulfillments` as the primary array. One report, one grain.
+
+### 3. Customer data and secrets
+
+A response body can contain emails, phone numbers, shipping addresses, and internal notes. The flattener processes the payload locally, but the resulting CSV is still sensitive. Mask or remove PII before sending it to a wider channel.
+
+Never paste a secret API key into any converter. The tool only needs the JSON response, not the credentials that produced it.
+
+## No-code tool versus pandas versus Power Query
+
+| Approach | Setup | Repeatable | Array control | Data leaves the machine | Best for |
+| --- | --- | --- | --- | --- | --- |
+| Browser flattener | None | Manual but consistent | Explode, join, or JSON per export | No, processing stays in the tab | One-off ops handoffs |
+| pandas `json_normalize` | Python environment | Scriptable | Code-level, easy to get wrong | Depends on the notebook | Recurring pipelines |
+| Excel Power Query | Excel desktop | Strong after setup | Requires transform steps | Depends on the connector | Teams already in Excel |
+| Dashboard connector | Vendor setup | Strong | Limited | Usually yes | Ongoing BI, not one-off CSV |
+
+The browser option wins when the analyst has a file, a deadline, and no engineering ticket. A script wins when the same export runs every night. Power Query wins when the team already lives in Excel and can save the query.
+
+## What to include in the handoff
+
+- The CSV itself, named with the export date and grain, such as `stripe-charges-2026-12-10.csv`.
+- The original JSON or a hash of it for audit.
+- A column dictionary with the source path for each column.
+- The record count, row count, and control total.
+- A note about which array was exploded and which arrays were joined.
+- The Excel guards that were enabled.
+
+That package answers the first three questions a reviewer will ask: where did this row come from, why is the count different, and why does this ID show an apostrophe?
+
+If you are still choosing between dot notation and row explosion, the [nested JSON flattening guide](/blog/flatten-nested-json-to-excel-csv/) has the decision table. For the Excel-side byte fixes, read [UTF-8 BOM and leading zero issues](/blog/excel-csv-utf8-bom-leading-zeros/).
+
+## Frequently asked questions
+
+### How do I flatten Stripe charges and line items without Python?
+
+Paste the Stripe list response into a browser-based JSON-to-CSV flattener. It unwraps the `data` array, maps `customer` and `metadata` objects to dot-notation columns, and turns line items or refunds into child rows. Copy or download the CSV when the record count and control total match the export.
+
+### Shopify orders contain line_items and fulfillments. Which one should explode?
+
+Explode the array that defines the reporting grain. For a product-level sales report that is `line_items`; for a fulfillment report it may be `fulfillments`. Do not explode both at once unless you intentionally want the cartesian product, because every fulfillment would repeat against every line item.
+
+### Are Stripe amounts in dollars or cents?
+
+Stripe `amount` fields are integer minor units: `129900` in USD means 1,299.00, and the same integer in a zero-decimal currency means 129,900. Shopify `price` fields are usually decimal strings such as `1299.50`. Keep the currency column and normalize units before summing either export.
+
+### Can I share a flattened CSV with a non-technical teammate safely?
+
+The flattener runs locally, but the CSV still contains whatever customer data the API returned. Remove or mask emails, phone numbers, addresses, and internal metadata before sharing, and never export or paste a secret API key. The tool only needs the response body, not credentials.

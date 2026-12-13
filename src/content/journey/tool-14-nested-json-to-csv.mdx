@@ -1,0 +1,43 @@
+---
+title: "Tool #14 / 100: Nested JSON to Excel-Ready CSV Flattener"
+description: "Ship log for Tool #14: turning nested API JSON into Excel-ready CSV with row explosion, dot-notation columns, BOM, and formula-safe cells."
+pubDate: 2026-12-10
+author: kabir-nair
+toolNumber: 14
+relatedTools: ["nested-json-to-csv", "json-formatter", "json-to-openapi"]
+---
+
+Tool #14 is live: [Nested JSON to Excel-Ready CSV Flattener](/tools/nested-json-to-csv/).
+
+The seed was a familiar operations request: “the API gives me JSON, finance wants Excel.” Most converters solve the easy half by stringifying nested objects into one ugly cell. This one had to produce a table someone could actually pivot: stable dot-notation columns, one row per line item, and a CSV that opens cleanly on a work laptop.
+
+## What shipped
+
+- **Four input shapes in one pass.** A top-level array, a single object, NDJSON, or a single known wrapper such as `data` or `orders` is detected automatically. Ambiguous objects with two arrays are left intact instead of guessing which one is the report.
+- **Three array strategies.** Object arrays can explode into child rows, join into one cell, or stay as compact JSON. Primitive arrays such as tags use a configurable join delimiter in explode mode.
+- **Column union across records.** Sparse API objects produce one rectangular header, with blanks where a key was absent. Columns can stay in first-seen order or sort A–Z.
+- **Excel byte handling.** UTF-8 BOM, CRLF, RFC 4180 quoting, comma/semicolon/tab delimiters, formula escaping for string cells, and an opt-in text guard for leading-zero and 16+ digit IDs.
+- **A bounded tree walk.** Row explosion and nested array products are capped at 50,000 output rows, 200,000 array branches, 2,000 columns, 2,000,000 cells, and 10 MB of CSV. Hitting a cap returns an actionable error rather than freezing the tab.
+- **Local execution and sharing.** Payloads over 200 KB move to a Web Worker, the URL hash can restore the input and options, and the export never leaves the browser.
+
+## The lesson: a BOM is not a type declaration
+
+The first version treated “Excel-ready” as an encoding problem. Add a UTF-8 BOM, use CRLF, quote fields correctly, and the file should open cleanly. It does decode cleanly. It still mangles the data.
+
+Excel reads the BOM, decides the file is UTF-8, and then independently guesses a type for every cell. An order number stored as the JSON string `"0042"` becomes the number `42`. A 17-digit tracking number loses its tail because Excel keeps about 15 significant digits. A customer note beginning with `=` becomes a formula. None of those outcomes are fixed by the BOM, because the bytes were already correct.
+
+That led to a second layer: cell-level guards that use the original JSON type, not just the rendered text. Leading-zero strings and long digit strings get an apostrophe when the text guard is enabled. Formula-leading strings get an apostrophe when the formula guard is enabled. Real JSON numbers such as `-42` are left alone, because escaping every leading minus would turn a quantity into text.
+
+The honest trade-off is that an apostrophe is visible in the raw CSV and in tools that do not interpret Excel’s text marker. That is why both guards are toggles, not hidden defaults. The tool shows the exact CSV it will download, so an operator can see the apostrophe before sending the file.
+
+The same lesson shaped the row explosion design. A flat table is not just a tree walk; it is a choice about grain. Exploding two sibling arrays multiplies rows, so the UI reports `records → rows` after every run and lets the operator switch the secondary array to Join. The cap is a safety net, not a substitute for that decision.
+
+## Guides shipped alongside it
+
+- [How to flatten deeply nested JSON arrays into clean Excel columns](/blog/flatten-nested-json-to-excel-csv/) — the dot-notation versus row-explosion decision table, a worked 2-order/3-row example, and the sibling-array trap.
+- [Fixing UTF-8 BOM and leading zero issues in Excel](/blog/excel-csv-utf8-bom-leading-zeros/) — the exact bytes, type-inference failures, and formula-escaping rules.
+- [Converting Stripe and Shopify nested API exports for non-technical teams](/blog/stripe-shopify-json-to-csv-workflow/) — a no-code handoff workflow, field mapping, and the minor-units trap.
+
+## Progress
+
+14 of 100 tools shipped, each paired with documentation and a build log. The next data tool can reuse the same flattening core for CSV-to-SQL or a column profiler, but the useful part here was the boundary: a CSV is not a spreadsheet until the receiving application has agreed on types.
