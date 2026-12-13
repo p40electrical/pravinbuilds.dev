@@ -24,6 +24,7 @@ const routes = [
   "/tools/nested-json-to-csv/",
   "/tools/csv-to-sql-insert/",
   "/tools/ndjson-to-json/",
+  "/tools/excel-column-index/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -64,6 +65,9 @@ const routes = [
   "/blog/what-is-ndjson-json-lines-vs-json-array/",
   "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
   "/blog/fix-unexpected-token-json-parse-ndjson/",
+  "/blog/excel-column-letter-to-number-algorithm/",
+  "/blog/google-sheets-column-letter-to-index-apps-script/",
+  "/blog/openpyxl-pandas-column-index-off-by-one/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -81,6 +85,7 @@ const routes = [
   "/journey/tool-14-nested-json-to-csv/",
   "/journey/tool-15-csv-to-sql-insert/",
   "/journey/tool-16-ndjson-to-json/",
+  "/journey/tool-18-excel-column-index/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -133,6 +138,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/category/data/",
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
+      "/tools/excel-column-index/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -151,8 +157,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/what-is-ndjson-json-lines-vs-json-array/",
       "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
       "/blog/fix-unexpected-token-json-parse-ndjson/",
+      "/blog/excel-column-letter-to-number-algorithm/",
+      "/blog/google-sheets-column-letter-to-index-apps-script/",
+      "/blog/openpyxl-pandas-column-index-off-by-one/",
       "/journey/tool-15-csv-to-sql-insert/",
       "/journey/tool-16-ndjson-to-json/",
+      "/journey/tool-18-excel-column-index/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
