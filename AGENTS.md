@@ -75,3 +75,4 @@ Run these commands in order (using `corepack pnpm` if `pnpm` is not on `PATH`) a
 - If blocked or unrecoverable, run:
   `python ops/queue/queue.py release <TOOL_ID> --reason "<SHORT_REASON>"`
 - When running multiple agents concurrently in separate `git worktree` directories, `ops/queue/queue.py` automatically resolves the shared main repo `ops/queue/queue.db` (or set `QUEUE_DB`), and each agent should set a unique `PLAYWRIGHT_PORT` (e.g. `4322`, `4323`, `4324`) when running `pnpm test:e2e`.
+- Backlink targets live in the same database (table `backlinks`, seed file `ops/queue/backlinks.csv`). Open `python ops/queue/queue.py ui` and go to `/backlinks`, or use the `backlink-*` subcommands. See `docs/backlink-tracker.md`.
