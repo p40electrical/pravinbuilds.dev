@@ -10,6 +10,7 @@ const routes = [
   "/tools/category/developer/",
   "/tools/category/api/",
   "/tools/category/data/",
+  "/tools/category/seo/",
   "/tools/curl-to-javascript-fetch/",
   "/tools/har-to-curl/",
   "/tools/json-to-openapi/",
@@ -24,6 +25,7 @@ const routes = [
   "/tools/nested-json-to-csv/",
   "/tools/csv-to-sql-insert/",
   "/tools/ndjson-to-json/",
+  "/tools/xml-sitemap-to-csv/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -64,6 +66,9 @@ const routes = [
   "/blog/what-is-ndjson-json-lines-vs-json-array/",
   "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
   "/blog/fix-unexpected-token-json-parse-ndjson/",
+  "/blog/audit-sitemap-urls-in-spreadsheet/",
+  "/blog/extract-urls-from-sitemap-index/",
+  "/blog/sitemap-lastmod-best-practices/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -81,6 +86,7 @@ const routes = [
   "/journey/tool-14-nested-json-to-csv/",
   "/journey/tool-15-csv-to-sql-insert/",
   "/journey/tool-16-ndjson-to-json/",
+  "/journey/tool-17-xml-sitemap-to-csv/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -133,6 +139,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/category/data/",
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
+      "/tools/xml-sitemap-to-csv/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -151,8 +158,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/what-is-ndjson-json-lines-vs-json-array/",
       "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
       "/blog/fix-unexpected-token-json-parse-ndjson/",
+      "/blog/audit-sitemap-urls-in-spreadsheet/",
+      "/blog/extract-urls-from-sitemap-index/",
+      "/blog/sitemap-lastmod-best-practices/",
       "/journey/tool-15-csv-to-sql-insert/",
       "/journey/tool-16-ndjson-to-json/",
+      "/journey/tool-17-xml-sitemap-to-csv/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
