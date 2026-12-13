@@ -1,0 +1,45 @@
+---
+title: "Tool #17 / 100: XML Sitemap to CSV URL Extractor"
+description: "Ship log for Tool #17: extracting page URLs from sitemap indexes and child files with source labels, lastmod statuses, and a 50,000-URL benchmark."
+pubDate: 2026-12-13
+author: kabir-nair
+toolNumber: 17
+relatedTools: ["xml-sitemap-to-csv", "csv-to-sql-insert", "nested-json-to-csv"]
+---
+
+Tool #17 is live: [XML Sitemap to CSV URL Extractor](/tools/xml-sitemap-to-csv/).
+
+The seed was "convert an XML sitemap to a CSV URL list." That sounds like a find-and-replace exercise until you open a real sitemap set: an index that lists child sitemaps, namespaced tags, entity-encoded query strings, CDATA around non-ASCII paths, duplicates caused by campaign parameters, and `lastmod` values that are missing, timezone-less, or in the future.
+
+## What shipped
+
+- **Index and children in one pass.** The tool accepts a sitemap index plus any number of child `.xml` files. It merges the page URLs, keeps the source file name in the `sitemap` column, and marks each child as loaded or missing so an index-only extraction cannot masquerade as a complete inventory.
+- **A `lastmod` status for every row.** Values are classified as `ok`, `date-only`, `no-timezone`, `invalid`, `future`, or `missing`, with counts for each. That turns a vague freshness concern into a filterable audit column.
+- **Duplicate cleanup that explains itself.** Normalization covers host casing, default ports, query-parameter order, fragments, and common campaign parameters. The duplicate count is reported before the rows are removed, so the cleanup is auditable rather than silent.
+- **Section and depth columns.** The CSV groups URLs by first path segment and counts path depth, which makes a spreadsheet pivot show which directory grew unexpectedly.
+- **A real XML parser, not a regex.** Namespace prefixes, CDATA, entity references, comments, processing instructions, multiple concatenated roots, and UTF-8 BOMs all parse. Malformed input returns a line and column instead of a generic failure.
+- **Local processing and sharing.** Files are read with the browser's File API, inputs above 200 KB move to a Web Worker, and the URL hash can restore the input and options without a server round trip.
+
+## The lesson: a textarea full of sitemaps is not one XML document
+
+The obvious implementation is `new DOMParser().parseFromString(input, "application/xml")`. It is the right answer for one well-formed file, and the wrong answer for this tool's actual input.
+
+The first problem is batch input. A sitemap index and its children are separate XML documents. Concatenating them produces multiple root elements, which is invalid XML by definition, so `DOMParser` returns a parser error and no usable rows. I could parse each file separately and merge the results in the UI, but then pasted input loses the file boundaries, and the source column has nothing reliable to point at.
+
+The second problem is error quality. Browser XML parser errors are inconsistent across engines and do not reliably expose the line and column of the first failure. For a tool whose selling point is an audit trail, "This document is invalid" is not enough. The user needs `Line 412, column 9: expected </url>` against the exact file they pasted.
+
+So the parser is a small state machine that walks the string once. It tracks a stack of open elements, a current `url` or `sitemap` entry, and the active text field. It resolves the five XML entities plus numeric character references, keeps CDATA separate from entity decoding, and converts a byte offset to a line and column through a precomputed line-start index. Comments double as file markers: the UI writes `<!-- sitemap-file: name.xml -->` before each upload, and the parser uses that marker as the source name for the following root.
+
+That design has its own pitfalls. The first version appended decoded text to `field.value` inside a closure, which TypeScript narrowed to `never` after an assignment; the fix was a pair of explicit helper functions. The first benchmark also allocated a second `URL` object for every row just to build a dedupe key, which doubled the work on a 50,000-URL file. Skipping the key allocation when a URL has no query string or fragment brought the run down without changing behavior.
+
+The honest trade-off: this is not a general XML parser. It understands the sitemap vocabulary, rejects `DOCTYPE` declarations, and refuses to guess at arbitrary schemas. That limitation is deliberate. A sitemap converter should parse sitemaps, not become an XML engine with an attack surface.
+
+## Verification
+
+The 50,000-URL, 7.08 MB fixture parsed in about 3.8 seconds in the Vitest environment and produced a 5.20 MB CSV. Thirteen unit tests cover the sample index and children, namespaces, CDATA, entities, malformed and unclosed tags, non-sitemap input, every `lastmod` status, duplicate normalization, CSV escaping, concatenated roots, Unicode paths, and the 10,000-URL path. The page was checked with Biome, `astro check`, the full Vitest suite, a production build, the SEO verifier, the cadence gate, and Playwright at desktop and 375 px widths.
+
+## Progress
+
+17 of 100 tools shipped, each paired with a guide and a build log.
+
+Three guides shipped with it: [auditing indexed pages with a sitemap CSV](/blog/audit-sitemap-urls-in-spreadsheet/), [extracting URLs from nested sitemap indexes for migration mapping](/blog/extract-urls-from-sitemap-index/), and [checking missing lastmod dates and orphan pages](/blog/sitemap-lastmod-best-practices/).
