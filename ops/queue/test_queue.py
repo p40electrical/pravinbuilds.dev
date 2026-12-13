@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import http.client
 import http.server
 import json
 import os
@@ -14,8 +15,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 QUEUE_DIR = Path(__file__).resolve().parent
@@ -31,6 +30,44 @@ def run_cli(db_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run queue.py CLI as a subprocess against db_path."""
     cmd = [sys.executable, str(QUEUE_PY), "--db", str(db_path), *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+class _HttpResponse:
+    """Small response shim so tests can keep their `with ... as resp` blocks."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_HttpResponse":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+
+def http_request(
+    port: int,
+    path: str,
+    *,
+    method: str = "GET",
+    payload: bytes | None = None,
+) -> _HttpResponse:
+    """Send one request to the local handler on 127.0.0.1 with http.client.
+
+    http.client parses no URL scheme and dials one fixed host, so a path built
+    from a variable cannot reach file:// or another origin.
+    """
+    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        return _HttpResponse(resp.status, resp.read())
+    finally:
+        conn.close()
 
 
 class TestQueueCLI(unittest.TestCase):
@@ -249,12 +286,12 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+            with http_request(port, "/") as resp:
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
                 self.assertIn("Solo Tools Queue Monitor", html)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with http_request(port, "/api/state") as resp:
                 self.assertEqual(resp.status, 200)
                 state = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(state["summary"]["total"], 100)
@@ -262,13 +299,12 @@ class TestQueueCLI(unittest.TestCase):
                 self.assertEqual(len(state["tools"]), 100)
                 self.assertEqual(len(state["tools"][0]["blogs"]), 3)
 
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/release/T002",
+            with http_request(
+                port,
+                "/api/release/T002",
                 method="POST",
-                data=b'{"reason":"test release"}',
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req) as resp:
+                payload=b'{"reason":"test release"}',
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 rel_payload = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(rel_payload["tool"]["status"], "todo")
@@ -347,10 +383,11 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            create_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks",
+            with http_request(
+                port,
+                "/api/tasks",
                 method="POST",
-                data=json.dumps(
+                payload=json.dumps(
                     {
                         "title": "Add keyboard shortcut hint",
                         "task_type": "change",
@@ -359,36 +396,34 @@ class TestQueueCLI(unittest.TestCase):
                         "details": "Show Cmd+Enter hint",
                     }
                 ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(create_req) as resp:
+            ) as resp:
                 self.assertEqual(resp.status, 201)
                 m2 = json.loads(resp.read().decode("utf-8"))["task"]
                 self.assertEqual(m2["task_id"], "M002")
 
-            status_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks/M002/status",
+            with http_request(
+                port,
+                "/api/tasks/M002/status",
                 method="POST",
-                data=b'{"status":"in_progress"}',
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(status_req) as resp:
+                payload=b'{"status":"in_progress"}',
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8"))["task"]["status"],
                     "in_progress",
                 )
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with http_request(port, "/api/state") as resp:
                 state = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(state["summary"]["manual_tasks"]["total"], 2)
                 self.assertEqual(state["summary"]["manual_tasks"]["in_progress"], 1)
                 self.assertEqual(state["summary"]["manual_tasks"]["done"], 1)
 
-            del_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks/M001", method="DELETE"
-            )
-            with urllib.request.urlopen(del_req) as resp:
+            with http_request(
+                port,
+                "/api/tasks/M001",
+                method="DELETE",
+            ) as resp:
                 self.assertEqual(resp.status, 200)
         finally:
             server.shutdown()
@@ -408,27 +443,25 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+            with http_request(port, "/") as resp:
                 html = resp.read().decode("utf-8")
                 self.assertIn("Reusable Prompt Studio", html)
                 self.assertIn("EXACT_ORIGINAL_PROMPT", html)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/agents") as resp:
+            with http_request(port, "/api/agents") as resp:
                 self.assertEqual(resp.status, 200)
                 agents_info = json.loads(resp.read().decode("utf-8"))
                 cli_ids = {c["id"] for c in agents_info["clis"]}
                 self.assertEqual(cli_ids, {"agy", "opencode", "codex", "claude", "gemini"})
                 self.assertGreaterEqual(len(agents_info["worktrees"]), 1)
 
-            bad_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/agents/run",
+            bad_resp = http_request(
+                port,
+                "/api/agents/run",
                 method="POST",
-                data=json.dumps({"agent_cli": "rm-rf", "prompt": "hi"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                payload=json.dumps({"agent_cli": "rm-rf", "prompt": "hi"}).encode("utf-8"),
             )
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_req)
-            self.assertEqual(ctx.exception.code, 400)
+            self.assertEqual(bad_resp.status, 400)
         finally:
             server.shutdown()
             server.server_close()
@@ -506,47 +539,43 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/backlinks") as resp:
+            with http_request(port, "/backlinks") as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertIn("Backlink Tracker", resp.read().decode("utf-8"))
 
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/api/backlinks?status=done"
-            ) as resp:
+            with http_request(port, "/api/backlinks?status=done") as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(len(payload["backlinks"]), 1)
                 self.assertIn("tool-directory", payload["categories"])
 
-            status_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks/{bid}",
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}",
                 method="POST",
-                data=b'{"status":"skipped"}',
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(status_req) as resp:
+                payload=b'{"status":"skipped"}',
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8"))["backlink"]["status"],
                     "skipped",
                 )
 
-            create_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks",
+            with http_request(
+                port,
+                "/api/backlinks",
                 method="POST",
-                data=json.dumps(
+                payload=json.dumps(
                     {"site_name": "API Dir", "url": "https://api.example.com/"}
                 ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(create_req) as resp:
+            ) as resp:
                 self.assertEqual(resp.status, 201)
                 api_created = json.loads(resp.read().decode("utf-8"))["backlink"]
 
-            del_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks/{api_created['backlink_id']}",
+            with http_request(
+                port,
+                f"/api/backlinks/{api_created['backlink_id']}",
                 method="DELETE",
-            )
-            with urllib.request.urlopen(del_req) as resp:
+            ) as resp:
                 self.assertEqual(resp.status, 200)
         finally:
             server.shutdown()
@@ -630,47 +659,43 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/backlinks") as resp:
+            with http_request(port, "/backlinks") as resp:
                 html = resp.read().decode("utf-8")
                 self.assertIn("Posts on this site", html)
 
-            with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/api/backlinks?search=First%20listing%20(edited)"
-            ) as resp:
+            with http_request(port, "/api/backlinks?search=First%20listing%20(edited)") as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(len(payload["backlinks"]), 1)
                 self.assertEqual(payload["backlinks"][0]["posts"][0]["title"], "First listing (edited)")
 
-            add_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks/{bid}/posts",
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts",
                 method="POST",
-                data=json.dumps({"title": "Third listing", "status": "in_progress"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(add_req) as resp:
+                payload=json.dumps({"title": "Third listing", "status": "in_progress"}).encode("utf-8"),
+            ) as resp:
                 self.assertEqual(resp.status, 201)
                 p3 = json.loads(resp.read().decode("utf-8"))["post"]
                 self.assertEqual(p3["post_id"], bid + "-P3")
 
-            edit_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks/{bid}/posts/{p3['post_id']}",
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts/{p3['post_id']}",
                 method="POST",
-                data=json.dumps({"notes": "Waiting for review"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(edit_req) as resp:
+                payload=json.dumps({"notes": "Waiting for review"}).encode("utf-8"),
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(json.loads(resp.read().decode("utf-8"))["post"]["notes"], "Waiting for review")
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with http_request(port, "/api/state") as resp:
                 summary = json.loads(resp.read().decode("utf-8"))["summary"]["backlinks"]
                 self.assertEqual(summary["posts"]["total"], 3)
 
-            del_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/backlinks/{bid}/posts/{p1['post_id']}",
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts/{p1['post_id']}",
                 method="DELETE",
-            )
-            with urllib.request.urlopen(del_req) as resp:
+            ) as resp:
                 self.assertEqual(resp.status, 200)
         finally:
             server.shutdown()
