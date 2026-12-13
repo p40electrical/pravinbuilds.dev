@@ -1,0 +1,183 @@
+---
+title: "Mapping Google Sheets Columns to 0-Based Array Indexes in Apps Script"
+description: "Apps Script addresses cells 1-based, arrays 0-based. Get a full A–ZZ reference table, a safe letter-to-index helper, and the getRange patterns that avoid drift."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["excel-column-index", "csv-to-sql-insert", "json-formatter"]
+tags: ["google-sheets", "apps-script", "javascript", "spreadsheets"]
+howToSteps:
+  - "Call sheet.getRange(row, column) with 1-based numbers, because Apps Script and A1 notation both count from 1."
+  - "Convert header names to numbers once with columnToNumber, then reuse the number instead of recomputing A1 notation per row."
+  - "Subtract 1 only when you index a JavaScript array with the column position; never pass the adjusted value back to getRange."
+  - "Check the sheet ceiling: Google Sheets allows 18,278 columns (ZZZ), which is more than Excel's 16,384 (XFD)."
+faqs:
+  - question: "Does Apps Script use 0-based or 1-based columns?"
+    answer: "Every Apps Script grid API is 1-based: getRange(row, column), Range.getColumn(), Range.getLastColumn(), and insertColumnBefore(position) all count A as 1. JavaScript arrays and the values returned by getValues() are 0-based, so a column index you compute must be reduced by 1 before it indexes a row array and never reduced before it goes back into getRange."
+  - question: "How do I convert a letter like AB to a column index in Apps Script?"
+    answer: "Use the bijective base-26 loop: start at 0, then for each character compute n = n * 26 + (charCode - 64). AB gives 28, which is the 1-based column, so the array index is 27. Apps Script has no built-in letter-to-number function, but getRange(\"AB1\") accepts A1 notation directly, so a helper is only needed when you must do arithmetic."
+  - question: "How many columns does Google Sheets support?"
+    answer: "A Google Sheets grid can hold up to 18,278 columns, ending at ZZZ, and 10 million cells in total. That is larger than Excel's 16,384 columns (XFD), so a script that validates against Excel's limit will reject valid Sheets data, and a script that assumes three letters max is safe in both."
+  - question: "Why does my column number look correct but the data is shifted by one?"
+    answer: "The usual cause is mixing the two bases in one expression, such as getRange(row, indexOfHeader) where indexOfHeader came from headers.indexOf(name) and is therefore 0-based. A zero passed to getRange throws, and any other value reads the column to the left of the intended one. Keep one variable per base and name it columnNumber (1-based) or columnIndex (0-based)."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+Apps Script sits between two numbering systems: the grid counts from 1 and JavaScript arrays count from 0. A script that ignores the seam does not fail loudly; it reads the column next to the one you wanted.
+
+> Google Sheets and Apps Script address columns from 1: `getRange(row, column)`, `getColumn()`, and A1 notation all treat A as 1, while JavaScript arrays and `getValues()` rows are 0-based. Convert letters with `n = n * 26 + (charCode − 64)` and subtract 1 only when you index an array. The [Excel Column Letter to Number Converter](/tools/excel-column-index/) shows both numbers for any column, including the A–ZZ range.
+
+<ToolCallout slug="excel-column-index" />
+
+## The two bases, in one table
+
+| API | Counts from | A is | Notes |
+| --- | --- | --- | --- |
+| `sheet.getRange(row, column)` | 1 | 1 | Passing 0 throws "Those rows are out of bounds" |
+| `range.getColumn()` / `getLastColumn()` | 1 | 1 | Returns the grid position, not an array offset |
+| `sheet.getRange("AB1")` | — | — | A1 notation, no arithmetic needed |
+| `values[row][column]` from `getValues()` | 0 | 0 | A plain JavaScript array |
+| `headers.indexOf("Total")` | 0 | — | Returns -1 when the header is missing |
+| `DataFrame` equivalents in Node | 0 | 0 | Positional, like any array library |
+
+The table has one purpose: `getColumn()` is already the number you pass back into `getRange`, and `indexOf` is already the number you use on an array. The only conversion that is ever needed is between a letter and a number, and it is needed once per header, not once per row.
+
+## A–ZZ reference table
+
+Three letters reach 18,278 columns, which is Google Sheets' full grid. This table covers every block from A to ZZ, so any column can be located in two steps: find the block, then count within it.
+
+| Block | First column | Last column | Columns covered |
+| --- | --- | --- | --- |
+| A | A = 1 | A = 1 | 1 |
+| AA–AZ | AA = 27 | AZ = 52 | 26 |
+| BA–BZ | BA = 53 | BZ = 78 | 26 |
+| CA–CZ | CA = 79 | CZ = 104 | 26 |
+| DA–DZ | DA = 105 | DZ = 130 | 26 |
+| EA–EZ | EA = 131 | EZ = 156 | 26 |
+| FA–FZ | FA = 157 | FZ = 182 | 26 |
+| GA–GZ | GA = 183 | GZ = 208 | 26 |
+| HA–HZ | HA = 209 | HZ = 234 | 26 |
+| IA–IZ | IA = 235 | IZ = 260 | 26 |
+| JA–JZ | JA = 261 | JZ = 286 | 26 |
+| KA–KZ | KA = 287 | KZ = 312 | 26 |
+| LA–LZ | LA = 313 | LZ = 338 | 26 |
+| MA–MZ | MA = 339 | MZ = 364 | 26 |
+| NA–NZ | NA = 365 | NZ = 390 | 26 |
+| OA–OZ | OA = 391 | OZ = 416 | 26 |
+| PA–PZ | PA = 417 | PZ = 442 | 26 |
+| QA–QZ | QA = 443 | QZ = 468 | 26 |
+| RA–RZ | RA = 469 | RZ = 494 | 26 |
+| SA–SZ | SA = 495 | SZ = 520 | 26 |
+| TA–TZ | TA = 521 | TZ = 546 | 26 |
+| UA–UZ | UA = 547 | UZ = 572 | 26 |
+| VA–VZ | VA = 573 | VZ = 598 | 26 |
+| WA–WZ | WA = 599 | WZ = 624 | 26 |
+| XA–XZ | XA = 625 | XZ = 650 | 26 |
+| YA–YZ | YA = 651 | YZ = 676 | 26 |
+| ZA–ZZ | ZA = 677 | ZZ = 702 | 26 |
+
+The block arithmetic is worth memorizing because it makes the formula obvious: block `M` starts at `M × 26 + 1` and ends at `M × 26 + 26`, where `M` is the block letter's own value. `ZA` starts at 26 × 26 + 1 = 677, and `ZZ` ends at 702. Excel's last column, XFD, sits inside the XA–XZ block at 16,384, and Sheets continues to ZZZ = 18,278.
+
+## The helper, with the guards that matter
+
+```javascript
+const MAX_COLUMNS = 18278; // ZZZ, the Google Sheets grid limit
+
+function columnToNumber(label) {
+  const text = String(label).trim().toUpperCase();
+  if (!/^[A-Z]{1,3}$/.test(text)) {
+    throw new Error(`Not a column label: ${label}`);
+  }
+  let value = 0;
+  for (const character of text) {
+    value = value * 26 + (character.charCodeAt(0) - 64);
+  }
+  if (value > MAX_COLUMNS) {
+    throw new Error(`Column ${label} is outside the sheet`);
+  }
+  return value; // 1-based, ready for getRange
+}
+
+function numberToColumn(value) {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error("Column numbers start at 1");
+  }
+  let remaining = value;
+  let out = "";
+  while (remaining > 0) {
+    const digit = (remaining - 1) % 26;
+    out = String.fromCharCode(65 + digit) + out;
+    remaining = Math.floor((remaining - 1) / 26);
+  }
+  return out;
+}
+```
+
+Three details in that code are not decoration:
+
+- **The regex rejects four letters.** `AAAA` has a base-26 answer but no cell, and Apps Script would throw later with a message that points at the wrong line.
+- **The `-1` appears twice in the reverse loop.** Drop it from either place and every multiple of 26 converts wrong.
+- **The limits are named constants.** Excel and Sheets disagree about the last column, so a hardcoded `16384` is a bug waiting for a spreadsheet that is not Excel.
+
+## Three patterns that remove the drift
+
+### 1. Resolve header letters once, then work in numbers
+
+```javascript
+const sheet = SpreadsheetApp.getActiveSheet();
+const values = sheet.getValues();
+const headers = values[0];
+const columnNumber = headers.indexOf("Revenue") + 1; // 1-based, ready for getRange
+if (columnNumber === 0) throw new Error("Revenue column not found");
+
+for (let row = 2; row <= values.length; row += 1) {
+  const cell = sheet.getRange(row, columnNumber);
+  cell.setNote(`Checked ${new Date().toISOString().slice(0, 10)}`);
+}
+```
+
+Reading `getRange` inside the loop is slow for large sheets. Batch it instead: build one range with `getRange(2, columnNumber, values.length - 1, 1)` and call `getValues()` or `setValues()` once.
+
+### 2. Keep the A1 string when you only need one cell
+
+`sheet.getRange("AB12")` is clearer than `sheet.getRange(12, 28)`, and it cannot drift when someone inserts a column above it. Reach for numbers when you are looping or computing an offset, and for A1 notation when the position is fixed in the script.
+
+### 3. Name the base in the variable
+
+`const index = 27` tells a reader nothing. `const columnIndex = 27` (0-based) and `const columnNumber = 28` (1-based) make the mistake visible in review. A lint rule cannot enforce that, but a naming convention survives a refactor.
+
+## Where the off-by-one actually shows up
+
+- **`getRange(row, headers.indexOf(name))`** passes 0 for the first column, which throws. Add 1, or use `sheet.getRange("A1")`.
+- **`values.map(row => row[columnNumber])`** uses a 1-based number on a 0-based array, so every value is read one column to the right and the last column is `undefined`.
+- **`insertColumnBefore(columnNumber)`** with a 0-based value inserts before the wrong column, silently shifting a header block.
+- **`getLastColumn() - 1`** intended as "the second to last column" is correct only because both sides are 1-based; mixing in a 0-based `length` gives one column too many.
+
+The fix is the same in every case: convert once at the boundary, then keep a single base inside your own code.
+
+## Verifying a conversion
+
+Check three landmarks before trusting any helper: `A` is 1, `Z` is 26, and `AA` is 27. If `Z` returns 25, the implementation treats `A` as 0 and every multiple of 26 is wrong. If `AA` returns 26, it subtracted 1 twice. The [converter](/tools/excel-column-index/) shows both bases side by side for a whole list at once, which is faster than adding `Logger.log` calls to a live script.
+
+## Frequently asked questions
+
+### Does Apps Script use 0-based or 1-based columns?
+
+Every Apps Script grid API is 1-based: `getRange(row, column)`, `Range.getColumn()`, `Range.getLastColumn()`, and `insertColumnBefore(position)` all count A as 1. JavaScript arrays and the values returned by `getValues()` are 0-based, so a column index you compute must be reduced by 1 before it indexes a row array and never reduced before it goes back into `getRange`.
+
+### How do I convert a letter like AB to a column index in Apps Script?
+
+Use the bijective base-26 loop: start at 0, then for each character compute `n = n * 26 + (charCode - 64)`. AB gives 28, which is the 1-based column, so the array index is 27. Apps Script has no built-in letter-to-number function, but `getRange("AB1")` accepts A1 notation directly, so a helper is only needed when you must do arithmetic.
+
+### How many columns does Google Sheets support?
+
+A Google Sheets grid can hold up to 18,278 columns, ending at ZZZ, and 10 million cells in total. That is larger than Excel's 16,384 columns (XFD), so a script that validates against Excel's limit will reject valid Sheets data, and a script that assumes three letters max is safe in both.
+
+### Why does my column number look correct but the data is shifted by one?
+
+The usual cause is mixing the two bases in one expression, such as `getRange(row, indexOfHeader)` where `indexOfHeader` came from `headers.indexOf(name)` and is therefore 0-based. A zero passed to `getRange` throws, and any other value reads the column to the left of the intended one. Keep one variable per base and name it `columnNumber` (1-based) or `columnIndex` (0-based).
+
+## Next steps
+
+The same mismatch appears outside Sheets. [The off-by-one field guide for openpyxl and pandas](/blog/openpyxl-pandas-column-index-off-by-one/) compares library bases in one table, and [how bijective base-26 numbering works](/blog/excel-column-letter-to-number-algorithm/) explains why `Z` is 26 and not 25. When the sheet data leaves the grid, the [CSV to SQL INSERT generator](/tools/csv-to-sql-insert/) converts rows without hand-escaping them.
