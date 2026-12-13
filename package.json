@@ -20,12 +20,12 @@
     "deploy": "pnpm build && wrangler deploy"
   },
   "dependencies": {
-    "@astrojs/mdx": "^8.1.6",
-    "@astrojs/react": "^7.1.9",
+    "@astrojs/mdx": "^8.2.0",
+    "@astrojs/react": "^7.1.10",
     "@astrojs/sitemap": "^3.7.7",
     "@tailwindcss/vite": "^4.0.0",
     "@vite-pwa/astro": "^2.0.5",
-    "astro": "^7.4.14",
+    "astro": "^7.5.0",
     "cmdk": "^1.0.4",
     "lucide-react": "^1.87.0",
     "posthog-js": "^1.215.0",
