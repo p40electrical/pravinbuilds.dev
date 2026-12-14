@@ -1,10 +1,11 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Download, Settings2, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type AdditionalPropertiesMode,
   type AllOfMode,
+  convertJsonSchemaToTs,
   DEFAULT_OPTIONS,
   type DeclarationStyle,
   type JsonSchemaToTsOptions,
@@ -13,7 +14,6 @@ import {
   SAMPLE_INPUT,
   type SchemaConversionStats,
   type UnknownType,
-  convertJsonSchemaToTs,
 } from "./logic";
 import { meta } from "./meta";
 import type { JsonSchemaWorkerResponse } from "./worker";

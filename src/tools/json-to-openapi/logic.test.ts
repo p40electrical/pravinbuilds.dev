@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  type JsonSchemaNode,
-  type OpenApiBuildOptions,
-  SAMPLE_INPUT,
   buildSpecText,
   generateOpenApiSpec,
   inferSchema,
+  type JsonSchemaNode,
+  type OpenApiBuildOptions,
   parseJsonSamples,
+  SAMPLE_INPUT,
   toYaml,
 } from "./logic";
 

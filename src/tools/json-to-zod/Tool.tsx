@@ -1,16 +1,16 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, Settings2, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_OPTIONS,
+  generateZodSchema,
   type JsonToZodOptions,
   type JsonToZodResult,
   type ObjectStrictness,
   SAMPLE_INPUT,
   type ZodGenerationStats,
   type ZodVersion,
-  generateZodSchema,
 } from "./logic";
 import { meta } from "./meta";
 import type { ZodWorkerResponse } from "./worker";

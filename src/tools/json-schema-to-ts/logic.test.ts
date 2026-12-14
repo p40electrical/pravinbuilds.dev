@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_SCHEMA_DEPTH, SAMPLE_INPUT, convertJsonSchemaToTs } from "./logic";
+import { convertJsonSchemaToTs, MAX_SCHEMA_DEPTH, SAMPLE_INPUT } from "./logic";
 
 describe("convertJsonSchemaToTs", () => {
   it("converts the Draft 2020-12 sample schema with $defs, oneOf, allOf, prefixItems, and recursive refs", () => {

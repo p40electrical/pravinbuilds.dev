@@ -1,7 +1,3 @@
-import { trackToolAction } from "@/lib/analytics";
-import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
-import { sendToTool } from "@/lib/share-state";
-import type { ToolExecution } from "@/lib/tools-loader";
 import {
   AlertCircle,
   ArrowRight,
@@ -16,6 +12,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { trackToolAction } from "@/lib/analytics";
+import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
+import { sendToTool } from "@/lib/share-state";
+import type { ToolExecution } from "@/lib/tools-loader";
 
 interface ToolWorkspaceProps {
   slug: string;

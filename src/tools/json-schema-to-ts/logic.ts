@@ -230,7 +230,7 @@ const TS_RESERVED_WORDS = new Set([
 ]);
 
 function hasOwn(target: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(target, key);
+  return Object.hasOwn(target, key);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -691,7 +691,7 @@ function tryMergeAllOfSchemas(
 ): { mergedSchema: Record<string, unknown> } | null {
   const mergedProps: Record<string, unknown> = {};
   const mergedRequired = new Set<string>();
-  let additionalProps: unknown = undefined;
+  let additionalProps: unknown;
   let sawObjectShape = false;
 
   const unwrap = (item: unknown, localDepth: number, seenRefs: Set<string>): unknown => {

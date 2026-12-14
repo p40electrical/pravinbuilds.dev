@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_DIFF_OPTIONS,
-  type JsonObject,
-  type JsonValue,
-  SAMPLE_LEFT,
-  SAMPLE_RIGHT,
   buildCsvReport,
   buildJsonReport,
   buildTextReport,
+  DEFAULT_DIFF_OPTIONS,
   diffJson,
   globMatch,
+  type JsonObject,
+  type JsonValue,
   parseIgnorePatterns,
   parseJsonDocument,
+  SAMPLE_LEFT,
+  SAMPLE_RIGHT,
 } from "./logic";
 
 function parseBoth(left: string, right: string): { left: JsonValue; right: JsonValue } {

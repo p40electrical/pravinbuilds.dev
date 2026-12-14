@@ -1,7 +1,7 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, Settings2, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ArrayStrategy,
   type CsvDelimiter,
@@ -9,8 +9,8 @@ import {
   type FlattenOptions,
   type FlattenResult,
   type FlattenStats,
-  SAMPLE_INPUT,
   flattenJsonToCsv,
+  SAMPLE_INPUT,
 } from "./logic";
 import { meta } from "./meta";
 import type { NestedJsonWorkerResponse } from "./worker";

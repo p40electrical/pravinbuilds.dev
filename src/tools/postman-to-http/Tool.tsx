@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, FileCode, Info, ShieldAlert, Upload } from "lucide-react";
 import {
   type ChangeEvent,
@@ -10,13 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
-  type ConvertOptions,
   type ConvertedFile,
+  type ConvertOptions,
+  convertCollection,
   DEFAULT_OPTIONS,
   SAMPLE_COLLECTION,
   SAMPLE_ENVIRONMENT,
-  convertCollection,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -170,7 +170,8 @@ export default function Tool() {
       }
     >
       <div className="flex min-w-0 flex-col gap-4">
-        <div
+        <section
+          aria-label="Postman collection drop zone"
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragging(true);
@@ -226,7 +227,7 @@ export default function Tool() {
             Disabled query parameters and headers are dropped, and every drop is listed in the
             report.
           </p>
-        </div>
+        </section>
 
         <div className="ph-no-capture flex min-w-0 flex-col gap-2" data-ph-no-capture>
           <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">

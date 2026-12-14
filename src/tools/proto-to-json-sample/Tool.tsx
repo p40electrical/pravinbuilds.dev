@@ -1,10 +1,11 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Check, Copy, Download, Terminal, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_OPTIONS,
   type FieldNamingMode,
+  generateProtoSampleJson,
   type OneofMode,
   type ProtoConversionStats,
   type ProtoRpcSummary,
@@ -12,7 +13,6 @@ import {
   type ProtoToJsonResult,
   SAMPLE_PROTO,
   type ValueStyle,
-  generateProtoSampleJson,
 } from "./logic";
 import { meta } from "./meta";
 import type { ProtoWorkerResponse } from "./worker";

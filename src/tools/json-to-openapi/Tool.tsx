@@ -1,14 +1,14 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Code2, Download, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
+  buildSpecText,
   HTTP_METHODS,
   type HttpMethod,
   type OutputFormat,
   SAMPLE_INPUT,
   type SpecStats,
-  buildSpecText,
 } from "./logic";
 import { meta } from "./meta";
 

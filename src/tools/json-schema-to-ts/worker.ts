@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 import {
+  convertJsonSchemaToTs,
   type JsonSchemaToTsOptions,
   type JsonSchemaToTsResult,
-  convertJsonSchemaToTs,
 } from "./logic";
 
 export interface JsonSchemaWorkerRequest {
