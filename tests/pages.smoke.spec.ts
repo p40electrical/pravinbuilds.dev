@@ -72,7 +72,6 @@ const routes = [
   "/blog/audit-astro-hugo-frontmatter-json/",
   "/blog/frontmatter-search-index-json/",
   "/blog/yaml-frontmatter-syntax-traps/",
-  "/journey/tool-18-yaml-frontmatter-to-json/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
