@@ -17,6 +17,7 @@
     "test:seo": "node scripts/verify-seo.mjs",
     "seo:cadence": "node scripts/seo-cadence.mjs",
     "test:e2e": "playwright test",
+    "mcp:stdio": "node packages/mcp-stdio/server.mjs",
     "deploy": "pnpm build && wrangler deploy"
   },
   "dependencies": {
