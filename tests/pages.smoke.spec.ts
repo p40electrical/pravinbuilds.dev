@@ -24,6 +24,7 @@ const routes = [
   "/tools/nested-json-to-csv/",
   "/tools/csv-to-sql-insert/",
   "/tools/ndjson-to-json/",
+  "/tools/proto-to-json-sample/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -64,6 +65,9 @@ const routes = [
   "/blog/what-is-ndjson-json-lines-vs-json-array/",
   "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
   "/blog/fix-unexpected-token-json-parse-ndjson/",
+  "/blog/generate-sample-json-from-proto-files/",
+  "/blog/proto3-json-mapping-timestamps-enums-int64/",
+  "/blog/test-grpc-services-postman-grpcurl-json/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -81,6 +85,7 @@ const routes = [
   "/journey/tool-14-nested-json-to-csv/",
   "/journey/tool-15-csv-to-sql-insert/",
   "/journey/tool-16-ndjson-to-json/",
+  "/journey/tool-17-proto-to-json-sample/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -130,6 +135,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/json-to-zod/",
       "/tools/json-schema-to-ts/",
       "/tools/nested-json-to-csv/",
+      "/tools/proto-to-json-sample/",
       "/tools/category/data/",
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
@@ -153,6 +159,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/fix-unexpected-token-json-parse-ndjson/",
       "/journey/tool-15-csv-to-sql-insert/",
       "/journey/tool-16-ndjson-to-json/",
+      "/blog/generate-sample-json-from-proto-files/",
+      "/blog/proto3-json-mapping-timestamps-enums-int64/",
+      "/blog/test-grpc-services-postman-grpcurl-json/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(

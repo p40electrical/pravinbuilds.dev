@@ -1,0 +1,105 @@
+---
+title: "Generating Valid Sample JSON Payloads from .proto Files for gRPC Testing"
+description: "Convert Proto3 and Proto2 .proto messages into valid canonical JSON test payloads with int64 strings, Well-Known Types, and oneof rules in your browser."
+pubDate: 2026-12-12
+author: aarav-mehta
+relatedTools: ["proto-to-json-sample", "json-formatter", "json-schema-to-ts"]
+tags: ["protobuf", "grpc", "json", "microservices"]
+howToSteps:
+  - "Paste your .proto schema or upload a local .proto file into the Protobuf to Sample JSON Generator."
+  - "Select the target message or service RPC method and verify canonical ProtoJSON options such as camelCase naming and quoted int64 strings."
+  - "Copy the generated JSON payload or grpcurl command, or send the JSON directly to JSON Formatter for further inspection."
+faqs:
+  - question: "How do I generate a valid sample JSON payload from a .proto file?"
+    answer: "Paste your .proto schema into a ProtoJSON-aware generator, pick the target request message or RPC method, and map scalar types, enums, and Well-Known Types using canonical Proto3 JSON rules. Remember to quote 64-bit integers as strings and include only one member per oneof group."
+  - question: "Why do generic JSON generators break gRPC server unmarshaling?"
+    answer: "Generic converters often emit numeric int64 values, snake_case field names, or every branch of a oneof block at once. Standard ProtoJSON unmarshalers reject payloads with multiple active oneof fields and lose precision on 64-bit integers above Number.MAX_SAFE_INTEGER."
+  - question: "How should repeated fields, maps, and nested messages appear in sample JSON?"
+    answer: "Repeated fields serialize as JSON arrays, Protobuf maps serialize as JSON objects with stringified keys, and nested messages serialize as nested JSON objects—stopping self-recursive types at a bounded depth."
+  - question: "Does this .proto to JSON tool upload proprietary service schemas?"
+    answer: "No. Parsing, type resolution, and sample JSON generation run locally in your browser tab without sending your .proto files to any external server."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Hand-writing JSON test requests from `.proto` contracts slows down microservices debugging because Protobuf's canonical JSON format (ProtoJSON) differs subtly from standard REST JSON.
+
+> This guide shows how to turn `.proto` definitions into valid gRPC JSON payloads using canonical Proto3 mapping rules. The browser-based `.proto` to Sample JSON Generator parses messages, enums, maps, `oneof` groups, and `google.protobuf.*` Well-Known Types locally inside your tab without uploading your schemas—ideal when testing gRPC services in `grpcurl`, Postman, or integration suites.
+
+<ToolCallout slug="proto-to-json-sample" />
+
+## What makes a .proto JSON payload valid for gRPC?
+
+A JSON payload is valid for `protojson`, `grpc-gateway`, Envoy JSON transcoding, and `grpcurl` only when it follows the Proto3 JSON specification rather than naive object serialization. Every field name defaults to `lowerCamelCase` (unless overridden by `json_name`), `int64` family integers serialize as quoted decimal strings, `bytes` serialize as base64, and `oneof` groups carry at most one populated branch.
+
+| Schema feature | Naive JSON mistake | Canonical Proto3 JSON output | Impact on gRPC unmarshaler |
+| --- | --- | --- | --- |
+| `int64 order_id = 1;` | `{"order_id": 9007199254740993}` | `{"orderId": "9007199254740993"}` | Prevents IEEE-754 float truncation above `2^53 - 1` |
+| `oneof target { ... }` | Emitting both `email` and `phone` | Emitting only one selected branch | Avoids `multiple fields set in oneof` parse failure |
+| `google.protobuf.Timestamp` | `{"seconds": 1734000000}` | `"2026-12-12T10:30:00Z"` | Matches RFC 3339 string expectation |
+| `map<int32, string> labels` | Array of key/value pairs | `{"1": "priority"}` | JSON object keys are always strings in ProtoJSON |
+
+## Three real-world .proto edge cases to handle carefully
+
+### 1. Custom `json_name` overrides and `lowerCamelCase`
+
+Protobuf compilers automatically compute a `json_name` for every field by converting `snake_case` to `lowerCamelCase`. When an API team adds an explicit `[json_name = "customerId"]` or non-standard casing like `[json_name = "x_request_id"]`, ProtoJSON parsers expect that override rather than the derived camelCase name:
+
+```protobuf
+syntax = "proto3";
+
+message AuditEvent {
+  string actor_id = 1 [json_name = "actorUUID"];
+  string source_ip = 2;
+}
+```
+
+In canonical ProtoJSON, the valid sample payload uses `"actorUUID"` for field 1 and `"sourceIp"` for field 2:
+
+```json
+{
+  "actorUUID": "actor_1001",
+  "sourceIp": "sample_source_ip"
+}
+```
+
+### 2. Mutual exclusion inside `oneof` blocks
+
+When inspecting a `.proto` contract, developers often want to see every available field, yet sending two fields from the same `oneof` group causes `protojson.Unmarshal` and `grpcurl` to fail immediately:
+
+```protobuf
+message CreateOrderRequest {
+  string customer_id = 1;
+  oneof fulfillment {
+    string warehouse_code = 10;
+    string drop_ship_url = 11;
+  }
+}
+```
+
+Default to emitting only the first `oneof` member (`"warehouseCode"`) when copying payloads for live gRPC calls, and switch to all-branch mode only when reviewing field coverage.
+
+### 3. Self-recursive message trees
+
+Menu hierarchies, organization charts, and AST nodes frequently reference themselves via `repeated TreeNode children = 3;`. Without a bounded recursion limit, a sample generator will overflow the call stack. Capping recursive expansion at depth 2 or 3 produces a finite, readable payload such as `{"nodeId": "node_1001", "children": []}` at the leaf boundary.
+
+## Next steps in your API testing workflow
+
+Once you generate a sample payload, you can pipe it straight into the [JSON Formatter & Validator](/tools/json-formatter/) to sort keys or inspect byte sizes, check the detailed [Proto3 JSON mapping rules reference](/blog/proto3-json-mapping-timestamps-enums-int64/), or copy the [Postman and grpcurl testing commands](/blog/test-grpc-services-postman-grpcurl-json/).
+
+## Frequently asked questions
+
+### How do I generate a valid sample JSON payload from a .proto file?
+
+Paste your `.proto` schema into the generator, pick the target message or RPC method, and use canonical Proto3 mapping so `lowerCamelCase` keys, quoted 64-bit integers, and single-branch `oneof` fields match what gRPC expects.
+
+### Why do generic JSON generators break gRPC server unmarshaling?
+
+Generic generators treat `int64` as unquoted JavaScript numbers, leave field names in `snake_case`, or populate every `oneof` field simultaneously, all of which trigger unmarshal or precision errors in ProtoJSON decoders.
+
+### How should repeated fields, maps, and nested messages appear in sample JSON?
+
+`repeated` fields serialize as JSON arrays, `map<K, V>` fields serialize as JSON objects with string keys, and nested messages serialize as nested JSON objects bounded by a maximum recursion depth.
+
+### Does this .proto to JSON tool upload proprietary service schemas?
+
+No. Tokenization, message resolution, and JSON generation run locally in your browser tab without transmitting `.proto` definitions to any backend.
