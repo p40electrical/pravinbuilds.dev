@@ -26,6 +26,8 @@ jobs:
           SITE_URL: ${{ vars.SITE_URL }}
           PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
           PUBLIC_POSTHOG_HOST: ${{ vars.PUBLIC_POSTHOG_HOST }}
+          PUBLIC_MCP_SERVER_URL: ${{ vars.PUBLIC_MCP_SERVER_URL }}
+          PUBLIC_MCP_API_URL: ${{ vars.PUBLIC_MCP_API_URL }}
       - run: pnpm test:seo
       - name: Verify New URL Indexing Cadence
         run: pnpm seo:cadence

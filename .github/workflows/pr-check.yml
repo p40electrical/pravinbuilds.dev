@@ -27,6 +27,7 @@ jobs:
       - run: pnpm biome ci .
       - run: pnpm typecheck
       - run: pnpm test
+      - run: pnpm mcp:api:dry-run
 
   security-scans:
     name: Secrets, SAST & Dependency Audit

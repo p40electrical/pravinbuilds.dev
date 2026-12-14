@@ -18,6 +18,9 @@
     "seo:cadence": "node scripts/seo-cadence.mjs",
     "test:e2e": "playwright test",
     "mcp:stdio": "node packages/mcp-stdio/server.mjs",
+    "mcp:api:dev": "wrangler dev --config workers/mcp-api/wrangler.jsonc",
+    "mcp:api:dry-run": "wrangler deploy --dry-run --config workers/mcp-api/wrangler.jsonc --outdir .wrangler/mcp-api",
+    "mcp:api:deploy": "wrangler deploy --config workers/mcp-api/wrangler.jsonc",
     "deploy": "pnpm build && wrangler deploy"
   },
   "dependencies": {
