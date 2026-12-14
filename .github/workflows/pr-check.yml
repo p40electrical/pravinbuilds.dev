@@ -96,7 +96,7 @@ jobs:
           TOOLS_FILTER: ${{ steps.changed.outputs.slugs }}
         run: pnpm test:e2e
       - name: Lighthouse CI Budget Check
-        uses: treosh/lighthouse-ci-action@v12
+        uses: treosh/lighthouse-ci-action@v13
         with:
           configPath: ./lighthouserc.json
           uploadArtifacts: true
