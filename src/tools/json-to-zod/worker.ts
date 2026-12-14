@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { type JsonToZodOptions, type JsonToZodResult, generateZodSchema } from "./logic";
+import { generateZodSchema, type JsonToZodOptions, type JsonToZodResult } from "./logic";
 
 export interface ZodWorkerRequest {
   id: number;

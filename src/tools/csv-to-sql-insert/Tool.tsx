@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, CheckCircle2, Download, Info, Upload } from "lucide-react";
 import {
   type ChangeEvent,
@@ -10,13 +8,15 @@ import {
   useRef,
   useState,
 } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ConvertOptions,
   type ConvertResult,
+  convertCsv,
   DEFAULT_OPTIONS,
   SAMPLE_CSV,
   type SqlDialect,
-  convertCsv,
 } from "./logic";
 import { meta } from "./meta";
 import type { CsvWorkerRequest, CsvWorkerResponse } from "./worker";
@@ -253,7 +253,8 @@ export default function Tool() {
         })
       }
     >
-      <div
+      <section
+        aria-label="CSV input drop zone"
         onDragOver={(event) => {
           event.preventDefault();
           setIsDragging(true);
@@ -440,7 +441,7 @@ export default function Tool() {
             </label>
           ))}
         </div>
-      </div>
+      </section>
 
       <div className="flex min-w-0 flex-col gap-3">
         <output
@@ -462,9 +463,9 @@ export default function Tool() {
 
         {result && result.issues.length > 0 && (
           <div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto">
-            {result.issues.map((issue, index) => (
+            {result.issues.map((issue) => (
               <div
-                key={`${issue.line}-${issue.column ?? 0}-${index}`}
+                key={`${issue.line}-${issue.column ?? 0}-${issue.message}`}
                 className="flex items-start gap-1.5 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-danger"
               >
                 <span className="shrink-0 font-mono tabular-nums">

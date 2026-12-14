@@ -147,7 +147,7 @@ type ZodAstNode =
     };
 
 function hasOwn(target: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(target, key);
+  return Object.hasOwn(target, key);
 }
 
 function positionToLineCol(input: string, pos: number): { line: number; column: number } {

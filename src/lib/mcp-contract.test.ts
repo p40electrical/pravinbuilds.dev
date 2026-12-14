@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  type McpToolDefinition,
   checkCombinedInputBytes,
   checkInputBytes,
   fail,
   jsonRpcError,
+  type McpToolDefinition,
   ok,
   readArguments,
   readBoolean,

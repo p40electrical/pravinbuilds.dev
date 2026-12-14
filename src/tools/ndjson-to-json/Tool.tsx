@@ -1,15 +1,15 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Download, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
+  convertNdjsonToJson,
   DEFAULT_OPTIONS,
   type NdjsonIssue,
   type NdjsonOptions,
   type NdjsonResult,
   type NdjsonStats,
   SAMPLE_INPUT,
-  convertNdjsonToJson,
 } from "./logic";
 import { meta } from "./meta";
 import type { NdjsonWorkerResponse } from "./worker";

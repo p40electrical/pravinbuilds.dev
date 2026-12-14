@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { type NdjsonOptions, type NdjsonResult, convertNdjsonToJson } from "./logic";
+import { convertNdjsonToJson, type NdjsonOptions, type NdjsonResult } from "./logic";
 
 export interface NdjsonWorkerRequest {
   id: number;

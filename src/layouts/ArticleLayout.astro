@@ -2,7 +2,7 @@
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { type AuthorId, getAuthor } from "@/lib/authors";
 import { publishTimeLabel, publishTimestamp } from "@/lib/publish-time";
-import { type ToolMeta, getToolBySlug } from "@/lib/tools-loader";
+import { getToolBySlug, type ToolMeta } from "@/lib/tools-loader";
 
 interface Props {
   title: string;

@@ -1,8 +1,8 @@
 import {
   type DiffOptions,
   type DiffResult,
-  type ParseFailure,
   diffJson,
+  type ParseFailure,
   parseJsonDocument,
 } from "./logic";
 

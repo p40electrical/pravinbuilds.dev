@@ -1851,7 +1851,7 @@ function buildBindings(
       continue;
     }
 
-    const providedHere = Object.prototype.hasOwnProperty.call(provided, name);
+    const providedHere = Object.hasOwn(provided, name);
     const value = providedHere ? provided[name] : undefined;
     const required = isNonNullType(definition.type) && !definition.defaultValue;
     const defaultValue = definition.defaultValue ? printValue(definition.defaultValue) : null;

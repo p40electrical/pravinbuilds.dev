@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SAMPLE_PROTO, generateProtoSampleJson } from "./logic";
+import { generateProtoSampleJson, SAMPLE_PROTO } from "./logic";
 
 describe("generateProtoSampleJson", () => {
   it("generates canonical Proto3 JSON for SAMPLE_PROTO with int64 strings, WKTs, and grpcurl", () => {

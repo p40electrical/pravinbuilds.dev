@@ -1,3 +1,4 @@
+import type { McpArgResult, McpToolDefinition } from "../../lib/mcp-contract.ts";
 import {
   checkInputBytes,
   fail,
@@ -6,13 +7,12 @@ import {
   readBoolean,
   readString,
 } from "../../lib/mcp-contract.ts";
-import type { McpArgResult, McpToolDefinition } from "../../lib/mcp-contract.ts";
 import {
+  buildProblem,
   type ExtensionInput,
   type ExtensionKind,
   type ProblemBuild,
   type ValidationErrorInput,
-  buildProblem,
 } from "./logic.ts";
 
 const MAX_INPUT_BYTES = 65_536;

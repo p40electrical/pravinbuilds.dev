@@ -1,5 +1,5 @@
-import { ALL_TOOLS, getCategories } from "@/lib/tools-loader";
 import type { APIRoute } from "astro";
+import { ALL_TOOLS, getCategories } from "@/lib/tools-loader";
 
 export const GET: APIRoute = ({ site }) => {
   const base = (site?.toString() || "https://pravinbuilds.dev").replace(/\/$/, "");

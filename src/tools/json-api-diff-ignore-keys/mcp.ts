@@ -1,3 +1,4 @@
+import type { McpToolDefinition } from "../../lib/mcp-contract.ts";
 import {
   checkCombinedInputBytes,
   fail,
@@ -9,7 +10,6 @@ import {
   readString,
   readStringArray,
 } from "../../lib/mcp-contract.ts";
-import type { McpToolDefinition } from "../../lib/mcp-contract.ts";
 import { DEFAULT_DIFF_OPTIONS, type DiffResult, diffJson, parseJsonDocument } from "./logic.ts";
 
 const MAX_INPUT_BYTES = 131_072;
