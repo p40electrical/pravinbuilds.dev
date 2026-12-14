@@ -10,12 +10,18 @@ description: Build a new self-contained browser utility tool in src/tools/<slug>
 2. Check existing folders in `src/tools/` to avoid duplicates.
 3. Define at least ONE power-user differentiator (batch input, live diff, exact `Line X, Col Y` error reporting, line numbers, keyboard shortcut, file import/export, or URL-hash sharing) to avoid thin-content clones.
 4. Determine if the tool handles files or large payloads (>1 MB); if so, plan a `worker.ts` Web Worker.
+5. Classify the tool's MCP & API fit per `docs/mcp-and-api-plan.md`:
+   - `remote-and-stdio`: deterministic, stateless, low-CPU text/JSON transform safe with a `128–256 KB` remote byte cap.
+   - `stdio-only`: inputs commonly carry secrets/tokens or multi-MB files (`webhook-hmac-verifier`, `har-to-curl`).
+   - `server-assisted`: requires server-side network I/O (live HTTP/CORS/DNS/TLS check); requires `execution: "server-assisted"` in `meta.ts`, SSRF protection, and rate limiting.
+   - `ui-only`: interactive visual/Canvas/media tools with no useful LLM tool-call interface.
 
-## Step 2: Implement Pure Logic First (`logic.ts` + `logic.test.ts`)
-1. Write pure, strictly typed TypeScript functions in `src/tools/<slug>/logic.ts` with zero React/DOM imports.
+## Step 2: Implement Pure Logic First (`logic.ts` + `logic.test.ts` + optional `mcp.ts`)
+1. Write pure, strictly typed TypeScript functions in `src/tools/<slug>/logic.ts` with zero React/DOM imports, JSON-serializable arguments/results, and explicit depth/size guards so the logic works identically in browsers, Node (`stdio` MCP), and Cloudflare Workers.
 2. Return discriminated unions `{ ok: true, data, stats? } | { ok: false, error, line?, column? }` instead of throwing uncaught exceptions.
 3. Write at least 5 Vitest cases in `logic.test.ts`: happy path, empty input, malformed input (with line/column if applicable), boundary/large payload, and Unicode/special characters.
 4. Run `pnpm vitest run src/tools/<slug>/logic.test.ts` (or `corepack pnpm ...`) and ensure all pass before writing UI.
+5. Once `src/lib/mcp-contract.ts` exists in the repo, add `src/tools/<slug>/mcp.ts` (and `mcp.test.ts`) for non-`ui-only` tools wrapping `logic.ts` with JSON Schema, `exposure`, and `maxInputBytes` — and never import `mcp.ts` from `Tool.tsx` or `ToolRunner.tsx`.
 
 ## Step 3: Build Accessible React Island (`Tool.tsx`)
 1. Wrap the interface in `src/components/ToolWorkspace.tsx` and follow `DESIGN.md` strictly. (`ToolWorkspace` provides `"Load Example"`, `"Copy"`, `"Share"`, `"Clear"`, Favorites pinning, and the `Ctrl+↵` / `⌘↵` keyboard run shortcut automatically.)

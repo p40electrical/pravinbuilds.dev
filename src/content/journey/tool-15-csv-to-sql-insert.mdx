@@ -1,0 +1,38 @@
+---
+title: "Tool #15 / 100: CSV to SQL INSERT Batch Generator"
+description: "Ship log for Tool #15: a CSV to SQL INSERT generator with per-dialect escaping, type inference, batch clamping, and row-level parse errors."
+pubDate: 2026-12-11
+author: kabir-nair
+toolNumber: 15
+relatedTools: ["csv-to-sql-insert"]
+---
+
+Tool #15 is live: [CSV to SQL INSERT Batch Generator](/tools/csv-to-sql-insert/).
+
+Every "CSV to SQL" page I have used stops at wrapping each cell in single quotes. That works until a name contains an apostrophe, a Windows path contains a backslash and the target is MySQL, or the file has 60 columns and the generated batch silently exceeds the engine's parameter ceiling. The interesting part of this tool is not the quoting; it is the arithmetic and the failure reporting around it.
+
+## What shipped
+
+- **RFC 4180 parsing with real line numbers.** Quoted delimiters, doubled quotes, CRLF, a leading BOM, and newlines inside quoted cells all parse correctly, and the parser tracks physical line numbers through embedded newlines. An unterminated quote is reported at the line and column where it opened, not at the end of the file.
+- **Three dialects, genuinely different output.** PostgreSQL gets `TRUE`/`FALSE`, `DATE` and `TIMESTAMP` literals, double-quoted identifiers, and literal backslashes. MySQL gets `1`/`0`, backtick identifiers, and doubled backslashes. SQLite gets plain text for dates and booleans stored as integers.
+- **Column inference with a visible type table.** Integer, decimal, boolean, date, timestamp, and text are inferred from the whole column, so a ZIP code with a leading zero stays text instead of losing its zero. Empty cells map to NULL by default, with a switch to emit an empty string.
+- **Batch clamping.** Rows per statement is multiplied by the column count and clamped below the dialect's value ceiling: 65,535 for PostgreSQL and MySQL, 32,766 for SQLite 3.32+. The tool says it clamped and why, instead of producing SQL that fails on the server.
+- **Local and fast.** Files over 100 KB convert in a Web Worker so the tab stays responsive. The CSV and the generated SQL never leave the browser, and the output downloads as a `.sql` file.
+
+## One lesson: the parser threw away information the generator needed
+
+My first parser normalized each cell to a string and dropped whether it had been quoted. That is enough for SQL escaping, but it destroys a distinction the user cares about: an unquoted empty cell and a quoted empty string `""` are both the same `""` after parsing. Many exports use the unquoted form for "missing" and the quoted form for "explicitly empty", and my empty-as-NULL toggle had to apply to both because the evidence was already gone.
+
+I kept the simpler model and documented the limitation (the empty-as-NULL switch is global, per column type rules), because preserving quote state would have changed the row tuple shape, the worker message contract, and every test assertion, for a distinction most CSV files do not actually make. If this becomes a common complaint, the fix is to carry a parallel `wasQuoted` bitmask per row, not to add a heuristic that guesses from the value.
+
+The second, smaller lesson: I initially wrote SQLite's statement-length ceiling as 1,000,000 bytes. The SQLite documentation says `SQLITE_MAX_SQL_LENGTH` defaults to 1 GB, and the one-million figure I remembered is the *recommended* multi-megabyte statement budget people quote in blog posts, not the compile-time default. I corrected both the constant and the warning before any copy was written, which is exactly the kind of error that a reference-guide blog post would have made permanent.
+
+## Verification
+
+Thirteen unit tests cover dialect output, quote and backslash escaping, NULL mapping, ragged rows, unterminated quotes, headerless input, schema-qualified table names, batch chunking and clamping, a 2,000-row deterministic payload, and Unicode identifiers. The page is checked at 1440×900 and 375×812 for overflow, and the SEO gate verifies the per-tool privacy badge, the two JSON-LD blocks, and trailing-slash links.
+
+## Progress
+
+15 of 100 tools shipped, each paired with a build log.
+
+Three guides shipped with it: [turning messy CSV exports into multi-row PostgreSQL INSERTs](/blog/csv-to-postgres-multi-row-insert/), a [database-by-database table of INSERT batch limits](/blog/sql-insert-batch-size-limits/), and an [escaping checklist for seeding from CSV](/blog/escape-csv-values-for-sql-insert/).

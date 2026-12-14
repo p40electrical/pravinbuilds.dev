@@ -3,8 +3,8 @@ description: End-to-end pipeline to scaffold, build, test, design-audit, review,
 ---
 When the user runs `/ship-tool <slug or idea>`:
 1. **Branch & Workspace Setup:** Create a new branch from `main` in an available clean workspace/worktree (or create a new git worktree if none is available) before making any changes. Never work or push directly on `main`.
-2. **Plan & Differentiate:** Confirm the slug (2–4 kebab-case words), category, and at least one concrete value-add feature so the tool is not thin content. Run `pnpm new-tool <slug> <category>` if the folder does not exist yet.
-3. **Build & Test:** Activate `.agents/skills/build-tool/SKILL.md` to implement `meta.ts`, `logic.ts`, `logic.test.ts`, optional `worker.ts`, and `Tool.tsx` wrapped in `<ToolWorkspace>`.
+2. **Plan & Differentiate:** Confirm the slug (2–4 kebab-case words), category, MCP/API exposure fit (`docs/mcp-and-api-plan.md`), and at least one concrete value-add feature so the tool is not thin content. Run `pnpm new-tool <slug> <category>` if the folder does not exist yet.
+3. **Build & Test:** Activate `.agents/skills/build-tool/SKILL.md` to implement `meta.ts`, `logic.ts`, `logic.test.ts`, optional `worker.ts`, optional `mcp.ts` (when contract exists), and `Tool.tsx` wrapped in `<ToolWorkspace>`.
 4. **Verify Automatically (max 3 retry loops):** Run in order:
    - `pnpm biome check --write .`
    - `pnpm typecheck`
@@ -20,3 +20,4 @@ When the user runs `/ship-tool <slug or idea>`:
    - A concise PR summary (PR URL, tool slug, value-add feature, test results).
    - A suggested evergreen `/blog/<slug>` companion tutorial title.
    - Short, non-hype launch drafts for X/Twitter, LinkedIn, and Indie Hackers referencing the live `/tools/<slug>` URL.
+8. **Post-Merge Cleanup:** Once the PR is merged, remove any dedicated worktree (`git worktree remove` + `git worktree prune`), switch the main workspace back to `main` and pull if used directly, and delete the merged local and remote task branch.

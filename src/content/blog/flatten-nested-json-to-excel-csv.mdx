@@ -1,0 +1,148 @@
+---
+title: "How to Flatten Deeply Nested JSON Arrays into Clean Excel Columns"
+description: "Turn nested API JSON into Excel-ready CSV: choose dot notation for objects, row explosion for line items, and joins for tags, with a decision table."
+pubDate: 2026-12-10
+author: kabir-nair
+relatedTools: ["nested-json-to-csv", "json-formatter", "json-to-openapi"]
+tags: ["json", "csv", "excel", "data-ops"]
+howToSteps:
+  - "Save the original API export and count its top-level records before changing anything."
+  - "Paste the JSON, NDJSON, or { data: [...] } wrapper into the flattener and choose Explode for object arrays."
+  - "Keep nested objects on dot notation, join primitive arrays such as tags, and switch secondary sibling arrays to Join to avoid a cartesian product."
+  - "Review the record-to-row count and column list, then enable the UTF-8 BOM and the Excel text guard."
+  - "Download the CSV, open it in Excel, and spot-check three rows against the raw JSON before sharing it."
+faqs:
+  - question: "Should I use dot notation or row explosion for nested JSON?"
+    answer: "Use dot notation for objects because customer.email is still one value per record. Use row explosion for arrays of objects because an order with three line items needs three rows, with the order fields repeated on each one. Arrays of primitives usually work better joined into a single cell."
+  - question: "Why did my exported row count multiply?"
+    answer: "Every object array that explodes adds a branch. Two sibling arrays that both explode produce a cartesian product: 3 items and 2 discounts become 6 rows. Keep the primary detail array on Explode and switch secondary arrays to Join or JSON, then compare the reported row count with the source record count."
+  - question: "How do empty arrays, null values, and missing keys differ in the CSV?"
+    answer: "All three can appear as blank cells in a flat CSV, but they mean different things: an empty array is present with no children, null is an explicit empty value, and a missing key was never sent. Keep the source JSON if that distinction matters, and document it in the field dictionary."
+  - question: "How are keys with dots, spaces, or non-English characters handled?"
+    answer: "Keys that are valid identifiers stay as plain dot-notation segments. Keys containing dots, spaces, punctuation, or non-identifier characters use bracket notation such as [\"shipping.address\"], so a literal dotted key cannot collide with a real nested path."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Nested JSON is excellent for an API and awkward for a spreadsheet. The useful shape for Excel is a flat table with one row per business record, one column per leaf value, and repeated parent fields when an object array becomes child rows.
+
+> Flatten nested JSON by mapping object properties to dot-notation columns and turning each object inside an array into its own row, with parent values repeated. Use joins for primitive arrays such as tags. A browser-based flattener that runs locally lets an operations analyst do this without uploading an export or writing a Python script.
+
+<ToolCallout slug="nested-json-to-csv" />
+
+## The four nested shapes and how they should become columns
+
+Most API exports mix four shapes. Treating all of them the same is how a 40-record Stripe export turns into 4,000 rows or a wall of empty indexed columns.
+
+| Nested shape | Example | Default handling | Column result | Row effect | Use it when |
+| --- | --- | --- | --- | --- | --- |
+| Nested object | `"customer": {"email": "..."}` | Dot notation | `customer.email` | None | The child has one value per parent |
+| Array of objects | `"items": [{"sku": "A"}, {"sku": "B"}]` | Row explosion | `items.sku` | One row per child | Line items, charges, events |
+| Array of primitives | `"tags": ["priority", "gift"]` | Join | `tags` | None | Labels, flags, short lists |
+| Array kept for audit | `"refunds": [{...}, {...}]` | Join or JSON | `refunds` | None | You need the raw detail, not columns |
+
+The decision table is the whole strategy: objects flatten in place, object arrays explode, and primitive arrays stay in one cell. The tool defaults to that behavior, but each option is visible and reversible.
+
+## A worked example: 2 orders, 3 line items, 3 rows
+
+Here is a compact API-style export with a wrapper object, nested customer data, a primitive array, and a line-item array:
+
+```json
+{
+  "data": [
+    {
+      "id": "ord_1042",
+      "order_number": "0042",
+      "customer": { "name": "Ada, Inc.", "address": { "city": "Bengaluru" } },
+      "tags": ["priority", "gift-wrap"],
+      "items": [
+        { "sku": "NOTE-02", "qty": 3 },
+        { "sku": "PEN-01", "qty": 2 }
+      ]
+    },
+    {
+      "id": "ord_1043",
+      "order_number": "0043",
+      "customer": { "name": "Example Foods", "address": { "city": "Mysuru" } },
+      "tags": [],
+      "items": [{ "sku": "BOOK-01", "qty": 1 }]
+    }
+  ]
+}
+```
+
+The source has two records inside `data`, but the CSV has three rows because the line-item array is exploded:
+
+| id | order_number | customer.name | customer.address.city | tags | items.sku | items.qty |
+| --- | --- | --- | --- | --- | --- | --- |
+| ord_1042 | 0042 | Ada, Inc. | Bengaluru | priority; gift-wrap | NOTE-02 | 3 |
+| ord_1042 | 0042 | Ada, Inc. | Bengaluru | priority; gift-wrap | PEN-01 | 2 |
+| ord_1043 | 0043 | Example Foods | Mysuru |  | BOOK-01 | 1 |
+
+Two details are easy to miss. The parent values repeat on both `ord_1042` rows, so a pivot table or VLOOKUP still works. And the empty `tags` array produces a blank cell without dropping the order.
+
+## Row explosion versus indexed columns
+
+Some converters avoid child rows by creating indexed columns such as `items.0.sku`, `items.1.sku`, and `items.2.sku`. That keeps one row per order, but it produces a sparse, ever-widening sheet whenever the maximum item count grows.
+
+| Approach | Shape | Strong point | Failure mode |
+| --- | --- | --- | --- |
+| Indexed columns | `items.0.sku`, `items.1.sku` | One row per order | Sparse cells; a 12th item creates new columns |
+| Child rows | `items.sku` repeated | Pivot-friendly; stable schema | Parent fields repeat; row count grows |
+| JSON cell | One `items` cell | Lossless; compact | Not filterable in Excel without parsing |
+
+For finance and operations work, child rows usually win because the table stays rectangular and the column list does not depend on the largest order in the batch.
+
+## Three edge cases that break naive flatteners
+
+### 1. Sibling arrays create a cartesian product
+
+If an order has three line items and two refunds, exploding both arrays produces six rows. That is mathematically correct but rarely the report you want, because every refund is duplicated against every line item.
+
+Keep the primary array on Explode and switch the secondary array to Join or JSON. Then verify the reported row count instead of assuming it equals the record count.
+
+### 2. Empty array, null, and missing are all blank
+
+A flat CSV cannot preserve the difference between an empty array, an explicit null, and an absent key once they all render as empty cells. The distinction still matters for validation: an empty array means the parent was present with no children, null means the API sent an empty value, and a missing key may signal a schema change.
+
+If those cases drive a business rule, keep the raw JSON alongside the CSV or add a presence flag before flattening.
+
+### 3. Keys with dots, spaces, and non-English characters
+
+A literal key named `"shipping.address"` and a nested object `shipping: { address: ... }` both want to become `shipping.address`. That collision silently merges two different fields.
+
+Bracket notation keeps them separate: the literal key becomes `["shipping.address"]`, while the nested path stays `shipping.address`. Keys with spaces or non-identifier characters are quoted the same way, and Unicode keys such as `日本語` remain readable rather than being transliterated.
+
+## A repeatable data-ops workflow
+
+1. **Save the raw export.** Keep the JSON file that the API returned; it is the audit trail if a number looks wrong.
+2. **Count the records.** A top-level array of 40 objects, or 40 objects inside `data`, should become at least 40 rows.
+3. **Choose one primary detail array.** Explode line items, charges, or events, and join secondary arrays.
+4. **Inspect the column list.** Every column should map to a field someone will actually use. Drop noisy metadata before flattening if the export is huge.
+5. **Apply Excel guards and download.** Enable the UTF-8 BOM for accented text and turn on the text guard if IDs start with zero or run past 15 digits.
+6. **Spot-check three rows.** Compare a child row, a parent-only row, and an empty-array row against the raw JSON.
+
+That last step catches most flattening mistakes before a CSV reaches a finance team.
+
+## When the CSV still looks wrong in Excel
+
+The flattener controls the bytes: UTF-8, CRLF line endings, RFC 4180 quoting, and optional formula escaping. It cannot stop Excel from guessing that `00123` is a number or that `=HYPERLINK(...)` is a formula. Those are cell-type decisions made by Excel after the file is opened.
+
+The companion troubleshooting guide covers the exact BOM bytes, leading-zero guards, and the import-wizard path: [Fixing UTF-8 BOM and leading zero issues in Excel](/blog/excel-csv-utf8-bom-leading-zeros/). If your export comes from Stripe or Shopify, the [no-code handoff workflow](/blog/stripe-shopify-json-to-csv-workflow/) maps the specific wrapper and line-item fields.
+
+## Frequently asked questions
+
+### Should I use dot notation or row explosion for nested JSON?
+
+Use dot notation for objects, because `customer.email` is still one value per record. Use row explosion for arrays of objects, because an order with three line items needs three rows with the order fields repeated. Primitive arrays usually work better joined into one cell.
+
+### Why did my exported row count multiply?
+
+Every object array that explodes adds a branch. Two sibling arrays that both explode produce a cartesian product: 3 items and 2 discounts become 6 rows. Keep the primary array on Explode and switch secondary arrays to Join or JSON, then compare the reported row count with the source record count.
+
+### How do empty arrays, null values, and missing keys differ in the CSV?
+
+All three can appear as blank cells, but they mean different things: an empty array is present with no children, null is an explicit empty value, and a missing key was never sent. Keep the source JSON if that distinction matters, and document it in the field dictionary.
+
+### How are keys with dots, spaces, or non-English characters handled?
+
+Keys that are valid identifiers stay as plain dot-notation segments. Keys containing dots, spaces, punctuation, or non-identifier characters use bracket notation such as `["shipping.address"]`, so a literal dotted key cannot collide with a real nested path.

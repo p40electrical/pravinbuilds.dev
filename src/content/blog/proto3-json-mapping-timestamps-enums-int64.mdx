@@ -1,0 +1,100 @@
+---
+title: "Proto3 JSON Mapping Rules: Timestamps, Enums, and Int64 Strings Explained"
+description: "Complete Proto3 canonical JSON type conversion table covering int64 strings, enums, bytes, Duration, Timestamp, Struct, Any, and FieldMask."
+pubDate: 2026-12-12
+author: aarav-mehta
+relatedTools: ["proto-to-json-sample", "json-schema-to-ts", "json-formatter"]
+tags: ["protobuf", "proto3", "json-mapping", "grpc"]
+howToSteps:
+  - "Check the Proto3 JSON type conversion table for scalars, enums, and google.protobuf Well-Known Types."
+  - "Quote 64-bit integers (int64, uint64, sint64, fixed64, sfixed64) as decimal strings in JSON requests."
+  - "Format Timestamp as RFC 3339 UTC strings and Duration as decimal seconds ending in s."
+  - "Verify your payload directly in the Protobuf .proto to Sample JSON Generator."
+faqs:
+  - question: "Why are int64 and uint64 encoded as strings in Proto3 JSON?"
+    answer: "JavaScript and standard JSON numbers share IEEE-754 double-precision floating point, which only represents integers accurately up to 2^53 - 1 (9,007,199,254,740,991). Encoding 64-bit integers as strings preserves all 64 bits across browsers and gateways."
+  - question: "Should Protobuf enums be serialized as strings or numbers in JSON?"
+    answer: "Canonical Proto3 JSON encodes enums as their declared string name (for example, ORDER_STATUS_CONFIRMED) by default, though standard ProtoJSON parsers also accept the integer tag number on input."
+  - question: "How does google.protobuf.Duration serialize in JSON?"
+    answer: "Duration serializes as a string representing signed seconds with optional fractional nanoseconds and a trailing 's', such as '3.500s' or '-0.001s'."
+  - question: "Can I test Proto3 JSON rules without uploading my .proto files?"
+    answer: "Yes. The Protobuf .proto to Sample JSON Generator evaluates Proto3 mapping rules locally in your browser tab so internal schemas never leave your machine."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Proto3 JSON mapping (ProtoJSON) defines strict serialization rules for every scalar, enum, map, and `google.protobuf.*` Well-Known Type so gRPC payloads stay lossless across languages and browsers.
+
+> Under the canonical Proto3 JSON specification, 64-bit integers (`int64`, `uint64`, `sint64`, `fixed64`, `sfixed64`) serialize as decimal strings, `bytes` as base64 strings, enums as named constants, `Timestamp` as RFC 3339 strings, and `Duration` as `s`-suffixed seconds. The `.proto` to Sample JSON Generator applies these rules locally in your browser without uploading schemas.
+
+<ToolCallout slug="proto-to-json-sample" />
+
+## Canonical Proto3 to JSON type conversion table
+
+Use this reference table when hand-editing gRPC fixtures or configuring HTTP-to-gRPC transcoding gateways such as `grpc-gateway` or Envoy:
+
+| Protobuf type | Canonical ProtoJSON representation | Example JSON value | Accepted alternative on input |
+| --- | --- | --- | --- |
+| `bool` | JSON `true` or `false` | `true` | None (must be boolean) |
+| `int32`, `sint32`, `sfixed32`, `uint32`, `fixed32` | JSON number | `42` | Quoted integer string `"42"` |
+| `int64`, `uint64`, `sint64`, `fixed64`, `sfixed64` | Quoted decimal string | `"9007199254740993"` | Unquoted JSON number (risks precision loss) |
+| `float`, `double` | JSON number or `"NaN"` / `"Infinity"` | `42.5` | Quoted float string `"42.5"` |
+| `string` | JSON string | `"dev@example.com"` | None |
+| `bytes` | Standard base64 string with padding | `"SGVsbG8gcHJvdG8="` | URL-safe base64 without padding |
+| `enum` | Enum value name string | `"ORDER_STATUS_CONFIRMED"` | Integer enum value `2` |
+| `map<K, V>` | JSON object (`K` converted to string) | `{"1001": "active"}` | None |
+| `google.protobuf.Timestamp` | RFC 3339 UTC timestamp string | `"2026-12-12T10:30:00Z"` | Explicit UTC offset (`+05:30`) |
+| `google.protobuf.Duration` | Seconds + optional nanos + `"s"` | `"3.500s"` | Up to 9 fractional digits (`"0.000000001s"`) |
+| `google.protobuf.FieldMask` | Comma-separated `lowerCamelCase` paths | `"status,updatedAt"` | None |
+| `google.protobuf.Struct` / `Value` | Native JSON object / dynamic JSON value | `{"retries": 2}` | Any valid JSON value for `Value` |
+| `google.protobuf.Any` | Object with `@type` URL plus fields | `{"@type": "type.googleapis.com/..."}` | Well-Known Types use `"value"` property |
+| `google.protobuf.*Value` wrappers | Unwrapped JSON primitive | `"9007199254740993"` (`Int64Value`) | `null` when unset |
+
+## Why int64 precision breaks in JavaScript and Postman
+
+JavaScript's `JSON.parse()` converts every unquoted JSON number into an IEEE-754 binary64 float, which has only 53 bits of significand precision. Watch what happens to a 64-bit Snowflake ID when it is left unquoted:
+
+```json
+// Unquoted number: precision lost by JSON.parse in JS/browsers
+{ "orderId": 9007199254740993 } // parses as 9007199254740992!
+
+// Canonical Proto3 JSON string: exact 64-bit integer preserved
+{ "orderId": "9007199254740993" }
+```
+
+Always quote `int64`, `uint64`, `sint64`, `fixed64`, `sfixed64`, and `google.protobuf.Int64Value` fields in JSON fixtures so IDs and nanosecond epochs never silently shift by 1.
+
+## Three tricky Well-Known Type edge cases
+
+### 1. `google.protobuf.Timestamp` vs. raw integer seconds
+
+Although `Timestamp` is defined in `timestamp.proto` as `{ int64 seconds = 1; int32 nanos = 2; }`, ProtoJSON forbids sending that raw object structure. It must serialize as an RFC 3339 string with `Z` or a numeric offset (`"2026-12-12T10:30:00Z"`).
+
+### 2. `google.protobuf.FieldMask` path casing
+
+In `.proto` files, field names use `snake_case` (`shipping_address.postal_code`). Inside a `google.protobuf.FieldMask` JSON string, every segment must switch to `lowerCamelCase`: `"shippingAddress.postalCode,status"`.
+
+### 3. Enum `UNSPECIFIED = 0` defaults
+
+Proto3 style guides require every enum's `0` tag to be `*_UNSPECIFIED` so omitted fields are distinguishable from explicit values. When building positive test fixtures, pick the first non-zero enum constant (`ORDER_STATUS_PENDING`) rather than leaving `0` in place.
+
+## Related tools and guides
+
+Follow the full tutorial on [generating valid sample JSON payloads from `.proto` files](/blog/generate-sample-json-from-proto-files/), test the generated payload with our [Postman and grpcurl workflow guide](/blog/test-grpc-services-postman-grpcurl-json/), or convert downstream JSON contracts with the [JSON Schema to TypeScript Generator](/tools/json-schema-to-ts/).
+
+## Frequently asked questions
+
+### Why are `int64` and `uint64` encoded as strings in Proto3 JSON?
+
+Standard JSON parsers convert unquoted numbers to 64-bit floats (`double`), which lose integer precision above `9,007,199,254,740,991`. Quoting 64-bit integers preserves exact values end to end.
+
+### Should Protobuf enums be serialized as strings or numbers in JSON?
+
+Canonical Proto3 JSON outputs the enum constant's string name by default so logs and fixtures stay self-documenting, though ProtoJSON decoders accept numeric enum values as well.
+
+### How does `google.protobuf.Duration` serialize in JSON?
+
+`Duration` serializes as a signed decimal seconds string ending with `"s"`, such as `"3.500s"`, with up to nine fractional digits for nanoseconds.
+
+### Can I test Proto3 JSON rules without uploading my `.proto` files?
+
+Yes. All `.proto` tokenization and canonical ProtoJSON generation run locally inside your browser tab with no server upload.

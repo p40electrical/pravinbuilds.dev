@@ -1,0 +1,174 @@
+---
+title: "What Is NDJSON (JSON Lines) and Why Do Log Pipelines Prefer It Over JSON?"
+description: "NDJSON stores one JSON value per line. Compare it with JSON arrays, JSON-seq, and CSV, and see why append-only logs split and parse records independently."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["ndjson-to-json", "json-formatter", "nested-json-to-csv"]
+tags: ["ndjson", "json-lines", "logging", "data-pipelines"]
+howToSteps:
+  - "Save the export and count its records before converting, so the output length can be checked afterward."
+  - "Inspect the first and last lines to confirm each one is a complete JSON value and the file was not truncated."
+  - "Paste the NDJSON into the converter, choose pretty output, and enable exact unsafe integers if the records contain 19-digit IDs."
+  - "Compare the reported record count with the source count, then spot-check nested fields and unusual string values."
+faqs:
+  - question: "Is NDJSON the same thing as JSON Lines?"
+    answer: "Yes. NDJSON and JSON Lines describe the same framing: UTF-8 text with exactly one complete JSON value per line, terminated by a newline. The .ndjson and .jsonl extensions are both common, and the two community specifications differ mainly in wording and example conventions rather than the record format."
+  - question: "Is NDJSON an official IETF standard?"
+    answer: "There is no IETF RFC named NDJSON. The newline-delimited format is defined by the community NDJSON specification and the JSON Lines site. RFC 7464 defines JSON-seq, which is the IETF line-oriented format but uses an ASCII Record Separator before each value instead of relying on newlines."
+  - question: "Can I convert a JSON array back into NDJSON?"
+    answer: "Yes. Serialize each array element on its own line and remove the surrounding brackets and separating commas. Be careful with a naive newline-to-comma replacement, because a JSON string can contain an escaped newline and pretty-printed records already span lines. A JSON-aware script or jq can emit one compact record per line safely."
+  - question: "Why does JSON.parse fail when I pass it an NDJSON file?"
+    answer: "JSON.parse expects exactly one complete JSON value followed by whitespace. An NDJSON file contains many values, so parsing stops when the parser encounters the second record's opening brace. Split the text into lines and parse each non-empty line separately, or use a tool that reports which line failed."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+NDJSON (newline-delimited JSON), also called JSON Lines, is a framing convention: one complete JSON value per line, encoded as UTF-8, with a newline after each record. It is not a different data model from JSON. It is the same objects, arrays, strings, numbers, booleans, and nulls arranged so that a program can read, append, and validate one record at a time.
+
+> NDJSON, also called JSON Lines, stores one JSON value per line instead of one large array. Log producers append records safely, and consumers can split, filter, and parse each line independently. JSON arrays suit single documents read whole; NDJSON suits streams and large exports. This browser converter wraps those records into a valid JSON array locally.
+
+<ToolCallout slug="ndjson-to-json" />
+
+## NDJSON, JSON Lines, and .jsonl are the same framing
+
+The names are interchangeable in practice. The community NDJSON specification and the JSON Lines site both describe line-delimited values, and files use either the `.ndjson` or `.jsonl` extension. A producer writes one compact record, then `\n`, then the next record:
+
+```text
+{"id":"evt_1042","level":"info","route":"/blog/ndjson-to-json/","status":200}
+{"id":"evt_1043","level":"warn","route":"/images/hero.avif","status":304}
+{"id":"evt_1044","level":"error","route":"/api/search","status":503,"error":{"code":"UPSTREAM_TIMEOUT","retryable":true}}
+```
+
+Three lines, three independent JSON values. The same records as a conventional JSON array look like this:
+
+```json
+[
+  {
+    "id": "evt_1042",
+    "level": "info",
+    "route": "/blog/ndjson-to-json/",
+    "status": 200
+  },
+  {
+    "id": "evt_1043",
+    "level": "warn",
+    "route": "/images/hero.avif",
+    "status": 304
+  },
+  {
+    "id": "evt_1044",
+    "level": "error",
+    "route": "/api/search",
+    "status": 503,
+    "error": {
+      "code": "UPSTREAM_TIMEOUT",
+      "retryable": true
+    }
+  }
+]
+```
+
+The records are identical; only the delimiters changed. The array needs an opening bracket, a comma between every pair of records, and a closing bracket. NDJSON needs a newline after every record, including the last one in the strict specification.
+
+## NDJSON compared with other record framings
+
+The framing decides how a file can be appended to, split, and validated. That matters more than the JSON payload itself.
+
+| Format | Framing | Append one record | Parse a partial file | Typical use |
+| --- | --- | --- | --- | --- |
+| NDJSON / JSON Lines | One value per `\n`-terminated line | Yes, append at the end | Yes, line by line | Log shipping, database exports, event streams |
+| JSON array | Values inside `[ ... ]`, separated by commas | No, the closing bracket and comma must move | Only with an incremental parser | API responses, configuration, manifests |
+| JSON-seq (RFC 7464) | ASCII RS (`0x1E`) before each value, LF after | Yes | Yes | Parser-friendly streams that may contain pretty JSON |
+| CSV | Delimiter and newline with quoting rules | Yes | Yes | Flat tabular data with no nesting |
+
+NDJSON allows any JSON value on a line, not only objects. In practice, log and export producers almost always emit objects, because a top-level object can grow new fields without breaking the framing.
+
+## Why log pipelines prefer line-delimited JSON
+
+A JSON array is a single document, and that creates three operational problems for a log pipeline: appending requires rewriting the tail, a truncated file is hard to recover, and a worker cannot start at an arbitrary byte offset without understanding the array structure.
+
+NDJSON changes those properties:
+
+- **Append-only writes.** A producer opens the file in append mode and writes one record plus a newline. There is no trailing bracket to repair if the process exits.
+- **Crash recovery.** A partial final line is detectable. The consumer can discard the incomplete tail and keep every complete record before it.
+- **Cheap parallelism.** Newlines are record boundaries, so a file can be split into byte ranges and processed by several workers. The only cleanup is discarding a partial line at each split boundary.
+- **Incremental validation.** A bad record is one bad line. It does not invalidate the rest of the export, and a tolerant consumer can skip it while reporting the line number.
+- **Streaming compression and tailing.** `gzip`, `zstd`, and log shippers can compress and follow an append-only file without seeking backward to update a closing bracket.
+
+Those properties are why tools such as Fluent Bit, Vector, Loki, Kafka Connect, and database export commands offer newline-delimited JSON as a first-class output.
+
+## Where NDJSON gets messy in real exports
+
+The specification is small, but real files carry artifacts from the systems that produced them. These are the cases that break a naive `JSON.parse(file)` call.
+
+### 1. Blank lines, a BOM, CRLF, and a missing final newline
+
+The strict NDJSON specification does not allow blank lines, and it expects a newline after each value. Real editors and Windows pipelines add a UTF-8 BOM, use `\r\n`, or leave the last line without a terminator. A tolerant parser skips whitespace-only lines, strips a leading BOM, accepts CRLF, and treats the final line as a record. [NDJSON to JSON Array Converter](/tools/ndjson-to-json/) does all four while keeping error line numbers aligned with the physical file.
+
+### 2. Pretty-printed JSON is not NDJSON
+
+This is the most common conversion mistake. A record spread across five indented lines is one JSON value, not five values:
+
+```json
+{
+  "id": "evt_1045",
+  "level": "info"
+}
+```
+
+A line-oriented parser sees an incomplete object on line 1 and fails. Use a single-document formatter such as the [JSON Formatter & Validator](/tools/json-formatter/) for that file, or minify each record before treating it as NDJSON.
+
+### 3. Server-Sent Events and prefixed log lines
+
+An SSE stream wraps payloads in `data:` fields:
+
+```text
+event: message
+data: {"id":"evt_1046","level":"info"}
+
+data: [DONE]
+```
+
+The stream is not NDJSON, even when each payload is JSON. Strip the `data:` prefix, ignore `event:`, `id:`, `retry:`, and comment lines, and skip the `[DONE]` sentinel before parsing. The converter has an SSE option for exactly this case, but it assumes one JSON value per `data:` line; a multi-line SSE event has to be joined according to the SSE specification first.
+
+### 4. Elasticsearch `_bulk` files are paired lines, not documents
+
+An Elasticsearch bulk request alternates an action line and a source line:
+
+```text
+{"index":{"_index":"logs","_id":"evt_1047"}}
+{"id":"evt_1047","level":"info","route":"/blog/ndjson-to-json/"}
+```
+
+Both lines are valid JSON, so a plain NDJSON conversion produces an array that mixes action metadata with documents. Filter the action lines first, or export the `_source` objects from a search response instead. The [BigQuery and Elastic conversion guide](/blog/convert-bigquery-elastic-ndjson-to-json-array/) walks through the pairing rule.
+
+### 5. Numbers that exceed JavaScript's safe integer range
+
+JSON allows arbitrarily long number literals, but `JSON.parse` in a browser returns IEEE-754 doubles. A 19-digit Snowflake ID or a nanosecond timestamp can change value silently. The converter's Keep unsafe integers exact option emits those integer literals as quoted decimal strings, preserving the digits in the output array. Turn it off only when a downstream consumer requires numbers and can tolerate the rounding.
+
+## When to keep NDJSON instead of converting it
+
+Conversion to a JSON array is the right move when the consumer expects one document: a Postman collection, a MongoDB `mongoimport --jsonArray` import, a fixture file, a review tool, or an API that accepts an array. It is also the right move when you want to inspect record counts and nested fields in one view.
+
+Keep the NDJSON when the consumer is line-oriented. `jq`, Vector, Fluent Bit, and most log stores are happier with one record per line, and a file that is larger than memory should not be turned into one giant array. In that case, use the converter to sample and validate a slice, then keep the full export in its original framing.
+
+The [fix guide for JSON.parse errors](/blog/fix-unexpected-token-json-parse-ndjson/) covers the code-level version of the same split-and-parse pattern, including how to preserve line numbers when you skip blank lines.
+
+## Frequently asked questions
+
+### Is NDJSON the same thing as JSON Lines?
+
+Yes. NDJSON and JSON Lines describe the same framing: UTF-8 text with exactly one complete JSON value per line, terminated by a newline. The `.ndjson` and `.jsonl` extensions are both common, and the two community specifications differ mainly in wording and example conventions rather than the record format.
+
+### Is NDJSON an official IETF standard?
+
+There is no IETF RFC named NDJSON. The newline-delimited format is defined by the community NDJSON specification and the JSON Lines site. RFC 7464 defines JSON-seq, which is the IETF line-oriented format but uses an ASCII Record Separator before each value instead of relying on newlines.
+
+### Can I convert a JSON array back into NDJSON?
+
+Yes. Serialize each array element on its own line and remove the surrounding brackets and separating commas. Be careful with a naive newline-to-comma replacement, because a JSON string can contain an escaped newline and pretty-printed records already span lines. A JSON-aware script or `jq` can emit one compact record per line safely.
+
+### Why does JSON.parse fail when I pass it an NDJSON file?
+
+`JSON.parse` expects exactly one complete JSON value followed by whitespace. An NDJSON file contains many values, so parsing stops when the parser encounters the second record's opening brace. Split the text into lines and parse each non-empty line separately, or use a tool that reports which line failed.
+
+Continue with [Converting BigQuery and Elastic NDJSON exports into JSON arrays](/blog/convert-bigquery-elastic-ndjson-to-json-array/) or flatten the resulting array into a spreadsheet with [Nested JSON to Excel-Ready CSV](/tools/nested-json-to-csv/).

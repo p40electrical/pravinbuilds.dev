@@ -15,9 +15,11 @@ Inspect `git diff main...HEAD` (or staged changes) and evaluate every section be
 - [ ] Every textarea, file input/dropzone, and output container has `ph-no-capture` and `data-ph-no-capture`.
 - [ ] No hardcoded secrets, API keys, or `.env` references.
 - [ ] Regex patterns audited for nested quantifiers / catastrophic backtracking (ReDoS).
+- [ ] MCP/API safety (if adding `mcp.ts` or server endpoints): exposure mode matches `docs/mcp-and-api-plan.md` (no secrets/multi-MB tools exposed on Free-tier remote Worker), `maxInputBytes` enforced before parsing, SSRF IP/scheme blocks on any outbound `fetch()`, and `wrangler.jsonc` keeps `pravinbuilds.dev` purely static (no global `run_worker_first`).
 
 ## 2. Architecture & Performance
 - [ ] Tool uses decentralized `src/tools/<slug>/meta.ts` (no monolithic registry edits) and hydrates via `ToolRunner.tsx`.
+- [ ] Any `mcp.ts` adapter is strictly isolated from browser bundles (`Tool.tsx`, `ToolRunner.tsx`, layouts).
 - [ ] Heavy file or large-payload processing runs in a Web Worker rather than blocking the main thread.
 - [ ] No heavy third-party packages (>50 kB gzipped) where native browser APIs suffice; `posthog-js` remains dynamically imported in `src/lib/analytics.ts`.
 - [ ] Heavy libraries (PDF/image) and external fonts are avoided or dynamically imported on user interaction (`public/fonts/` holds local `.woff2` fonts).
