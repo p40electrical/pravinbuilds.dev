@@ -1,0 +1,205 @@
+---
+title: "Fixing \"Unexpected Token\" Errors When Parsing NDJSON Files in JavaScript"
+description: "JSON.parse expects one value, not a file of records. Match the error message to its cause and parse NDJSON line by line with exact line numbers."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["ndjson-to-json", "json-formatter", "nested-json-to-csv"]
+tags: ["javascript", "json-parse", "ndjson", "debugging"]
+howToSteps:
+  - "Reproduce the failure with the first two lines of the file, then check whether the input is really one JSON document."
+  - "If the file has one complete value per line, split on newlines and parse each non-empty line with an index-based loop."
+  - "Report the original line number and the parser's position column, then check for BOM, CRLF, prefixes, and trailing commas."
+  - "Verify types after parsing, especially 16+ digit identifiers that may have been rounded by IEEE-754 conversion."
+faqs:
+  - question: "Why does JSON.parse say \"Unexpected non-whitespace character after JSON\"?"
+    answer: "The parser finished one complete JSON value and then found more non-whitespace text, usually the opening brace of the second record in an NDJSON file. JSON.parse accepts exactly one value per call, so the fix is to split the text into lines and call JSON.parse once per non-empty line instead of passing the whole file."
+  - question: "Can JSON.parse handle multiple JSON objects separated by newlines?"
+    answer: "No. Newline-separated objects are multiple JSON values, and JSON.parse expects one value followed only by whitespace. JavaScript's JSON object has no multi-document mode. Use a per-line loop, a streaming reader such as Node's readline, or a CLI such as jq that understands line-delimited input."
+  - question: "How do I keep the correct line number when skipping blank lines?"
+    answer: "Loop over the original line array with its index and skip blank entries inside the loop. Do not filter the array first and then map over it: filtering renumbers the remaining lines, so an error reported as line 3 may actually be line 7 in the file. The index-based loop keeps diagnostics aligned with the editor."
+  - question: "Why does parsing succeed but a 19-digit ID still change?"
+    answer: "The failure is numeric precision, not syntax. JSON.parse converts every JSON number to an IEEE-754 double, which cannot exactly represent integers above 9,007,199,254,740,991. Keep IDs as strings at the source, or use a converter that quotes unsafe integer literals before parsing and emits them as exact decimal strings."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The error usually arrives after a change that looks harmless: a log download becomes an `.ndjson` file, someone passes its text straight to `JSON.parse`, and the console reports an unexpected token at the start of the second line. The parser is not broken. It is being asked to read a file that contains several JSON values when its grammar allows exactly one.
+
+> `JSON.parse` accepts one complete JSON value, so calling it on a file with several newline-separated records throws an "Unexpected token" or "Unexpected non-whitespace character after JSON" error at the second record. Split the file into lines, skip blanks, and call `JSON.parse` on each line, or wrap the records in an array with commas.
+
+<ToolCallout slug="ndjson-to-json" />
+
+## Reproducing the failure with two records
+
+A two-line NDJSON file is enough to trigger the error:
+
+```js
+const text = '{"id":1,"level":"info"}\n{"id":2,"level":"warn"}';
+JSON.parse(text);
+```
+
+Node.js and browser engines word the failure differently, but they all mean the same thing: the first object ended, and more non-whitespace text followed.
+
+```text
+Unexpected non-whitespace character after JSON at position 20 (line 2 column 1)
+```
+
+Older V8 builds may say `Unexpected token { in JSON at position 21`; Firefox may report `JSON.parse: unexpected non-whitespace character after JSON data`. Do not write code that branches on the exact wording. Branch on the cause: the input contains more than one JSON value.
+
+The same failure appears in other shapes:
+
+| Error text (varies by engine) | Actual cause | Fix |
+| --- | --- | --- |
+| `Unexpected non-whitespace character after JSON` | Multiple values, typically NDJSON | Parse one line at a time |
+| `Unexpected token '<'` | An HTML error page or proxy response was parsed as JSON | Check the HTTP status and `Content-Type` before parsing |
+| `Expected double-quoted property name` | Trailing comma, single quotes, comment, or unquoted key | Use strict JSON; remove the trailing comma |
+| `Unexpected end of JSON input` | Truncated record, empty string, or an incomplete final line | Check the file tail and skip blank input |
+| `Bad control character in string literal` | A raw tab or newline inside a quoted string | Escape it as `\t` or `\n` |
+| `Unexpected token 'd'` at the start of `data: {...}` | The input is an SSE stream, not NDJSON | Strip the `data:` prefix first |
+
+## The minimal correct per-line parser
+
+The important detail is the index-based loop. It preserves the physical line number for diagnostics:
+
+```js
+const text = '{"id":1,"level":"info"}\n\n{"id":2,"level":"warn"}';
+const lines = text.split(/\r?\n/);
+const records = [];
+
+for (let index = 0; index < lines.length; index += 1) {
+  const line = lines[index];
+  if (!line.trim()) continue;
+
+  try {
+    records.push(JSON.parse(line));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const position = message.match(/position (\d+)/i);
+    const column = position ? Number(position[1]) + 1 : undefined;
+    const location = column ? `Line ${index + 1}, Col ${column}` : `Line ${index + 1}`;
+    throw new Error(`${location}: ${message}`, { cause: error });
+  }
+}
+
+const json = JSON.stringify(records, null, 2);
+```
+
+The output is a JSON array. The line number refers to the file, including the blank line, so it matches what the editor shows.
+
+A shorter version that many tutorials use is subtly worse:
+
+```js
+// Do not copy this if you need useful error locations.
+const records = text
+  .split("\n")
+  .filter((line) => line.trim())
+  .map((line) => JSON.parse(line));
+```
+
+It works for a clean file, but filtering first renumbers the records. A failure that the editor calls line 7 can be reported as line 4. It also splits only on `\n`, leaving a trailing `\r` on every line from a Windows file. JavaScript tolerates trailing whitespace, so the parser usually accepts it, but the habit breaks when a length check or a hash includes the carriage return.
+
+## Streaming a file that does not fit in memory
+
+A browser string has to hold the whole file, and a per-line loop still holds every parsed record if you collect them. Node can stream the lines and keep only the records you need:
+
+```js
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
+
+const records = [];
+const reader = createInterface({
+  input: createReadStream("events.ndjson"),
+  crlfDelay: Number.POSITIVE_INFINITY,
+});
+
+let lineNumber = 0;
+for await (const line of reader) {
+  lineNumber += 1;
+  if (!line.trim()) continue;
+
+  try {
+    records.push(JSON.parse(line));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Line ${lineNumber}: ${message}`);
+    process.exitCode = 1;
+    break;
+  }
+}
+```
+
+`crlfDelay: Infinity` makes `readline` treat `\r\n` as one terminator, so a CRLF file does not leave stray carriage returns. The line counter still advances for blank lines, preserving the physical offset.
+
+## Why a newline-to-comma replacement is not a parser
+
+The tempting one-liner is to turn the file into an array with punctuation:
+
+```js
+const json = `[${text.replace(/\n/g, ",")}]`;
+```
+
+It fails in at least four ways:
+
+- A trailing newline produces a trailing comma before `]`, which is invalid JSON.
+- Blank lines produce double commas.
+- Pretty-printed records contain internal newlines, and the replacement tears them apart.
+- A Windows CRLF leaves `\r` before each comma.
+
+A JSON-aware converter or a per-line loop does not have these failure modes because it works with parsed values, not punctuation.
+
+## Three real-world inputs that look like NDJSON but are not
+
+### 1. A pretty-printed JSON document
+
+```json
+{
+  "id": 1,
+  "level": "info"
+}
+```
+
+This is one value spread across four lines. A line-oriented parser fails on line 1 because the object is incomplete. Use `JSON.parse` on the whole text, or a formatter such as [JSON Formatter & Validator](/tools/json-formatter/) to confirm the document is valid before treating it as a record stream.
+
+### 2. A UTF-8 BOM, CRLF, or a missing final newline
+
+A BOM before the first `{` makes the first character invalid JSON in some engines. Strip it before parsing. Split on `/\r?\n/` rather than `"\n"` so Windows files do not carry a carriage return into every line. The last line often has no terminator; a per-line loop handles that naturally, while a parser that requires a trailing newline rejects a perfectly good final record.
+
+### 3. Log prefixes, SSE, and wrapped payloads
+
+A log line like this is not JSON:
+
+```text
+2026-12-12T09:14:03.221Z INFO {"id":1,"level":"info"}
+```
+
+The timestamp and level are plain-text framing. Extract the `{...}` substring or configure the logger to emit JSON-only lines. An SSE stream has the same problem with `data:` prefixes. The [NDJSON converter's](/tools/ndjson-to-json/) SSE option strips `data:` and ignores `event:`, `id:`, `retry:`, and comment lines, but only when each event uses a single data line.
+
+## The parse can succeed and still corrupt the data
+
+Syntax errors are loud. Precision loss is silent. This line parses without an exception:
+
+```js
+JSON.parse('{"session_id":7312456789012345678}');
+// { session_id: 7312456789012346000 }
+```
+
+The identifier is now a different number. If it is a database key, a join, or an audit reference, the damage appears downstream where it is much harder to trace. Check the type and value of every 16+ digit integer after parsing, and prefer string IDs at the source. The converter's Keep unsafe integers exact option shows the alternative: quote the integer literal before parsing, then emit the digits as a string.
+
+## Frequently asked questions
+
+### Why does JSON.parse say "Unexpected non-whitespace character after JSON"?
+
+The parser finished one complete JSON value and then found more non-whitespace text, usually the opening brace of the second record in an NDJSON file. `JSON.parse` accepts exactly one value per call, so the fix is to split the text into lines and call `JSON.parse` once per non-empty line instead of passing the whole file.
+
+### Can JSON.parse handle multiple JSON objects separated by newlines?
+
+No. Newline-separated objects are multiple JSON values, and `JSON.parse` expects one value followed only by whitespace. JavaScript's `JSON` object has no multi-document mode. Use a per-line loop, a streaming reader such as Node's `readline`, or a CLI such as `jq` that understands line-delimited input.
+
+### How do I keep the correct line number when skipping blank lines?
+
+Loop over the original line array with its index and skip blank entries inside the loop. Do not filter the array first and then map over it: filtering renumbers the remaining lines, so an error reported as line 3 may actually be line 7 in the file. The index-based loop keeps diagnostics aligned with the editor.
+
+### Why does parsing succeed but a 19-digit ID still change?
+
+The failure is numeric precision, not syntax. `JSON.parse` converts every JSON number to an IEEE-754 double, which cannot exactly represent integers above 9,007,199,254,740,991. Keep IDs as strings at the source, or use a converter that quotes unsafe integer literals before parsing and emits them as exact decimal strings.
+
+For the format background, read [What is NDJSON and why pipelines prefer it](/blog/what-is-ndjson-json-lines-vs-json-array/). For export-specific steps, see [converting BigQuery and Elastic NDJSON](/blog/convert-bigquery-elastic-ndjson-to-json-array/).

@@ -1384,7 +1384,9 @@ export function generateProtoSampleJson(
   const methodTarget = activeRpc
     ? activeRpc.fullMethod
     : `${parsed.packageName ? `${parsed.packageName}.` : ""}YourService/YourMethod`;
-  const grpcurlCommand = `grpcurl -plaintext -d '${compactPayload}' localhost:50051 ${methodTarget}`;
+  // Escape single quotes so the copied command survives POSIX shells as-is.
+  const shellPayload = compactPayload.replace(/'/g, `'\\''`);
+  const grpcurlCommand = `grpcurl -plaintext -d '${shellPayload}' localhost:50051 ${methodTarget}`;
 
   return {
     ok: true,

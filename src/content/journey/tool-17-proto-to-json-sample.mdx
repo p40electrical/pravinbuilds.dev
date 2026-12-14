@@ -1,13 +1,13 @@
 ---
-title: "Tool #15 / 100: Protobuf .proto to Sample JSON Generator"
-description: "Ship log for Tool #15: building a zero-dependency Proto3/Proto2 .proto parser that emits canonical ProtoJSON payloads and grpcurl commands in the browser."
+title: "Tool #17 / 100: Protobuf .proto to Sample JSON Generator"
+description: "Ship log for Tool #17: building a zero-dependency Proto3/Proto2 .proto parser that emits canonical ProtoJSON payloads and grpcurl commands in the browser."
 pubDate: 2026-12-12
 author: aarav-mehta
-toolNumber: 15
+toolNumber: 17
 relatedTools: ["proto-to-json-sample", "json-formatter", "json-schema-to-ts"]
 ---
 
-Tool #15 is live: [Protobuf .proto to Sample JSON Generator](/tools/proto-to-json-sample/).
+Tool #17 is live: [Protobuf .proto to Sample JSON Generator](/tools/proto-to-json-sample/).
 
 Microservices developers testing gRPC endpoints routinely waste ten minutes hand-crafting a sample JSON body from a `.proto` file—only to hit `grpcurl` unmarshal errors because an `int64` wasn't quoted, a `Timestamp` was formatted as `{ seconds, nanos }`, or two `oneof` branches were left populated at once.
 
@@ -35,4 +35,4 @@ Separating `oneofMode` into `"first"` (default, valid wire payload) and `"all"` 
 
 ## Progress
 
-15 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.
+17 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.

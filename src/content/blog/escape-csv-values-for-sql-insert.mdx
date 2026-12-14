@@ -1,0 +1,121 @@
+---
+title: "Avoiding SQL Injection and Encoding Bugs When Seeding Databases from CSV"
+description: "An escaping checklist for CSV-to-SQL seeding: quote doubling, MySQL backslashes, NUL bytes, identifier quoting, and why literals are not a security layer."
+pubDate: 2026-12-11
+author: kabir-nair
+relatedTools: ["csv-to-sql-insert", "webhook-hmac-verifier", "json-to-zod"]
+tags: ["sql-injection", "security", "csv", "database", "encoding"]
+howToSteps:
+  - "Classify each value: a string literal, a number, or an identifier that becomes SQL syntax."
+  - "Apply the target engine's escaping rules to string literals and reject identifiers that are not plain names."
+  - "Normalize the file to UTF-8, remove or replace NUL bytes, and check for a byte-order mark."
+  - "Run verification queries after import to confirm quotes, counts, and NULLs survived."
+faqs:
+  - question: "Does escaping quotes prevent SQL injection in a CSV import?"
+    answer: "Escaping prevents a string value from terminating its literal and becoming SQL, but it does not make arbitrary string concatenation safe. Injection risk comes from values that enter the query as syntax: table and column names, ORDER BY clauses, and identifiers written by a user. Parameterized queries remove the risk for values; identifiers must be validated against a strict allowlist instead of escaped."
+  - question: "How do I escape single quotes for MySQL compared with PostgreSQL?"
+    answer: "Both accept doubling the quote, so O'Brien becomes 'O''Brien'. MySQL also treats a backslash as an escape character in its default sql_mode, so every backslash in the value must be doubled as well, or C:\\temp is read as a tab. PostgreSQL treats backslashes literally when standard_conforming_strings is on, which has been the default since 9.1. SQLite matches PostgreSQL's quote doubling and has no backslash escaping."
+  - question: "Why does my CSV import fail with an invalid byte sequence error?"
+    answer: "The file is probably not UTF-8. A CSV exported from Excel on Windows is often Windows-1252, where an accented character is a single byte that is invalid in UTF-8. Re-export as CSV UTF-8, or convert with iconv before importing. PostgreSQL also rejects NUL bytes in text columns outright, so a stray 0x00 must be removed before the statement is built."
+  - question: "Can I parameterize a table name in an INSERT statement?"
+    answer: "No. SQL parameters bind values only, so a table or column name cannot be a placeholder. That is why an importer must validate identifiers against a strict pattern such as lowercase letters, digits, and underscores, and quote them for the engine. A table name containing a semicolon or a space should be rejected, not escaped and hoped for."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+"Just escape the quotes" is the advice that makes CSV imports work in a demo and fail in production. Escaping is one of four separate problems in a seed script, and the other three produce errors that look like data corruption rather than security failures.
+
+> Escaping CSV values for SQL means doubling single quotes, doubling backslashes for MySQL, quoting identifiers, and never concatenating untrusted table names. This checklist covers the failures that survive a naive escape, including NUL bytes, leading-zero identifiers, and multi-byte text that changes length after normalization.
+
+<ToolCallout slug="csv-to-sql-insert" />
+
+## The escaping checklist, engine by engine
+
+| Input character or shape | PostgreSQL | MySQL | SQLite |
+| --- | --- | --- | --- |
+| Single quote `'` | Double it: `''` | Double it: `''` | Double it: `''` |
+| Backslash `\` | Literal when `standard_conforming_strings` is on | Double it: `\\` | Literal |
+| NUL byte `0x00` | Rejected in `text`; remove it | `\0` inside a string literal | Remove it; embedded NUL is unsafe |
+| Newline inside a value | Fine inside a literal | Fine inside a literal | Fine inside a literal |
+| Double quote `"` | Only special in identifiers | Only special in identifiers | Only special in identifiers |
+| Identifier | Quote with `"`, double embedded `"` | Quote with backtick, double embedded backtick | Quote with `"` |
+| Boolean | `TRUE` / `FALSE` | `1` / `0` | `1` / `0` |
+| Date | `DATE '2024-01-31'` | `DATE '2024-01-31'` | Plain `'2024-01-31'` text |
+
+The most common bug in this table is the backslash. A CSV cell containing a Windows path such as `C:\temp` is valid PostgreSQL but, in MySQL's default mode, the `\t` becomes a tab and the stored value silently changes. Doubling the backslash before doubling the quote is the fix, and it has to happen in that order.
+
+## Why literals are not a security boundary
+
+An `INSERT` statement built from escaped literals is safe for *values* as long as the escaping is correct for the engine and the connection's SQL mode. It is not safe as a general pattern for building SQL in application code:
+
+- Escaping depends on the connection mode. MySQL's `NO_BACKSLASH_ESCAPES` mode changes what a backslash means, so a correct escape under one `sql_mode` is wrong under another.
+- Character set conversion can change what a byte means after the string was checked.
+- Values are not the only thing that can become syntax. Table names, column names, and `ORDER BY` fragments cannot be parameterized at all.
+
+The rule that survives every engine is: parameterize values, and validate identifiers against a strict allowlist. A literal-generating tool is appropriate for a static `.sql` file that a human reviews and runs, not for a query built in response to a request.
+
+This is why the generator validates the table name against `^[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?$` and refuses input like `users; DROP TABLE users`. A semicolon in a table name is not a quoting problem; it is an attack, and no amount of doubling makes it a table name.
+
+## Three real encoding failures
+
+### 1. Excel exported Windows-1252, not UTF-8
+
+An accented name like `Müller` becomes two bytes in UTF-8 and one byte in Windows-1252. Import the second into a UTF-8 database and PostgreSQL raises `invalid byte sequence for encoding "UTF8"`. The fix is at the export step, not in the SQL: choose "CSV UTF-8" in Excel, or convert the file with `iconv -f WINDOWS-1252 -t UTF-8`. The generator reads the file as text, so it cannot guess the original encoding.
+
+### 2. A UTF-8 BOM turns the first column name into garbage
+
+Excel's "CSV UTF-8" export begins with a byte-order mark, `EF BB BF`. Naive parsers keep it, so the first header becomes `\uFEFFid` and the generated statement references a column that does not exist. The parser behind this tool strips a leading BOM, but a custom ETL script usually does not.
+
+### 3. NUL bytes hide in concatenated exports
+
+A NUL (`0x00`) can arrive from a broken export or from a string that was truncated in a C-style buffer. PostgreSQL cannot store it in a `text` column and aborts the transaction. MySQL accepts `\0` inside a literal, but the value is then awkward to query. Removing NUL bytes is the only portable choice, and the removal should be reported rather than silent: the generator counts and warns.
+
+## Verification queries after the import
+
+Escaping bugs usually announce themselves through counts, not error messages. Run these three queries after every seed:
+
+```sql
+-- 1. Row count matches the CSV line count minus the header
+SELECT count(*) FROM customers;
+
+-- 2. Values that should be present are not NULL
+SELECT count(*) FROM customers WHERE email IS NULL;
+
+-- 3. Quotes survived instead of terminating a literal
+SELECT count(*) FROM customers WHERE full_name LIKE '%''%';
+```
+
+If the first query returns fewer rows than expected, a batch failed and the surrounding transaction may have rolled back. If the second returns more NULLs than the source had empty cells, the empty-as-NULL setting was wrong for that column. If the third returns zero when the CSV contained apostrophes, the escaping mangled the value.
+
+## A safe workflow in order
+
+1. Export as UTF-8 CSV and confirm the header row.
+2. Parse with real CSV rules, not `split(",")`.
+3. Validate the table name and every column identifier.
+4. Infer types, then review the type table before generating.
+5. Escape per engine: quotes, backslashes, and NUL bytes.
+6. Generate batched statements inside one transaction.
+7. Run the file, then verify counts, NULLs, and quotes.
+
+Steps 2 through 6 are what the [CSV to SQL INSERT Batch Generator](/tools/csv-to-sql-insert/) does in the browser tab, which keeps a private export on your machine while still producing reviewable SQL. For the batch arithmetic behind step 6, see [Batch Size Limits for SQL INSERT Statements](/blog/sql-insert-batch-size-limits/).
+
+## Frequently asked questions
+
+### Does escaping quotes prevent SQL injection in a CSV import?
+
+Escaping prevents a string value from terminating its literal and becoming SQL, but it does not make arbitrary string concatenation safe. Injection risk comes from values that enter the query as syntax: table and column names, ORDER BY clauses, and identifiers written by a user. Parameterized queries remove the risk for values; identifiers must be validated against a strict allowlist instead of escaped.
+
+### How do I escape single quotes for MySQL compared with PostgreSQL?
+
+Both accept doubling the quote, so `O'Brien` becomes `'O''Brien'`. MySQL also treats a backslash as an escape character in its default `sql_mode`, so every backslash in the value must be doubled as well, or `C:\temp` is read as a tab. PostgreSQL treats backslashes literally when `standard_conforming_strings` is on, which has been the default since 9.1. SQLite matches PostgreSQL's quote doubling and has no backslash escaping.
+
+### Why does my CSV import fail with an invalid byte sequence error?
+
+The file is probably not UTF-8. A CSV exported from Excel on Windows is often Windows-1252, where an accented character is a single byte that is invalid in UTF-8. Re-export as CSV UTF-8, or convert with `iconv` before importing. PostgreSQL also rejects NUL bytes in text columns outright, so a stray `0x00` must be removed before the statement is built.
+
+### Can I parameterize a table name in an INSERT statement?
+
+No. SQL parameters bind values only, so a table or column name cannot be a placeholder. That is why an importer must validate identifiers against a strict pattern such as lowercase letters, digits, and underscores, and quote them for the engine. A table name containing a semicolon or a space should be rejected, not escaped and hoped for.
+
+## Next steps
+
+The same escaping discipline applies to webhook payloads and JSON bodies. If you verify signatures before storing a payload, the [Webhook HMAC Signature Verifier](/tools/webhook-hmac-verifier/) checks the raw bytes, and the [JSON to Zod Schema Generator](/tools/json-to-zod/) validates the shape before it reaches a table.

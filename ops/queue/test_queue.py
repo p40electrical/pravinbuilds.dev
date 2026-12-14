@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import http.client
 import http.server
 import json
 import os
@@ -14,8 +15,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 QUEUE_DIR = Path(__file__).resolve().parent
@@ -31,6 +30,44 @@ def run_cli(db_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run queue.py CLI as a subprocess against db_path."""
     cmd = [sys.executable, str(QUEUE_PY), "--db", str(db_path), *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+class _HttpResponse:
+    """Small response shim so tests can keep their `with ... as resp` blocks."""
+
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_HttpResponse":
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        return None
+
+
+def http_request(
+    port: int,
+    path: str,
+    *,
+    method: str = "GET",
+    payload: bytes | None = None,
+) -> _HttpResponse:
+    """Send one request to the local handler on 127.0.0.1 with http.client.
+
+    http.client parses no URL scheme and dials one fixed host, so a path built
+    from a variable cannot reach file:// or another origin.
+    """
+    headers = {"Content-Type": "application/json"} if payload is not None else {}
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        return _HttpResponse(resp.status, resp.read())
+    finally:
+        conn.close()
 
 
 class TestQueueCLI(unittest.TestCase):
@@ -249,12 +286,12 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+            with http_request(port, "/") as resp:
                 self.assertEqual(resp.status, 200)
                 html = resp.read().decode("utf-8")
                 self.assertIn("Solo Tools Queue Monitor", html)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with http_request(port, "/api/state") as resp:
                 self.assertEqual(resp.status, 200)
                 state = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(state["summary"]["total"], 100)
@@ -262,13 +299,12 @@ class TestQueueCLI(unittest.TestCase):
                 self.assertEqual(len(state["tools"]), 100)
                 self.assertEqual(len(state["tools"][0]["blogs"]), 3)
 
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/release/T002",
+            with http_request(
+                port,
+                "/api/release/T002",
                 method="POST",
-                data=b'{"reason":"test release"}',
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req) as resp:
+                payload=b'{"reason":"test release"}',
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 rel_payload = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(rel_payload["tool"]["status"], "todo")
@@ -347,10 +383,11 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            create_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks",
+            with http_request(
+                port,
+                "/api/tasks",
                 method="POST",
-                data=json.dumps(
+                payload=json.dumps(
                     {
                         "title": "Add keyboard shortcut hint",
                         "task_type": "change",
@@ -359,36 +396,34 @@ class TestQueueCLI(unittest.TestCase):
                         "details": "Show Cmd+Enter hint",
                     }
                 ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(create_req) as resp:
+            ) as resp:
                 self.assertEqual(resp.status, 201)
                 m2 = json.loads(resp.read().decode("utf-8"))["task"]
                 self.assertEqual(m2["task_id"], "M002")
 
-            status_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks/M002/status",
+            with http_request(
+                port,
+                "/api/tasks/M002/status",
                 method="POST",
-                data=b'{"status":"in_progress"}',
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(status_req) as resp:
+                payload=b'{"status":"in_progress"}',
+            ) as resp:
                 self.assertEqual(resp.status, 200)
                 self.assertEqual(
                     json.loads(resp.read().decode("utf-8"))["task"]["status"],
                     "in_progress",
                 )
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state") as resp:
+            with http_request(port, "/api/state") as resp:
                 state = json.loads(resp.read().decode("utf-8"))
                 self.assertEqual(state["summary"]["manual_tasks"]["total"], 2)
                 self.assertEqual(state["summary"]["manual_tasks"]["in_progress"], 1)
                 self.assertEqual(state["summary"]["manual_tasks"]["done"], 1)
 
-            del_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/tasks/M001", method="DELETE"
-            )
-            with urllib.request.urlopen(del_req) as resp:
+            with http_request(
+                port,
+                "/api/tasks/M001",
+                method="DELETE",
+            ) as resp:
                 self.assertEqual(resp.status, 200)
         finally:
             server.shutdown()
@@ -408,30 +443,267 @@ class TestQueueCLI(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+            with http_request(port, "/") as resp:
                 html = resp.read().decode("utf-8")
                 self.assertIn("Reusable Prompt Studio", html)
                 self.assertIn("EXACT_ORIGINAL_PROMPT", html)
 
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/agents") as resp:
+            with http_request(port, "/api/agents") as resp:
                 self.assertEqual(resp.status, 200)
                 agents_info = json.loads(resp.read().decode("utf-8"))
                 cli_ids = {c["id"] for c in agents_info["clis"]}
                 self.assertEqual(cli_ids, {"agy", "opencode", "codex", "claude", "gemini"})
                 self.assertGreaterEqual(len(agents_info["worktrees"]), 1)
 
-            bad_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/agents/run",
+            bad_resp = http_request(
+                port,
+                "/api/agents/run",
                 method="POST",
-                data=json.dumps({"agent_cli": "rm-rf", "prompt": "hi"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                payload=json.dumps({"agent_cli": "rm-rf", "prompt": "hi"}).encode("utf-8"),
             )
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_req)
-            self.assertEqual(ctx.exception.code, 400)
+            self.assertEqual(bad_resp.status, 400)
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_08_backlink_tracker_cli_and_http_api(self) -> None:
+        init_res = run_cli(self.db_path, "init")
+        self.assertEqual(init_res.returncode, 0, init_res.stderr)
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            total = conn.execute("SELECT COUNT(*) FROM backlinks;").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertGreaterEqual(total, 150)
+
+        seed_res = run_cli(self.db_path, "backlink-seed")
+        self.assertEqual(seed_res.returncode, 0, seed_res.stderr)
+        self.assertIn("Added 0 backlinks", seed_res.stdout)
+
+        links = json.loads(run_cli(self.db_path, "backlink-list").stdout)
+        target = next(b for b in links if b["link_type"] == "dofollow")
+        bid = target["backlink_id"]
+
+        upd_res = run_cli(
+            self.db_path,
+            "backlink-update",
+            bid,
+            "--status",
+            "done",
+            "--post-title",
+            "Show HN: JSON formatter",
+            "--post-url",
+            "https://news.ycombinator.com/item?id=1",
+            "--target-url",
+            "/tools/json-formatter/",
+            "--rel",
+            "noopener",
+            "--note",
+            "Posted on launch day",
+        )
+        self.assertEqual(upd_res.returncode, 0, upd_res.stderr)
+        updated = json.loads(upd_res.stdout)
+        self.assertEqual(updated["status"], "done")
+        self.assertEqual(updated["post_title"], "Show HN: JSON formatter")
+        self.assertTrue(bool(updated["completed_at"]))
+        self.assertIn("Posted on launch day", updated["notes"])
+
+        add_res = run_cli(
+            self.db_path,
+            "backlink-add",
+            "--site",
+            "Test Directory",
+            "--url",
+            "https://example.com/",
+            "--dr",
+            "55",
+            "--link-type",
+            "mixed",
+            "--requirements",
+            "Badge required",
+        )
+        self.assertEqual(add_res.returncode, 0, add_res.stderr)
+        created = json.loads(add_res.stdout)
+        self.assertTrue(created["backlink_id"].startswith("L"))
+        self.assertEqual(created["link_type"], "mixed")
+
+        stats = json.loads(run_cli(self.db_path, "backlink-stats").stdout)
+        self.assertEqual(stats["done"], 1)
+        self.assertGreaterEqual(stats["link_types"]["mixed"], 1)
+
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), qmod.make_http_handler(self.db_path)
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with http_request(port, "/backlinks") as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Backlink Tracker", resp.read().decode("utf-8"))
+
+            with http_request(port, "/api/backlinks?status=done") as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(payload["backlinks"]), 1)
+                self.assertIn("tool-directory", payload["categories"])
+
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}",
+                method="POST",
+                payload=b'{"status":"skipped"}',
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(
+                    json.loads(resp.read().decode("utf-8"))["backlink"]["status"],
+                    "skipped",
+                )
+
+            with http_request(
+                port,
+                "/api/backlinks",
+                method="POST",
+                payload=json.dumps(
+                    {"site_name": "API Dir", "url": "https://api.example.com/"}
+                ).encode("utf-8"),
+            ) as resp:
+                self.assertEqual(resp.status, 201)
+                api_created = json.loads(resp.read().decode("utf-8"))["backlink"]
+
+            with http_request(
+                port,
+                f"/api/backlinks/{api_created['backlink_id']}",
+                method="DELETE",
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_09_backlink_posts_multiple_per_site(self) -> None:
+        run_cli(self.db_path, "init")
+
+        links = json.loads(run_cli(self.db_path, "backlink-list").stdout)
+        site = links[0]
+        bid = site["backlink_id"]
+        self.assertEqual(site["posts"], [])
+
+        first = run_cli(
+            self.db_path,
+            "backlink-post-add",
+            bid,
+            "--title",
+            "First listing",
+            "--url",
+            "https://example.com/listing-1",
+            "--target-url",
+            "/tools/json-formatter/",
+            "--rel",
+            "noopener",
+            "--notes",
+            "Posted from the team account",
+        )
+        self.assertEqual(first.returncode, 0, first.stderr)
+        p1 = json.loads(first.stdout)
+        self.assertEqual(p1["post_id"], bid + "-P1")
+        self.assertEqual(p1["status"], "todo")
+
+        second = run_cli(
+            self.db_path,
+            "backlink-post-add",
+            bid,
+            "--title",
+            "Second listing",
+            "--status",
+            "done",
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        p2 = json.loads(second.stdout)
+        self.assertEqual(p2["post_id"], bid + "-P2")
+
+        listed = json.loads(run_cli(self.db_path, "backlink-list").stdout)
+        site_after = next(b for b in listed if b["backlink_id"] == bid)
+        self.assertEqual(site_after["post_count"], 2)
+        self.assertEqual(site_after["posts_done"], 1)
+        self.assertEqual([p["title"] for p in site_after["posts"]], ["First listing", "Second listing"])
+
+        # Legacy single-post update keeps the first post row in step.
+        legacy = run_cli(
+            self.db_path,
+            "backlink-update",
+            bid,
+            "--post-title",
+            "First listing (edited)",
+        )
+        self.assertEqual(legacy.returncode, 0, legacy.stderr)
+
+        upd = run_cli(
+            self.db_path,
+            "backlink-post-update",
+            p2["post_id"],
+            "--backlink-id",
+            bid,
+            "--status",
+            "skipped",
+            "--url",
+            "https://example.com/listing-2",
+        )
+        self.assertEqual(upd.returncode, 0, upd.stderr)
+        self.assertEqual(json.loads(upd.stdout)["status"], "skipped")
+
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), qmod.make_http_handler(self.db_path)
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with http_request(port, "/backlinks") as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("Posts on this site", html)
+
+            with http_request(port, "/api/backlinks?search=First%20listing%20(edited)") as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(len(payload["backlinks"]), 1)
+                self.assertEqual(payload["backlinks"][0]["posts"][0]["title"], "First listing (edited)")
+
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts",
+                method="POST",
+                payload=json.dumps({"title": "Third listing", "status": "in_progress"}).encode("utf-8"),
+            ) as resp:
+                self.assertEqual(resp.status, 201)
+                p3 = json.loads(resp.read().decode("utf-8"))["post"]
+                self.assertEqual(p3["post_id"], bid + "-P3")
+
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts/{p3['post_id']}",
+                method="POST",
+                payload=json.dumps({"notes": "Waiting for review"}).encode("utf-8"),
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(json.loads(resp.read().decode("utf-8"))["post"]["notes"], "Waiting for review")
+
+            with http_request(port, "/api/state") as resp:
+                summary = json.loads(resp.read().decode("utf-8"))["summary"]["backlinks"]
+                self.assertEqual(summary["posts"]["total"], 3)
+
+            with http_request(
+                port,
+                f"/api/backlinks/{bid}/posts/{p1['post_id']}",
+                method="DELETE",
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        final = json.loads(run_cli(self.db_path, "backlink-list").stdout)
+        final_site = next(b for b in final if b["backlink_id"] == bid)
+        self.assertEqual(final_site["post_count"], 2)
 
 
 if __name__ == "__main__":
