@@ -1,0 +1,150 @@
+---
+title: "YAML Frontmatter Syntax Traps That Break Static Site Builds"
+description: "The frontmatter mistakes that fail Astro, Hugo, and Next.js builds: tabs, unquoted colons, hash comments, duplicate keys, and dates that shift by a day."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["yaml-frontmatter-to-json", "json-formatter", "json-schema-to-ts"]
+tags: ["yaml", "frontmatter", "hugo", "astro", "troubleshooting"]
+howToSteps:
+  - "Paste the failing frontmatter into the YAML Frontmatter to JSON converter and read the reported line and column."
+  - "Replace tabs with spaces and quote any value that contains a colon followed by a space."
+  - "Quote or escape hash characters that are meant to be text rather than comments."
+  - "Remove duplicate keys and confirm that nested lists use consistent indentation."
+  - "Re-convert the block and confirm the JSON values match the intended types before rebuilding the site."
+faqs:
+  - question: "Why does YAML say a tab character is not allowed?"
+    answer: "YAML forbids tabs in indentation; only spaces set block structure. A tab copied from an editor or a CMS field breaks the parse even though it looks aligned. Replace every leading tab with two spaces and the block parses."
+  - question: "Why does a colon in my title break the frontmatter?"
+    answer: "An unquoted colon followed by a space starts a nested mapping, so title: Release: v2 becomes a key with a nested key. Wrap the whole value in quotes to keep the colon as text."
+  - question: "Why was my description cut off at a hash character?"
+    answer: "A hash preceded by a space starts a YAML comment. Everything after it is discarded, so the meta description loses its ending without any build error in some generators. Quote the value or remove the hash."
+  - question: "Why does my post show the previous day after adding a date to frontmatter?"
+    answer: "YAML 1.1 loaders convert an unquoted YYYY-MM-DD value into a UTC timestamp at midnight. Rendering that timestamp in a negative-offset timezone shows the previous day. Keep the date quoted, or format the timestamp in UTC."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+Frontmatter errors are expensive because they fail at the worst moment: mid-build, after the last commit, often on one post out of two hundred. Most of them come from a handful of YAML rules that look optional until they are enforced.
+
+> YAML frontmatter syntax traps come from indentation, quoting, and type inference rather than from your generator. Tabs, unquoted colons, hash comments, duplicate keys, and unquoted dates cause the common failures. Converting the block to JSON with a converter that reports exact line and column numbers shows which rule broke before a rebuild.
+
+<ToolCallout slug="yaml-frontmatter-to-json" />
+
+## Trap table: message, cause, fix
+
+| What you see | Actual cause | Fix |
+| --- | --- | --- |
+| `found character that cannot start any token` | A tab used for indentation | Replace leading tabs with spaces |
+| `Nested mappings are not allowed in compact mappings` | Unquoted colon inside a value (`title: Release: v2`) | Quote the value |
+| `bad indentation of a mapping entry` | Sibling keys aligned at different columns | Align every sibling key |
+| Value ends mid-sentence, no error | `#` after a space started a comment | Quote the value |
+| `duplicated mapping key` | `title` declared twice | Delete one occurrence |
+| Post shows the previous day | Unquoted date cast to a UTC timestamp | Quote the date or format in UTC |
+| `draft` is ignored | `draft: "false"` is a string, not a boolean | Remove the quotes |
+
+## 1. Tabs versus spaces
+
+YAML only uses spaces for structure. A tab anywhere in the indentation is invalid, even when the visual alignment looks correct.
+
+```yaml
+# Breaks
+author:
+	name: Kabir Nair
+
+# Works
+author:
+  name: Kabir Nair
+```
+
+Editors that render tabs as four columns hide the problem. Converting the block to JSON reports the tab at an exact line and column, which is faster than scanning spaces in a terminal.
+
+## 2. Colons and hashes inside values
+
+Two characters change the meaning of the rest of the line:
+
+- `: ` (colon plus space) starts a nested mapping.
+- ` #` (space plus hash) starts a comment.
+
+```yaml
+# Parsed as a nested object
+title: Release: v2.1 notes
+
+# Parsed as the string "Release: v2.1 notes"
+title: "Release: v2.1 notes"
+
+# Description silently ends at "New"
+description: New #1 way to ship
+```
+
+The hash case is the dangerous one. Many parsers succeed, the build passes, and the truncated value ships to production where it becomes a short meta description. JSON output makes the truncation visible because the string simply ends early.
+
+## 3. Duplicate keys
+
+A parser may keep the last value, keep the first value, or throw. Hugo and JavaScript YAML libraries differ here, so a site can behave differently in CI than on a contributor's laptop.
+
+```yaml
+---
+title: First draft title
+slug: first-draft
+title: Final title
+---
+```
+
+Delete the stale key instead of relying on ordering. A converter that flags duplicates turns a silent metadata bug into a one-line fix.
+
+## 4. Dates and type inference
+
+YAML resolves unquoted scalars by pattern. `2026-12-12` becomes a date, `yes` becomes a boolean in YAML 1.1, and `0123` becomes an octal number in some loaders.
+
+```yaml
+# Risky
+pubDate: 2026-12-12
+legacyId: 0123
+draft: no
+
+# Predictable
+pubDate: "2026-12-12"
+legacyId: "0123"
+draft: false
+```
+
+The date case affects every site that publishes from a timezone west of UTC. The identifier case silently changes a chart ID from `0123` to `83`. Quote anything that is an identifier, and use explicit `true`/`false` for flags.
+
+## 5. Block scalars and trailing newlines
+
+`|` keeps line breaks, `>` folds them into spaces, and the chomping indicator controls the trailing newline.
+
+| Header | Behavior | Typical use |
+| --- | --- | --- |
+| `\|` | Keep line breaks, add one trailing newline | Summaries, code samples |
+| `\|-` | Keep line breaks, no trailing newline | Strings compared for equality |
+| `>` | Fold lines into spaces | Long descriptions |
+| `>-` | Fold and strip the trailing newline | Single-line meta descriptions |
+
+A description that renders one paragraph in the editor and two paragraphs in production usually came from a `>` block wrapped at column 80 with a blank line inside it.
+
+## 6. Multiple documents pasted together
+
+If you paste two Markdown files into a converter and get an array, nothing is broken. The converter treats each `---` block whose next line is a key as a separate document and returns one JSON object per file. A horizontal rule that happens to be a `---` line does not create a record because the following line is prose, not a key.
+
+## Verify before the rebuild
+
+Convert the frontmatter to JSON and check three things: every value has the intended type, quoted strings contain the whole sentence, and the key list matches your layout. Then format the result with the [JSON Formatter & Validator](/tools/json-formatter/) if you need sorted keys for a clean diff. If the corrected metadata is consumed by application code, [JSON Schema to TypeScript Interface Generator](/tools/json-schema-to-ts/) can lock the shape with compile-time types.
+
+## Frequently asked questions
+
+### Why does YAML say a tab character is not allowed?
+
+YAML allows only spaces for indentation. Replace leading tabs with two spaces and the block parses.
+
+### Why does a colon in my title break the frontmatter?
+
+An unquoted colon followed by a space starts a nested mapping. Quote the whole value to keep the colon as text.
+
+### Why was my description cut off at a hash character?
+
+A space followed by `#` starts a comment. Everything after it is discarded, often without an error. Quote the value.
+
+### Why does my post show the previous day?
+
+An unquoted date is cast to a UTC timestamp at midnight. Rendering it in a negative-offset timezone shows the previous day; quote the date or format it in UTC.

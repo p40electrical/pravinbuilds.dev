@@ -1,0 +1,124 @@
+---
+title: "Auditing Astro and Hugo Frontmatter by Converting It to JSON"
+description: "Turn Markdown YAML frontmatter into JSON so you can audit titles, dates, drafts, and nested author data across an entire Astro or Hugo content collection."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["yaml-frontmatter-to-json", "json-formatter", "json-to-zod"]
+tags: ["frontmatter", "astro", "hugo", "markdown", "seo"]
+howToSteps:
+  - "Paste one Markdown file, or several files back to back, into the YAML Frontmatter to JSON converter."
+  - "Check the parsed JSON for quoted dates, real booleans, arrays, and nested author objects before trusting a bulk edit."
+  - "Compare the output against your metadata rules for title length, description length, canonical URLs, and draft flags."
+  - "Enable Include Markdown body when you also want the article text in the same JSON record."
+  - "Copy or download the JSON and run your validation or spreadsheet import against it."
+faqs:
+  - question: "How do I convert Markdown frontmatter to JSON?"
+    answer: "Paste the Markdown file into a browser-based frontmatter converter. It reads the YAML between the opening and closing --- lines, maps keys, lists, nested objects, and block scalars into JSON, and leaves the Markdown body out unless you enable it. The original file is never uploaded."
+  - question: "Does YAML frontmatter parsing change my publication dates?"
+    answer: "It can, if your parser treats an unquoted date as a timestamp. YAML 1.1 libraries convert 2026-12-12 into a UTC datetime, which can display as the previous day in western timezones. This converter keeps ISO-looking dates as strings so the value matches what your static site build reads."
+  - question: "Why is my frontmatter a JSON array instead of an object?"
+    answer: "The converter returns an array when the input contains more than one frontmatter block. That happens when you paste several Markdown files at once, which is the intended batch behavior. Paste a single file to get a single JSON object."
+  - question: "Can I audit a whole content collection this way?"
+    answer: "Yes, but paste in batches rather than thousands of posts at once. Concatenate the frontmatter blocks, convert them to a JSON array, then check required keys, title and description lengths, canonical URLs, and draft flags with a script or spreadsheet."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+Frontmatter is the only part of a Markdown post that your build reads before rendering. A single unquoted colon, a `draft: yes` that is not a boolean, or a date that turns into a timestamp can ship a broken page that still looks fine in the editor. Converting the block to JSON gives you a data structure you can inspect, diff, and validate.
+
+> YAML frontmatter to JSON conversion extracts the block between `---` delimiters from Markdown, maps scalars, lists, nested objects, and block scalars into JSON, and reports exact line and column errors when the YAML is invalid. The YAML Frontmatter to JSON Converter runs inside your browser tab, so unpublished drafts and internal URLs are not uploaded.
+
+<ToolCallout slug="yaml-frontmatter-to-json" />
+
+## What each YAML construct becomes in JSON
+
+The mapping is mechanical, but four constructs hide surprises that break metadata audits.
+
+| YAML frontmatter | JSON result | Audit note |
+| --- | --- | --- |
+| `title: "My post"` | `"title": "My post"` | Store the plain string; your template adds the site suffix |
+| `pubDate: 2026-12-12` | `"pubDate": "2026-12-12"` | Keep it a string; a YAML 1.1 timestamp parser shifts the day |
+| `draft: false` | `"draft": false` | A boolean, not the string `"false"` |
+| `tags: [astro, seo]` | `"tags": ["astro", "seo"]` | Empty `[]` stays an empty array |
+| `author:` with nested keys | `"author": { "name": "...", "role": "..." }` | Nested maps are the usual home of typos |
+| `socials:` with `- platform:` items | `"socials": [ { "platform": "..." } ]` | Lists of maps are the construct most hand-written parsers fail |
+| `summary: \|` | One string with `\n` line breaks | Literal block scalars keep line breaks |
+| `summary: >-` | One string with spaces | Folded block scalars join lines |
+| `# comment` | Omitted | Comments never reach your JSON |
+
+## A real audit loop for a content collection
+
+Start with one post. Paste the file, confirm the output matches what your layout expects, then scale to a batch.
+
+```md
+---
+title: "Shipping a static blog with Astro"
+pubDate: 2026-12-12
+draft: false
+author:
+  name: Kabir Nair
+  socials:
+    - platform: github
+      handle: kabirn
+tags: [astro, markdown, seo]
+---
+```
+
+The converter returns:
+
+```json
+{
+  "title": "Shipping a static blog with Astro",
+  "pubDate": "2026-12-12",
+  "draft": false,
+  "author": {
+    "name": "Kabir Nair",
+    "socials": [{ "platform": "github", "handle": "kabirn" }]
+  },
+  "tags": ["astro", "markdown", "seo"]
+}
+```
+
+Now the checks are plain data checks: `typeof draft === "boolean"`, `tags.length > 0`, `title.length <= 60`, and `new URL(canonical)` for every post that sets one.
+
+## Three frontmatter failures JSON makes obvious
+
+**1. A date that is not a date.** `pubDate: 2026-12-12` is unambiguous as text. Fed through a YAML 1.1 loader it becomes a UTC midnight timestamp, and a browser in Los Angeles renders the post as December 11. Comparing the raw frontmatter string with the rendered date exposes the drift in minutes.
+
+**2. A draft flag that is a string.** `draft: "false"` is truthy in JavaScript, so `if (post.draft)` hides the post in production. JSON output shows `"draft": "false"` with visible quotes, while a real boolean appears as `false`.
+
+**3. A description that breaks the meta tag.** A description pasted from a spreadsheet often contains a colon or a hash. Unquoted, the colon starts a nested mapping and the hash truncates the value as a comment. The converter fails with the exact line and column instead of shipping a truncated `<meta name="description">`.
+
+## Frontmatter metadata checklist
+
+| Field | Correct JSON type | Common failure |
+| --- | --- | --- |
+| `title` | string | Nested map from an unquoted colon |
+| `description` | string, 150–160 chars | Value cut at a `#` character |
+| `pubDate` | string `YYYY-MM-DD` | Timestamp shift from a YAML 1.1 date cast |
+| `draft` | boolean | Quoted `"false"` treated as truthy |
+| `tags` | array of strings | Comma-separated string instead of a list |
+| `canonical` | absolute URL string | Relative path that duplicates a page |
+| `author` | object with `name` | Bare string when the layout reads `author.name` |
+
+## Related workflow
+
+Once the frontmatter is valid JSON, you can shape it for a schema or a type. Read [Auto-Generating Strict Zod Schemas from Real Backend JSON Responses](/blog/auto-generate-strict-zod-schemas-from-json/) to enforce the same field rules at runtime, or open the [JSON Formatter & Validator](/tools/json-formatter/) to sort keys so two posts diff cleanly in review.
+
+## Frequently asked questions
+
+### How do I convert Markdown frontmatter to JSON?
+
+Paste the file into a browser-based converter. It reads the YAML between the delimiter lines, maps every key, list, nested object, and block scalar into JSON, and skips the Markdown body unless you enable it.
+
+### Does YAML frontmatter parsing change my publication dates?
+
+It can if the parser casts dates to timestamps. Keeping ISO-looking dates as strings preserves the exact value your build reads and avoids the one-day shift that a UTC cast creates in western timezones.
+
+### Why is my frontmatter a JSON array instead of an object?
+
+More than one frontmatter block in the input produces an array. That is the batch behavior: paste several Markdown files to get one JSON object per file, in paste order.
+
+### Can I audit a whole content collection this way?
+
+Convert in batches, then validate the JSON array for required keys, length limits, canonical URLs, and boolean draft flags. Keep each batch small enough to review the output.
