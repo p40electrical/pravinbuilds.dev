@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { JsonRpcErrorResponse, McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
 import {
+  handleMcpMessage,
   type JsonRpcResponse,
   type JsonRpcSuccess,
-  handleMcpMessage,
   publicTools,
 } from "./protocol.ts";
 

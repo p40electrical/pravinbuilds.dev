@@ -1,15 +1,15 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Check, CheckCircle2, Copy, Info, Wand2, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
+  buildFixSnippet,
   type CheckStatus,
   type CorsInput,
   type CorsSimulation,
   EMPTY_CORS_INPUT,
   type FixStack,
   SAMPLE_CORS_INPUT,
-  buildFixSnippet,
   simulateCors,
 } from "./logic";
 import { meta } from "./meta";

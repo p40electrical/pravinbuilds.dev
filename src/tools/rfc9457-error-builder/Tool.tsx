@@ -1,14 +1,14 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Braces, CheckCircle2, Info, Plus, Send, X, XCircle } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
+  buildProblem,
   type ExtensionKind,
+  emptyProblemInput,
   PROBLEM_PRESETS,
   type ProblemInput,
   type ProblemIssue,
-  buildProblem,
-  emptyProblemInput,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -456,9 +456,9 @@ export default function Tool() {
 
         {build.issues.length > 0 && (
           <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
-            {build.issues.map((issue, index) => (
+            {build.issues.map((issue) => (
               <div
-                key={`${issue.code}-${index}`}
+                key={`${issue.code}-${issue.level}-${issue.message}`}
                 className={`flex items-start gap-1.5 rounded-md border px-2.5 py-1.5 text-[11px] leading-relaxed ${issueStyles(issue.level)}`}
               >
                 <IssueIcon level={issue.level} />

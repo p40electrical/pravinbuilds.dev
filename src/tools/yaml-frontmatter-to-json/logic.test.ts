@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, SAMPLE_INPUT, convertFrontmatter } from "./logic";
+import { convertFrontmatter, DEFAULT_OPTIONS, SAMPLE_INPUT } from "./logic";
 
 function toJson(input: string, overrides: Partial<typeof DEFAULT_OPTIONS> = {}): unknown {
   const result = convertFrontmatter(input, { ...DEFAULT_OPTIONS, ...overrides });

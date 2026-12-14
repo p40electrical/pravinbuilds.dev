@@ -1,8 +1,8 @@
 import {
   JSON_RPC_ERROR_CODES as CODES,
   type JsonRpcErrorResponse,
-  type McpToolDefinition,
   jsonRpcError,
+  type McpToolDefinition,
 } from "../../../src/lib/mcp-contract.ts";
 
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";

@@ -539,7 +539,7 @@ function parseMapEntries(
     }
 
     const key = unquoteKey(pair.key, lineNo, baseColumn);
-    if (Object.prototype.hasOwnProperty.call(result, key)) {
+    if (Object.hasOwn(result, key)) {
       fail(`Duplicate key "${key}". Remove one of the repeated keys.`, lineNo, baseColumn);
     }
 

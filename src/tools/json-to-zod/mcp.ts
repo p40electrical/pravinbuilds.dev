@@ -1,3 +1,4 @@
+import type { McpToolDefinition } from "../../lib/mcp-contract.ts";
 import {
   checkInputBytes,
   fail,
@@ -7,7 +8,6 @@ import {
   readEnum,
   readString,
 } from "../../lib/mcp-contract.ts";
-import type { McpToolDefinition } from "../../lib/mcp-contract.ts";
 import { DEFAULT_OPTIONS, generateZodSchema } from "./logic.ts";
 
 const MAX_INPUT_BYTES = 131_072;

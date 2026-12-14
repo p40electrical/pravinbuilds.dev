@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_RECORDS, type NdjsonOptions, SAMPLE_INPUT, convertNdjsonToJson } from "./logic";
+import { convertNdjsonToJson, MAX_RECORDS, type NdjsonOptions, SAMPLE_INPUT } from "./logic";
 
 function compact(input: string, options: Partial<NdjsonOptions> = {}) {
   return convertNdjsonToJson(input, { pretty: false, ...options });

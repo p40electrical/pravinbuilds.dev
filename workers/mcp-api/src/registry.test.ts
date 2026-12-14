@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_REMOTE_INPUT_BYTES, type McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
-import { REMOTE_TOOLS, TOOLS_BY_NAME, TOOLS_BY_SLUG, isRemoteExposure } from "./registry.ts";
+import { isRemoteExposure, REMOTE_TOOLS, TOOLS_BY_NAME, TOOLS_BY_SLUG } from "./registry.ts";
 
 const discovered = import.meta.glob("../../../src/tools/*/mcp.ts", {
   eager: true,

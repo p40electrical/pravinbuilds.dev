@@ -1,8 +1,8 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, Upload, WrapText } from "lucide-react";
 import { type ChangeEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type FormatOptions, SAMPLE_JSON, formatJson } from "./logic";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
+import { type FormatOptions, formatJson, SAMPLE_JSON } from "./logic";
 import { meta } from "./meta";
 
 const DEFAULT_OPTIONS: FormatOptions = { indent: 2, sortKeys: false };

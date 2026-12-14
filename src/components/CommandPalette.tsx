@@ -1,7 +1,7 @@
-import { getFavorites, getRecentTools } from "@/lib/local-prefs";
 import { Command } from "cmdk";
 import { ArrowRight, Clock, FileText, Search, Star, Wrench, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { getFavorites, getRecentTools } from "@/lib/local-prefs";
 
 export interface PaletteTool {
   slug: string;
@@ -154,8 +154,8 @@ export function CommandPalette({
   }
 
   return (
-    <div
-      role="presentation"
+    <section
+      aria-label="Search overlay"
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 p-4 pt-16 sm:pt-20"
       onClick={() => setOpen(false)}
       onKeyDown={(e) => {
@@ -332,6 +332,6 @@ export function CommandPalette({
           </div>
         </Command>
       </dialog>
-    </div>
+    </section>
   );
 }

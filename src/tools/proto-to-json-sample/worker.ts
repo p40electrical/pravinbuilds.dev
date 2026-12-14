@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { type ProtoToJsonOptions, type ProtoToJsonResult, generateProtoSampleJson } from "./logic";
+import { generateProtoSampleJson, type ProtoToJsonOptions, type ProtoToJsonResult } from "./logic";
 
 export interface ProtoWorkerRequest {
   id: number;
