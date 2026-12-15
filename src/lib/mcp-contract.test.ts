@@ -58,6 +58,7 @@ describe("mcp-contract", () => {
     expect(checkInputBytes("abcd", 4, "json")).toBeNull();
     const failure = checkInputBytes("abcde", 4, "json");
     expect(failure?.ok).toBe(false);
+    expect(failure?.code).toBe("input_too_large");
     expect(failure?.field).toBe("json");
     expect(failure?.error).toContain("5 bytes");
     expect(failure?.error).toContain("4-byte limit");
@@ -81,6 +82,7 @@ describe("mcp-contract", () => {
       6,
     );
     expect(over?.field).toBe("before");
+    expect(over?.code).toBe("input_too_large");
     expect(over?.error).toContain('"before" + "after"');
   });
 

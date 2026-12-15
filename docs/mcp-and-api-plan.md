@@ -118,19 +118,22 @@ Status: complete. Each tool below has `mcp.ts`, `mcp.test.ts`, a JSON Schema inp
 - Verify they appear in the local `stdio` MCP server and are excluded from the remote Worker tool registry and `/openapi.json`.
 
 ### Phase 4: Local `stdio` MCP Package (`packages/mcp-stdio`)
-Status: complete for every adapter shipped so far. `packages/mcp-stdio/server.mjs` discovers each `src/tools/*/mcp.ts`, filters to `remote-and-stdio` and `stdio-only`, and serves newline-delimited JSON-RPC 2.0 on stdin/stdout with zero dependencies. `protocol.test.mjs` covers framing, negotiation, and error envelopes; `discovery.test.mjs` loads every real adapter and calls one through the full envelope. `pnpm mcp:stdio` starts the server. Node 22.18+ strips the TypeScript types at import time, so there is no build step. `server-assisted` and `ui-only` tools stay excluded.
+Status: complete for every adapter shipped so far. `packages/mcp-stdio/server.mjs` discovers each `src/tools/*/mcp.ts`, filters to `remote-and-stdio` and `stdio-only`, and serves newline-delimited JSON-RPC 2.0 on stdin/stdout with zero dependencies. `protocol.test.mjs` covers framing, negotiation, and error envelopes; `discovery.test.mjs` loads every real adapter and invokes each one through the full envelope. `pnpm mcp:stdio` starts the server. Node 22.18+ strips the TypeScript types at import time, so there is no build step. `server-assisted` and `ui-only` tools stay excluded.
 - Create a standalone workspace package discovering all `src/tools/*/mcp.ts` files (`remote-and-stdio`, `stdio-only`).
 - Implement MCP `initialize`, `tools/list`, and `tools/call` over `stdio`.
 - Add end-to-end tests that discover every adapter and invoke each one through MCP messages; document client setup (Claude Desktop, Cursor, Antigravity). npm publishing still needs a compiled JS build.
 
 ### Phase 5: Remote Stateless MCP & REST Worker (`workers/mcp-api`)
-- Deploy an independent Cloudflare Worker (`mcp.pravinbuilds.dev` / `api.pravinbuilds.dev`) keeping `pravinbuilds.dev` untouched as Static Assets:
-  - `POST /mcp` — Stateless Streamable HTTP MCP (`tools/list`, `tools/call` for `remote-and-stdio` and `server-assisted` tools only).
-  - `POST /v1/<slug>` — Clean JSON REST endpoint per exposed tool.
-  - `GET /openapi.json` — Generated OpenAPI 3.1 document for ChatGPT Actions and function-calling clients.
-  - `GET /health` — Lightweight liveness check.
-- Configure Cloudflare WAF Rate Limiting, strict `Content-Length` / byte-size enforcement prior to JSON parsing, and strict CORS headers.
-- Update `src/pages/llms.txt.ts` to document the remote `/mcp` + `/openapi.json` endpoints and local `stdio` package truthfully.
+Status: implemented for the seven Phase 1 adapters; deployment is pending the first merge that runs the workflow. The Worker is independent of the static site and is deployed by `.github/workflows/deploy-mcp-api.yml`.
+- `workers/mcp-api/src/index.ts` serves the routes below; `registry.ts` statically imports every remote-capable adapter because Workers cannot discover files at runtime.
+  - `POST /mcp` — Stateless Streamable HTTP MCP (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) for `remote-and-stdio` and `server-assisted` tools only. Batch requests are rejected, notifications return `202`, and tool results use the same text-content envelope as the stdio server.
+  - `POST /v1/<slug>` — JSON arguments in, `{ ok, data, stats? }` or `{ ok: false, error }` out.
+  - `GET /openapi.json` — OpenAPI 3.1 with one POST operation per remote tool, reused adapter schemas, and `x-max-input-bytes`.
+  - `GET /health` and `GET /` — liveness and service metadata.
+- Transport controls: 320 KB body cap checked against `Content-Length` and while streaming, JSON content-type enforcement, exact-match CORS allowlist, `no-store` responses, and no request-body logging.
+- Rate limiting: the `MCP_RATE_LIMITER` Workers binding (60 requests/minute/IP) fails open if unavailable; zone-level WAF rules for `/mcp` and `/v1/*` are documented in the Worker README as the primary guard.
+- Deployment: `pnpm mcp:api:dry-run` bundles without credentials; `pnpm mcp:api:deploy` or the dedicated workflow deploys. Add repository variables `PUBLIC_MCP_SERVER_URL` and `PUBLIC_MCP_API_URL` after the Worker is live. `/llms.txt` only advertises remote endpoints when those variables are set, so the site never points at an undeployed Worker.
+- Tests: `index.test.ts`, `protocol.test.ts`, `registry.test.ts`, and `openapi.test.ts` cover routing, CORS, byte caps, rate limiting, MCP negotiation, real adapter execution, registry completeness, and schema generation.
 
 ### Phase 6: New `server-assisted` Capabilities
 - Build genuinely server-dependent network tools (live CORS preflight/header probe, TLS/SSL certificate inspector, DNS/redirect tracer) using `workers/mcp-api`.

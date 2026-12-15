@@ -50,12 +50,14 @@ export type McpStats = Record<string, McpStatValue>;
 export interface McpFailure {
   ok: false;
   error: string;
+  code?: string;
   line?: number;
   column?: number;
   field?: string;
 }
 
 export interface McpFailureDetails {
+  code?: string;
   line?: number;
   column?: number;
   field?: string;
@@ -77,6 +79,7 @@ export interface McpToolDefinition<Output = unknown> {
 
 export function fail(error: string, details: McpFailureDetails = {}): McpFailure {
   const failure: McpFailure = { ok: false, error };
+  if (details.code !== undefined) failure.code = details.code;
   if (details.field !== undefined) failure.field = details.field;
   if (details.line !== undefined) failure.line = details.line;
   if (details.column !== undefined) failure.column = details.column;
@@ -224,7 +227,10 @@ export function checkInputBytes(
 ): McpFailure | null {
   const bytes = utf8ByteLength(value);
   if (bytes <= maxInputBytes) return null;
-  return fail(`"${field}" is ${bytes} bytes, over the ${maxInputBytes}-byte limit.`, { field });
+  return fail(`"${field}" is ${bytes} bytes, over the ${maxInputBytes}-byte limit.`, {
+    code: "input_too_large",
+    field,
+  });
 }
 
 export function checkCombinedInputBytes(
@@ -235,6 +241,7 @@ export function checkCombinedInputBytes(
   if (bytes <= maxInputBytes) return null;
   const fields = entries.map((entry) => `"${entry.field}"`).join(" + ");
   return fail(`${fields} total ${bytes} bytes, over the ${maxInputBytes}-byte limit.`, {
+    code: "input_too_large",
     field: entries[0]?.field,
   });
 }

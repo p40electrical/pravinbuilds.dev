@@ -1,0 +1,35 @@
+import type { McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
+import { toolDefinition as cacheControlParser } from "../../../src/tools/cache-control-parser/mcp.ts";
+import { toolDefinition as jsonApiDiff } from "../../../src/tools/json-api-diff-ignore-keys/mcp.ts";
+import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatter/mcp.ts";
+import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema-to-ts/mcp.ts";
+import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-openapi/mcp.ts";
+import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
+import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
+
+/** Exposures that may run on the remote Worker. stdio-only tools never belong here. */
+const REMOTE_EXPOSURES = new Set(["remote-and-stdio", "server-assisted"]);
+
+export function isRemoteExposure(exposure: string): boolean {
+  return REMOTE_EXPOSURES.has(exposure);
+}
+
+/**
+ * Static registry for the Worker bundle. Dynamic filesystem discovery is not available in
+ * Cloudflare Workers, so every remote adapter is imported explicitly and sorted by slug.
+ * `registry.test.ts` compares this list with every discovered adapter.
+ */
+export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
+  jsonFormatter,
+  jsonToZod,
+  jsonSchemaToTs,
+  jsonToOpenapi,
+  jsonApiDiff,
+  cacheControlParser,
+  rfc9457,
+]
+  .filter((definition) => isRemoteExposure(definition.exposure))
+  .sort((a, b) => a.slug.localeCompare(b.slug));
+
+export const TOOLS_BY_SLUG = new Map(REMOTE_TOOLS.map((tool) => [tool.slug, tool]));
+export const TOOLS_BY_NAME = new Map(REMOTE_TOOLS.map((tool) => [tool.name, tool]));
