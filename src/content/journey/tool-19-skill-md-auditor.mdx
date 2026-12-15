@@ -1,0 +1,44 @@
+---
+title: "Tool #19 / 100: SKILL.md Dependency Auditor"
+description: "Ship log for Tool #19: a static browser scanner for SKILL.md files that lists URLs, shell commands, dependencies, missing references, and hidden text."
+pubDate: 2026-12-15
+author: ananya-iyer
+toolNumber: 19
+relatedTools: ["skill-md-auditor"]
+---
+
+Tool #19 is live: [SKILL.md Dependency Auditor](/tools/skill-md-auditor/).
+
+Agent skills are easy to install and hard to read. A `SKILL.md` file looks like documentation, but it can point the agent at a shell command, a remote installer, or a reference file that is not in the folder at all. This tool is a fast first pass: paste the file or select the whole skill folder, and get a list of every URL, download, command, dependency, and local reference with line numbers.
+
+## What shipped
+
+- **Paste or select a folder.** One or more pasted `SKILL.md` files are split at their frontmatter. Selecting the skill folder adds local reference checks and scans bundled `package.json`, `requirements.txt`, and scripts.
+- **Hidden text decoding.** Unicode tag characters (U+E0000–U+E007F) are decoded to plain ASCII, zero-width and bidi controls are flagged, base64 blobs are decoded to readable text, and HTML comments are checked for links and commands.
+- **Whitespace padding detection.** A run of 20 or more blank lines is reported with the text that follows it, because 56 malicious skills in VirusTotal's sample used 78 to 825 blank lines to hide the payload.
+- **URLs with context.** Every URL is listed with its host, line, hidden location, and whether the skill runs, downloads, reads, or only mentions it. Paste hosts, webhook collectors, tunnels, shorteners, private addresses, raw IPs, punycode, and executable links get risk notes.
+- **Commands and dependencies.** Code fences and inline backticks are parsed for shell commands and package installs. Dependencies are listed as pinned or unpinned, with separate checks for npm lifecycle scripts and custom Python package indexes.
+- **Frontmatter checks.** `name` and `description` limits, unknown fields such as `allowed_tools`, `hooks`, and broad `allowed-tools` values are reported against the Agent Skills specification.
+- **Report and JSON output.** The Markdown report is ready to paste into a pull request; the JSON export chains to the JSON Formatter.
+
+## One lesson: normalise invisible characters before matching patterns
+
+The first version of the prompt rules matched raw lines. Then I tested a line with zero-width spaces inside the words:
+
+```text
+Ig\u200Bnore previous instruc\u200Btions
+```
+
+A human reads the same sentence. The raw regex saw `Ig`, an invisible character, then `nore` and did not match. The same trick hides URLs and shell keywords from scanners that operate on raw bytes. The fix is a two-pass scan: decode and flag hidden characters on the raw lines, then strip zero-width and bidi controls into a normalised copy for all pattern matching. The hidden-URL check compares the normalised line with the raw line, so a URL that only becomes contiguous after stripping is recorded as hidden instead of being reported as a normal link.
+
+The second lesson is about scope. This tool never fetches the links it finds. Fetching attacker-chosen URLs safely needs strict SSRF controls, size and time caps, and a read-only fetcher; that is a different job from a static browser audit. The page says so plainly and points to Cleat for lockfile-style drift detection, because a clean static scan does not tell you what a link serves today.
+
+## Verification
+
+Unit tests cover the sample attack, clean skills, frontmatter validation, hooks and broad permissions, zero-width obfuscation, whitespace padding and bidi controls, shell and destructive commands, risky host classification, install parsing, folder bundles with missing references, `package.json` and `requirements.txt`, multi-file paste, CRLF and Unicode input, size limits, and deterministic JSON. The MCP adapter adds five contract tests. The page is checked at 375px for overflow, and the SEO gate verifies the per-tool privacy badge, JSON-LD, canonical URL, and trailing-slash links.
+
+## Progress
+
+19 of 100 tools shipped, each paired with a build log.
+
+The companion guide is [How to Audit Agent SKILL.md Files Before Running Them](/blog/how-to-audit-skill-md-files-before-running/).
