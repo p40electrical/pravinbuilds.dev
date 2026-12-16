@@ -5,6 +5,7 @@ import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatt
 import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema-to-ts/mcp.ts";
 import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-openapi/mcp.ts";
 import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
+import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 
 /** Exposures that may run on the remote Worker. stdio-only tools never belong here. */
@@ -26,6 +27,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   jsonToOpenapi,
   jsonApiDiff,
   cacheControlParser,
+  promptBloatChecker,
   rfc9457,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
