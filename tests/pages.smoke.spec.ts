@@ -10,6 +10,7 @@ const routes = [
   "/tools/category/developer/",
   "/tools/category/api/",
   "/tools/category/data/",
+  "/tools/category/frontend/",
   "/tools/curl-to-javascript-fetch/",
   "/tools/har-to-curl/",
   "/tools/json-to-openapi/",
@@ -26,6 +27,7 @@ const routes = [
   "/tools/ndjson-to-json/",
   "/tools/proto-to-json-sample/",
   "/tools/yaml-frontmatter-to-json/",
+  "/tools/web-install-snippet-gen/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -72,6 +74,7 @@ const routes = [
   "/blog/audit-astro-hugo-frontmatter-json/",
   "/blog/frontmatter-search-index-json/",
   "/blog/yaml-frontmatter-syntax-traps/",
+  "/blog/navigator-install-web-install-api-snippet-generator/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -91,6 +94,7 @@ const routes = [
   "/journey/tool-16-ndjson-to-json/",
   "/journey/tool-17-proto-to-json-sample/",
   "/journey/tool-18-yaml-frontmatter-to-json/",
+  "/journey/tool-22-web-install-snippet-gen/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -142,9 +146,11 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/nested-json-to-csv/",
       "/tools/proto-to-json-sample/",
       "/tools/category/data/",
+      "/tools/category/frontend/",
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
       "/tools/yaml-frontmatter-to-json/",
+      "/tools/web-install-snippet-gen/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -171,7 +177,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/audit-astro-hugo-frontmatter-json/",
       "/blog/frontmatter-search-index-json/",
       "/blog/yaml-frontmatter-syntax-traps/",
+      "/blog/navigator-install-web-install-api-snippet-generator/",
       "/journey/tool-18-yaml-frontmatter-to-json/",
+      "/journey/tool-22-web-install-snippet-gen/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(

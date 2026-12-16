@@ -1,0 +1,41 @@
+---
+title: "Tool #22 / 100: Web Install Snippet Generator"
+description: "Ship log for Tool #22: a generator for navigator.install() buttons with fallback logic, URL validation, and escaped HTML and JavaScript output."
+pubDate: 2026-12-16
+author: ananya-iyer
+toolNumber: 22
+relatedTools: ["web-install-snippet-gen", "cache-control-parser", "json-formatter"]
+---
+
+Tool #22 is live: [Web Install Snippet Generator](/tools/web-install-snippet-gen/).
+
+The seed was "generate a `navigator.install()` button and fallback snippets." That sounds like a template with a few placeholders. In practice, the Web Install API has enough sharp edges that a naive template causes quiet bugs: showing an install button that cannot install, calling `beforeinstallprompt` for another app, forgetting `manifestId`, or losing user activation before the call.
+
+## What shipped
+
+The generator is a live configuration panel with a copy-ready output, built from scratch with no dependencies.
+
+- **Two install targets.** "This page" emits `navigator.install()` with no arguments and uses the linked manifest. "Another app" emits `navigator.install({ manifest, manifestId })` for same-origin or cross-origin app catalogs.
+- **Three honest fallbacks.** For the current page you can capture `beforeinstallprompt`, hide the button, or show a help link. For another app the `beforeinstallprompt` choice is removed because that event can only install the current document.
+- **Full error mapping.** The generated click handler maps `AbortError`, `DataError`, `NotAllowedError`, `SecurityError`, and `InvalidStateError` to plain status messages. `aria-disabled` blocks a double click without losing focus, and focus moves to the status element before the button hides.
+- **URL validation and warnings.** Manifest and help URLs must be `https://` or site-relative. HTTP, credentials, `javascript:` URLs, and protocol-relative URLs are rejected. Leaving `manifestId` empty adds a warning about computed IDs and `DataError`.
+- **Safe output.** The button label and help URL are HTML-escaped, and generated JavaScript strings escape `<` as `\u003c` so an app name containing `</script>` cannot break out of the script tag. Output is available as drop-in HTML + CSS + JS or a JavaScript module only.
+- **MCP and API ready.** The same `logic.ts` powers a `web_install_snippet_gen` MCP adapter with a 32 KB input cap, and the URL hash can restore the full configuration.
+
+## The lesson: a code generator has two output contexts, not one
+
+My first version treated the generated snippet as plain text. Build the HTML, build the script, join the two. That works until a real app name or button label contains an ampersand, a quote, or a closing script tag. The HTML label needs HTML entities, while the same text inside the generated script needs JavaScript string escaping. A single `escapeHtml` pass before embedding in the script produces broken JavaScript, and no escaping produces a script injection hole.
+
+The fix was to keep each value in its own context until the last moment. HTML output goes through `escapeHtml`. Script values go through `JSON.stringify`, then `<` becomes `\u003c` so the HTML parser cannot see a closing tag inside the string. URL validation runs before any of that, which also stops `javascript:` help links from reaching the `href` attribute. A unit test feeds an app name containing `</script><script>alert("x")</script>` and asserts that no raw closing tag survives in the output.
+
+The second lesson is about fallbacks. `beforeinstallprompt` is tempting as a universal fallback, but it only installs the current page. Offering it for a target-app button would produce a button that installs the wrong thing. The generator rejects that combination in logic, not just in the UI, and the MCP adapter returns a field-level error for it. Hiding the button or showing a maintained help link is less flashy, but it is correct.
+
+## Verification
+
+The tool was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the generated output was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+22 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped with this tool: [How to Add One-Click PWA Installs With the New Web Install API (With Fallbacks)](/blog/navigator-install-web-install-api-snippet-generator/).
