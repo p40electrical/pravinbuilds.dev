@@ -157,6 +157,14 @@ function joinParts(parts: string[]): string {
   return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
+function findHtmlCommentEnd(line: string): { index: number; length: number } | null {
+  const normal = line.indexOf("-->");
+  const bang = line.indexOf("--!>");
+  if (normal === -1 && bang === -1) return null;
+  if (normal !== -1 && (bang === -1 || normal < bang)) return { index: normal, length: 3 };
+  return { index: bang, length: 4 };
+}
+
 export function parsePrompt(input: string): ParsedPrompt {
   const normalized = input.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
@@ -249,8 +257,9 @@ export function parsePrompt(input: string): ParsedPrompt {
 
     if (pendingComment) {
       pendingComment.endLine = lineNumber;
-      if (rawLine.includes("-->")) {
-        const before = rawLine.slice(0, rawLine.indexOf("-->")).trim();
+      const end = findHtmlCommentEnd(rawLine);
+      if (end) {
+        const before = rawLine.slice(0, end.index).trim();
         if (before) pendingComment.parts.push(before);
         flushComment();
       } else {
@@ -261,18 +270,17 @@ export function parsePrompt(input: string): ParsedPrompt {
 
     if (/^\s*<!--/.test(rawLine)) {
       flushRule();
-      if (rawLine.includes("-->")) {
-        const inner = rawLine
-          .replace(/^\s*<!--/, "")
-          .replace(/-->.*$/, "")
-          .trim();
+      const start = rawLine.replace(/^\s*<!--/, "");
+      const end = findHtmlCommentEnd(start);
+      if (end) {
+        const inner = start.slice(0, end.index).trim();
         pendingComment = { line: lineNumber, endLine: lineNumber, parts: [inner] };
         flushComment();
       } else {
         pendingComment = {
           line: lineNumber,
           endLine: lineNumber,
-          parts: [rawLine.replace(/^\s*<!--/, "").trim()],
+          parts: [start.trim()],
         };
       }
       continue;

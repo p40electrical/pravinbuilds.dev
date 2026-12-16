@@ -213,6 +213,10 @@ describe("prompt-bloat-checker logic", () => {
     expect(unclosed.codeBlocks).toHaveLength(1);
     expect(unclosed.notes.join(" ")).toContain("never closed");
 
+    const bangComment = analyzePromptBloat("<!-- retired rule --!>\n- Keep tests.");
+    expect(bangComment.rules).toHaveLength(1);
+    expect(bangComment.rules[0].text).toBe("Keep tests.");
+
     const crlf = analyzePromptBloat("# Rules\r\n\r\n- Run the tests.\r\n- Run the tests.\r\n");
     expect(crlf.summary.duplicateCount).toBe(1);
     expect(crlf.rules[0].line).toBe(3);
