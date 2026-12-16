@@ -1,6 +1,7 @@
 import { AlertTriangle, Download, Settings2, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type AdditionalPropertiesMode,
@@ -132,6 +133,7 @@ export default function Tool() {
     const text = await file.text();
     setInput(text);
     execute(text, options);
+    trackToolAction(meta.slug, "upload");
     event.target.value = "";
   };
 
@@ -148,6 +150,7 @@ export default function Tool() {
     link.download = `${baseName || "types"}.ts`;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", "ts");
   };
 
   const inputBytes = useMemo(() => (input ? new TextEncoder().encode(input).length : 0), [input]);
