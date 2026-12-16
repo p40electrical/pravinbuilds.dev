@@ -46,6 +46,9 @@ export async function initPrivacySafeAnalytics() {
         person_profiles: "identified_only",
         autocapture: false,
         capture_pageview: true,
+        capture_pageleave: true,
+        capture_performance: { web_vitals: true },
+        capture_exceptions: true,
         respect_dnt: true,
         disable_session_recording: false,
         session_recording: {
@@ -73,7 +76,7 @@ export function trackToolOpened(
   slug: string,
   options: {
     execution: "local" | "server-assisted";
-    entrySource: "direct" | "shared_hash" | "embed";
+    entrySource: "direct" | "shared_hash" | "chain" | "embed";
   },
 ) {
   capture("tool_opened", {
@@ -85,7 +88,7 @@ export function trackToolOpened(
 
 export function trackToolAction(
   slug: string,
-  action: "run" | "example" | "copy" | "share" | "clear",
+  action: "run" | "example" | "copy" | "share" | "clear" | "upload",
   options?: { trigger?: "button" | "shortcut"; hasOutput?: boolean },
 ) {
   const properties: EventProperties = { tool_slug: slug, action };
