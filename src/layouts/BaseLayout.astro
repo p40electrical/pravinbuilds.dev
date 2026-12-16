@@ -189,6 +189,7 @@ const isActive = (href: string) => pathname === href || pathname.startsWith(href
                   target="_blank"
                   rel="noopener noreferrer"
                   class="font-medium text-accent hover:underline"
+                  data-ph-track="support_link"
                 >
                   Buy Me a Coffee
                 </a>
@@ -208,8 +209,36 @@ const isActive = (href: string) => pathname === href || pathname.startsWith(href
 
     {import.meta.env.PUBLIC_POSTHOG_KEY && (
       <script>
-        import { initPrivacySafeAnalytics } from "@/lib/analytics";
+        import {
+          initPrivacySafeAnalytics,
+          trackContentToToolClick,
+          trackSupportLinkClicked,
+        } from "@/lib/analytics";
+
         initPrivacySafeAnalytics();
+
+        document.addEventListener("click", (event) => {
+          const target = event.target;
+          if (!(target instanceof Element)) return;
+          const tracked = target.closest("[data-ph-track]");
+          if (!tracked) return;
+
+          const kind = tracked.getAttribute("data-ph-track");
+          if (kind === "support_link") {
+            trackSupportLinkClicked("buy_me_a_coffee");
+          } else if (kind === "content_to_tool") {
+            const source = tracked.getAttribute("data-ph-source");
+            const slug = tracked.getAttribute("data-ph-target");
+            if (
+              slug &&
+              (source === "blog_callout" ||
+                source === "companion_guide" ||
+                source === "related_tools")
+            ) {
+              trackContentToToolClick(source, slug);
+            }
+          }
+        });
       </script>
     )}
   </body>
