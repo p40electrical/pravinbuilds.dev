@@ -191,7 +191,7 @@ export default function Tool() {
     event.target.value = "";
   };
 
-  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+  const handleDrop = (event: DragEvent<HTMLFieldSetElement>) => {
     event.preventDefault();
     setDragActive(false);
     if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
