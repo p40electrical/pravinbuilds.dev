@@ -9,6 +9,7 @@ import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.
 import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
+import { toolDefinition as webInstallSnippetGen } from "../../../src/tools/web-install-snippet-gen/mcp.ts";
 
 /** Exposures that may run on the remote Worker. stdio-only tools never belong here. */
 const REMOTE_EXPOSURES = new Set(["remote-and-stdio", "server-assisted"]);
@@ -32,6 +33,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   promptBloatChecker,
   factoryYamlBuilder,
   rfc9457,
+  webInstallSnippetGen,
   skillMdAuditor,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))

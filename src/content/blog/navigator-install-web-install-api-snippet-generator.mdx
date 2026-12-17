@@ -1,0 +1,171 @@
+---
+title: "How to Add One-Click PWA Installs With the New Web Install API (With Fallbacks)"
+description: "Build a custom PWA install button with navigator.install(), pass another app's manifest URL, and fall back to beforeinstallprompt where support is missing."
+pubDate: 2026-12-16
+author: ananya-iyer
+relatedTools: ["web-install-snippet-gen"]
+tags: ["pwa", "web-install-api", "frontend", "javascript"]
+howToSteps:
+  - "Decide whether the button installs the current page or another app by manifest URL."
+  - "Generate the button snippet, validate the manifest URL, and copy the drop-in HTML or JavaScript."
+  - "Serve the page over HTTPS, call install() directly from the click handler, and keep the fallback hidden until a supported mechanism exists."
+  - "Test on desktop Edge or Chrome 158+ for navigator.install(), and in a browser without it to verify the fallback."
+faqs:
+  - question: "Is navigator.install() supported in Safari and Firefox?"
+    answer: "No. As of December 2026, navigator.install() ships by default in Edge and Chrome 158+ on desktop Windows, macOS, Linux, and ChromeOS. Safari and Firefox do not support it, so keep the install button hidden or show a help link when the API is unavailable."
+  - question: "Can beforeinstallprompt install another app?"
+    answer: "No. beforeinstallprompt fires only for the current page and its prompt event is single-use. If you offer a different app by manifest URL, navigator.install() is the only option, and unsupported browsers need a hidden button or a help link."
+  - question: "Why does navigator.install() need manifestId?"
+    answer: "Every install needs a manifest ID. The browser reads id from the manifest, or computes one from start_url when id is missing. If the manifest has no id, pass the computed ID as manifestId in the method call or as manifestid on the install element. A missing or different ID rejects with DataError."
+  - question: "Does navigator.install() work inside an iframe?"
+    answer: "No. The method rejects with InvalidStateError in a subframe or prerendered document, and SecurityError when a Permissions-Policy blocks web-app-installation or the document is sandboxed. Keep the button on a top-level HTTPS page."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Use `navigator.install()` inside a click handler to install the current PWA, or pass `{ manifest, manifestId }` to install another app. Show your custom button only when the API or a captured `beforeinstallprompt` event is available, and keep a fallback for Safari and Firefox. The [Web Install Snippet Generator](/tools/web-install-snippet-gen/) builds both snippets with error handling and a help-link option.
+
+<ToolCallout slug="web-install-snippet-gen" />
+
+## What the Web Install API adds
+
+Before this API, a page could only ask the browser to install itself, and only after the browser decided to fire `beforeinstallprompt`. A button in your own design had to wait for that one event, then call `prompt()` once. A catalog page could not offer an install button for a different app at all.
+
+The Web Install API adds two entry points: the JavaScript method `navigator.install()` and the declarative `<install>` element. Both ask the browser to install a PWA. Both show browser-controlled consent UI, so a page can never install silently. They differ in how much control you get:
+
+| Approach | Installs current page | Installs another app | Custom button look | Consent flow |
+| --- | --- | --- | --- | --- |
+| `navigator.install()` | Yes, with no arguments | Yes, with `manifest` (and `manifestId` if needed) | Full HTML/CSS control | Install dialog, plus `web-app-installation` permission when a manifest option is passed |
+| `<install>` element | Yes, with no attributes | Yes, with `manifest` | No, browser-rendered control | Install dialog |
+| `beforeinstallprompt` | Yes, after browser fires the event | No | Full HTML/CSS control | Install dialog via the saved event |
+
+Chrome's guide recommends the `<install>` element when its standard button fits your design, because the browser owns the presentation and no JavaScript is required. Reach for `navigator.install()` when you need your own layout or an app catalog with more install controls than the browser's anti-spam limit allows.
+
+As of December 16, 2026, `navigator.install()` and `<install>` ship by default in Edge and Chrome 158+ on desktop Windows, macOS, Linux, and ChromeOS. MDN still marks the method experimental, and Safari and Firefox have no support, so this is a progressive enhancement.
+
+## The two `navigator.install()` calls
+
+The no-argument form targets the current document. The browser finds the manifest from `<link rel="manifest">`, and the manifest must declare an `id` that is same-origin with the page.
+
+```html
+<link rel="manifest" href="/manifest.webmanifest" />
+
+<button id="install-app" type="button" hidden>Install app</button>
+<p id="install-status" role="status" tabindex="-1"></p>
+
+<script type="module">
+  const installButton = document.querySelector("#install-app");
+  const installStatus = document.querySelector("#install-status");
+  const supportsWebInstall = typeof Navigator.prototype.install === "function";
+
+  if (supportsWebInstall) {
+    installButton.hidden = false;
+  }
+
+  installButton.addEventListener("click", async () => {
+    installButton.setAttribute("aria-disabled", "true");
+    try {
+      // Call install() directly from the click handler: user activation is required.
+      await navigator.install();
+      installStatus.textContent = "The app was installed or opened.";
+      installStatus.focus();
+      installButton.hidden = true;
+    } catch (error) {
+      if (error.name === "AbortError") {
+        installStatus.textContent = "Installation was canceled or could not complete.";
+      } else {
+        installStatus.textContent = "Installation could not start.";
+        console.error(error);
+      }
+    } finally {
+      installButton.removeAttribute("aria-disabled");
+    }
+  });
+</script>
+```
+
+The manifest-based form installs another app, including one on a different origin. It suits an app store or a company launcher page.
+
+```js
+await navigator.install({
+  manifest: "https://notes.acme.example/manifest.webmanifest",
+  manifestId: "https://notes.acme.example/",
+});
+```
+
+That call has more requirements than it looks:
+
+- The target manifest must be reachable over HTTPS without credentials or redirects.
+- Its response needs a JSON MIME type, such as `application/manifest+json`. CORS headers are not required.
+- The manifest's `start_url` must be same-origin with the manifest URL.
+- When the manifest omits `id`, the browser resolves `start_url` against the manifest URL, strips the fragment, and uses that as the app identity. You must pass the same value as `manifestId` or installation fails with `DataError`.
+- Passing a manifest option triggers a `web-app-installation` permission prompt for your site before the install dialog. The `<install>` element skips that extra prompt.
+
+Relative URLs work for both `manifest` and `manifestId`; the browser resolves them against the installing page. The snippet generator accepts `https://` URLs and site-relative paths, rejects HTTP, credentials, and non-HTTPS schemes, and warns when you leave `manifestId` empty.
+
+## A fallback that does not lie
+
+The most common bug in custom install buttons is showing a button that does nothing. On a browser without the API and without a captured prompt event, a click has no path to installation.
+
+There are three honest fallbacks:
+
+1. **`beforeinstallprompt`**, for the current page only. Save the event, call `event.preventDefault()`, and reveal the button. The event is single-use, so clear your saved reference before awaiting the user's choice. If the browser supports `navigator.install()`, prefer it and use the event only as a fallback.
+2. **Hide the button.** If neither mechanism is available, leave the control hidden. Users still have the browser's own install control when it supports installing web apps.
+3. **Show a help link.** Render a link to a maintained help page when support is missing. Do not replace the button with guessed browser menus.
+
+The generator implements the combined handler: feature-detect `Navigator.prototype.install`, listen for `beforeinstallprompt` only when the target is the current page, and reveal the button only when at least one path exists. For another app, the `beforeinstallprompt` option is disabled because it would install your page, not the target app.
+
+## Handle the errors by name
+
+`navigator.install()` rejects with a `DOMException` or `TypeError`, and two errors can throw synchronously. The name tells the user what to do next:
+
+| Error | Typical cause | What to show |
+| --- | --- | --- |
+| `AbortError` | User canceled; permission denied; concurrent attempt; navigation; unsupported environment | "Installation was canceled or could not complete." Keep the button available |
+| `DataError` | Missing, invalid, redirected, or non-JSON manifest; bad required fields; `start_url` cross-origin; missing or mismatched `manifestId` | Point to the manifest URL, ID, and content type; log the error |
+| `NotAllowedError` | No transient user activation | Ask the user to click again directly on the button |
+| `SecurityError` | `web-app-installation` blocked by Permissions-Policy or a sandbox | Explain that installation is blocked on this page |
+| `InvalidStateError` | Called from an iframe, fenced frame, or prerendered document | Move the button to the top-level page |
+| `TypeError` | Options lack `manifest`, or a URL can't be parsed | Fix the configuration |
+
+A resolved promise returns an empty object. It means the app was installed, or the user approved an action such as opening an already-installed app; pages cannot tell those cases apart.
+
+## Small UX details that matter
+
+The generated snippet includes four practical details that plain examples often skip:
+
+- **Use `aria-disabled`, not `disabled`, while prompting.** A disabled button loses focus. `aria-disabled="true"` blocks a second click and keeps keyboard focus on the control.
+- **Move focus before hiding.** Put `tabindex="-1"` on the status element and call `focus()` before `installButton.hidden = true`, so keyboard users do not drop back to the top of the page.
+- **Escape output for its context.** The generator HTML-escapes the button label and help URL, and escapes `<` as `\u003c` inside generated JavaScript strings. An app name containing `</script>` cannot break out of the script tag.
+- **Keep the script inline-safe.** The example uses a module script with no dependencies. Copy it into your bundle if you use one; only the `navigator.install()` call needs to stay inside the click handler.
+
+## Checklist before you ship
+
+1. Link the manifest with `<link rel="manifest">` and include a stable `id`, `name`, `short_name`, `start_url`, `display`, and 192px and 512px icons.
+2. Serve the page and manifest over HTTPS. For another app, confirm the manifest URL returns a JSON `Content-Type` with no redirects.
+3. Call `install()` synchronously in the click handler. Do not `await` analytics or fetch calls first.
+4. Test in desktop Edge or Chrome 158+ for the API path, and in a browser without it for the fallback path.
+5. Cancel the dialog once and confirm the button stays available with a clear status message.
+6. If your site sends `Permissions-Policy`, keep `web-app-installation=(self)` or the call throws `SecurityError`.
+
+The [Web Install Snippet Generator](/tools/web-install-snippet-gen/) builds the drop-in HTML, CSS, and module script from these options, validates the URLs, and lets you switch between the current page and a target manifest. It runs entirely in your browser, and the URL hash can restore your settings.
+
+## Frequently asked questions
+
+### Is `navigator.install()` supported in Safari and Firefox?
+
+No. As of December 2026 it ships by default in Edge and Chrome 158+ on desktop Windows, macOS, Linux, and ChromeOS, and MDN marks it experimental. Safari and Firefox do not support it, so keep the fallback path.
+
+### Can `beforeinstallprompt` install another app?
+
+No. It fires only for the current page and its prompt event is single-use. To install another app by manifest URL you need `navigator.install()`, with a hidden button or help link for browsers without it.
+
+### Why does `navigator.install()` need `manifestId`?
+
+Every install needs a manifest ID. The browser reads `id` from the manifest, or computes one from `start_url` when `id` is missing. If the manifest has no `id`, pass the computed ID as `manifestId`; a missing or different value rejects with `DataError`.
+
+### Does `navigator.install()` work inside an iframe?
+
+No. It rejects with `InvalidStateError` in a subframe or prerendered document, and `SecurityError` when a Permissions-Policy blocks `web-app-installation` or the document is sandboxed. Keep the button on a top-level HTTPS page.
+
+Sources: [MDN Navigator.install()](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/install), [Chrome: Choose which install approach to use](https://developer.chrome.com/docs/modern-web-guidance/guides/pwa/install-web-app), and the [Microsoft Edge Web Install API release note](https://learn.microsoft.com/en-us/microsoft-edge/web-platform/release-notes/158).
