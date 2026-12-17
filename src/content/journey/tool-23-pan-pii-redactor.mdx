@@ -1,0 +1,39 @@
+---
+title: "Tool #23 / 100: Redact PAN & PII in CSV and Excel Files"
+description: "Ship log for Tool #23: a local browser redactor for PAN, Aadhaar, GSTIN, email, phone, and sensitive columns in CSV and XLSX files."
+pubDate: 2026-12-17
+author: ananya-iyer
+toolNumber: 23
+relatedTools: ["pan-pii-redactor", "csv-to-sql-insert", "excel-column-index"]
+---
+
+Tool #23 is live: [Redact PAN & PII in CSV and Excel Files](/tools/pan-pii-redactor/).
+
+The seed was to redact Indian PAN numbers and PII from CSV or Excel files in the browser. The hard part is not the PAN regex. It is reading `.xlsx` without adding a spreadsheet dependency, deciding which columns are sensitive from their headers, handling Aadhaar checksums and GSTINs that contain PANs, and making sure the privacy feature does not leak data through a share link.
+
+## What shipped
+
+- **CSV, TSV, and XLSX input in one tab.** CSV and TSV are parsed with RFC 4180 quoting and delimiter auto-detection. XLSX files are read with a small ZIP central-directory parser and the browser's built-in `DecompressionStream`, then converted to CSV. Multi-sheet workbooks have a worksheet selector, and output is always redacted CSV.
+- **Structured detection with real checks.** PAN matching accepts lowercase and checks the fourth-character holder code. Aadhaar strips spaces and hyphens and runs the Verhoeff checksum. GSTIN is validated and replaced as a whole 15-character token before its embedded PAN. IFSC, email, Indian mobile formats, and Luhn-valid card numbers are detected in free text.
+- **Header-aware columns.** Headers such as `full_name`, `pan_number`, `aadhaar_number`, `gstin`, `email`, `phone`, `dob`, `address`, `ifsc`, `bank_account`, and `card` redact every non-empty cell in that column. Headers like `product_name` and `bank_name` are excluded so business columns survive. Extra terms handle odd headers and free-text names or addresses.
+- **Labels or numbered tokens.** The default replaces values with `[PAN]`, `[NAME]`, and similar labels. Token mode emits `[PAN_1]`, `[PAN_2]`, and reuses the same token for repeated values within one run, preserving row linkage without keeping the original value in the output.
+- **A log that never prints secrets.** The UI shows category counts, matched headers, and a row/column/type redaction log. Original cell values are never repeated in the log, and PII inside header cells is redacted before it can appear as a column name.
+- **Bounded input.** CSV input is capped at 1,000,000 characters, XLSX files at 8 MB, and sheets at 50,000 rows, 400 columns, and 250,000 cells. The XLSX reader caps inflated XML at 25 MB per entry and 40 MB per workbook, and rejects ZIP64 and unknown compression methods.
+
+## The lesson: a privacy tool must audit its own sharing path
+
+Every other tool on this site shares state through the URL hash. I copied that pattern first: put the CSV input into the hash when it was small enough. Then I looked at what the Share button would actually do on a PII redactor. It would put raw PANs, Aadhaar numbers, emails, and names into `window.location.hash`, browser history, and the clipboard. Anyone who pasted that link into a chat or ticket would leak the exact data the tool exists to protect.
+
+The fix was to separate settings from data. Share now copies only the delimiter, header flags, category toggles, and replacement style. It never includes cell text, and it never includes the extra-terms list, because people often type real names or addresses there. The hash-restore path accepts only known option keys through `sanitizeRedactOptions`, so even a crafted hash cannot inject input or custom terms. I added a unit test that passes `input` and `customTerms` into the sanitizer and asserts both are dropped.
+
+The second honest limitation is XLSX fidelity. Reading the XML is enough to redact cell values, but writing a formatted workbook back would mean rebuilding styles, shared strings, and ZIP compression, and formula cells could still carry the original value in a formula string even if the cached result is replaced. Exporting CSV is the smaller, safer contract: it is what most teams need before sharing a redacted extract, and the page says plainly that formulas, formatting, and merged-cell layout are not preserved.
+
+## Verification
+
+Verified with Biome, `pnpm typecheck`, Vitest, a production build, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke checks. Unit tests cover the built-in synthetic sample, PAN and GSTIN holder codes, Verhoeff Aadhaar checks, token determinism, custom whole-word terms, malformed quotes, ragged rows, delimiter auto-detection, Unicode and embedded newlines, a 2,000-row payload, option sanitization, header PII in logs, and compressed and stored XLSX workbooks. Playwright smoke checks cover the tool, guide, and build-log routes and the 375px layout. An additional browser check confirmed XLSX upload with two sheets, worksheet switching, CSV download, settings-only Share hash, dark mode, and zero console errors. I did not do a manual visual design review.
+
+## Progress
+
+23 of 100 tools shipped, each paired with a build log.
+
+The companion guide is [1.5 Million Indian PAN Numbers Were Exposed in Public Spreadsheets: How to Scrub PII Locally Before Publishing](/blog/redact-pan-numbers-in-excel-csv/).
