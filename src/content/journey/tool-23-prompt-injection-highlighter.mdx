@@ -1,0 +1,36 @@
+---
+title: "Tool #23 / 100: Prompt Injection Highlighter"
+description: "Ship log for Tool #23: a static HTML scanner and bookmarklet that flags hidden prompt injection aimed at AI agents, including GitLab's gl-hidden block."
+pubDate: 2026-12-17
+author: kabir-nair
+toolNumber: 23
+relatedTools: ["prompt-injection-highlighter", "prompt-bloat-checker", "json-formatter"]
+---
+
+Tool #23 is live: [Highlight Hidden Prompt Injection in HTML](/tools/prompt-injection-highlighter/).
+
+The seed was to detect hidden prompt-injection instructions in webpage DOM blocks for security-conscious developers and QA engineers. The trigger was GitLab 19.2's hidden `ai-context` block: a `div.gl-hidden` rendered on every work item page, invisible to visitors, telling coding agents to read repository files and treat the `glab` CLI as required tooling.
+
+## What shipped
+
+- **A hand-written HTML tokenizer with line and column tracking.** It handles comments, doctypes, quotes, void elements, raw-text tags such as `script`, `style`, `title`, and `textarea`, JSON script blocks, and template contents, then reports unclosed quotes and tags with the line and column of the mistake.
+- **Hidden-channel analysis without a browser.** The scanner infers hiding from inline styles (`display:none`, `visibility:hidden`, `opacity:0`, zero font size, transparent text, clip rect, clip-path, zero-size clipped boxes, off-screen positioning, negative transforms), the `hidden` attribute, `input type="hidden"`, inert elements (`template`, `script`, `noscript`, `title`), and common utility classes including `gl-hidden`, `sr-only`, `hidden`, and `d-none`.
+- **Weighted injection signals.** Override, exfiltration, concealment, role hijack, file-read, command, instruction URL, follow-guidance, required-tooling, agent-directive, context-label, and urgency phrases add weight. A finding needs both a hiding channel and instruction signal; visible text is scanned only for explicit injection wording and capped at lower severity.
+- **Findings with location and evidence.** Every finding includes line, column, end line, selector, hiding reasons, matched signals, excerpt, severity, and a 0-100 risk score. The JSON report in `#tool-output` is deterministic and ready to send to the JSON Formatter.
+- **An extension-free live highlighter.** A bookmarklet walks the loaded `body *`, uses `getComputedStyle` and `getBoundingClientRect` to detect computed hiding, outlines matching elements, and lists each flagged hidden element, HTML comment, attribute, or inert block in a click-to-clear panel. Clicking the panel restores the outlines. It builds DOM nodes with `createElement` and `textContent` only.
+- **Responsive large-input path.** Inputs over 100 KB are scanned in a Web Worker with a request ID so stale results are dropped; smaller inputs run synchronously, and the whole scan is capped at 512 KB.
+- **MCP and API ready.** The same pure `logic.ts` powers a `prompt_injection_highlighter` MCP adapter with a 128 KB input cap and stats for verdict, findings, severities, hidden nodes, and comments. A URL-hash share link keeps state out of server logs.
+
+## The lesson: hidden prompts need a visibility model, not a grep
+
+The first instinct was a regular expression over the markup for `display:none` and `display: none`. That misses the exact case that inspired the tool. GitLab's block carries no `style` attribute at all: hiding comes from a utility class, `gl-hidden`, whose rule lives in compiled CSS. It would also miss two other real channels: instructions in HTML comments, which `textContent` drops, and instructions in `data-*` or `meta` content attributes, which never appear in page text. And a regex cannot tell you the line and column of a tag whose attribute quote is never closed.
+
+So the scanner became a small linear tokenizer that builds a lightweight tree while indexing line starts, then walks it once. Two details needed a second pass. First, hidden-carrier excerpts initially put attribute values ahead of text, so the excerpt for the GitLab block opened with `ai-context` instead of `GitLab AI Context`; gathering text before attributes fixed the report. Second, a comment inside a hidden wrapper was first absorbed into the wrapper's excerpt and lost as its own finding; excluding comments from carrier text and letting the child comment report itself fixed the attribution.
+
+The honest limit is now written into the UI and report: a static scan sees inline styles, the `hidden` attribute, and known utility classes, but not rules from an external stylesheet, pseudo-element text, shadow DOM, or DOM built by scripts. That is why the tool also ships the bookmarklet, which asks the browser for computed styles on the loaded page. Static scanning is for reproducible line-numbered reports on pasted HTML; the bookmarklet covers the runtime gaps.
+
+## Progress
+
+23 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped with this tool: [Detect Hidden Prompt Injection in Page HTML](/blog/detect-hidden-prompt-injection-webpage-html/).
