@@ -11,6 +11,8 @@ const routes = [
   "/tools/category/api/",
   "/tools/category/data/",
   "/tools/category/frontend/",
+  "/tools/category/seo/",
+  "/tools/dark-traffic-link-builder/",
   "/tools/curl-to-javascript-fetch/",
   "/tools/har-to-curl/",
   "/tools/json-to-openapi/",
@@ -81,6 +83,7 @@ const routes = [
   "/blog/audit-cursorrules-token-bloat-cli/",
   "/blog/open-factory-spec-factory-yaml-guide/",
   "/blog/how-to-audit-skill-md-files-before-running/",
+  "/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -104,6 +107,7 @@ const routes = [
   "/journey/tool-21-prompt-bloat-checker/",
   "/journey/tool-20-factory-yaml-builder/",
   "/journey/tool-19-skill-md-auditor/",
+  "/journey/tool-23-dark-traffic-link-builder/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -156,6 +160,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/proto-to-json-sample/",
       "/tools/category/data/",
       "/tools/category/frontend/",
+      "/tools/category/seo/",
+      "/tools/dark-traffic-link-builder/",
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
       "/tools/yaml-frontmatter-to-json/",
@@ -197,6 +203,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/journey/tool-21-prompt-bloat-checker/",
       "/journey/tool-20-factory-yaml-builder/",
       "/journey/tool-19-skill-md-auditor/",
+      "/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/",
+      "/journey/tool-23-dark-traffic-link-builder/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
