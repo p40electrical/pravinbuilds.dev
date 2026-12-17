@@ -163,6 +163,9 @@ const articleJsonLd = {
           {resolvedTools.map((tool) => (
             <a
               href={`/tools/${tool.slug}/`}
+              data-ph-track="content_to_tool"
+              data-ph-source="companion_guide"
+              data-ph-target={tool.slug}
               class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
             >
               <div class="text-sm font-medium text-ink">{tool.name}</div>

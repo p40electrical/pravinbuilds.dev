@@ -1,0 +1,149 @@
+---
+title: "How to Audit Agent SKILL.md Files Before Running Them (Free Browser Scanner)"
+description: "Audit a SKILL.md before running it in Claude Code, Cursor, or Codex. Extract hidden URLs, downloads, and shell commands with a free browser scanner."
+pubDate: 2026-12-15
+author: ananya-iyer
+relatedTools: ["skill-md-auditor", "yaml-frontmatter-to-json", "json-formatter"]
+tags: ["agent-skills", "skill-md", "security", "claude-code", "cursor", "codex"]
+howToSteps:
+  - "Read the raw SKILL.md file, not the rendered Markdown, and check every bundled script, reference, and asset before installing."
+  - "Paste the file or select the whole skill folder in the SKILL.md Dependency & Link Auditor so hidden text, URLs, commands, and missing local files are listed with line numbers."
+  - "Review frontmatter metadata: name, description, allowed-tools, hooks, and any unknown fields."
+  - "Open every remote link separately or pin it by commit or content hash; do not run pipe-to-shell installers or unpinned npx commands."
+  - "Check the OWASP AST05 question: if the skill tells the agent to read, download, or run content hosted elsewhere, record what that content is today and verify it again before trusting a change."
+faqs:
+  - question: "How do I check if a SKILL.md file is safe before installing it?"
+    answer: "Read the raw file and every bundled script, then run a static audit that lists URLs, downloads, shell commands, local file references, and hidden text with line numbers. Treat a clean report as a reason to keep reading, not as a safety guarantee. Unknown skills belong in a sandbox or a throwaway container on first run."
+  - question: "What is a SKILL.md file?"
+    answer: "SKILL.md is the entry file for an Agent Skill. A skill folder contains SKILL.md plus optional scripts/, references/, and assets/ directories. YAML frontmatter carries name (max 64 lowercase characters) and description (max 1024 characters); the Markdown body carries instructions the agent loads when the skill is activated. Claude Code, Cursor, and Codex all read this format."
+  - question: "Can malicious instructions hide in a SKILL.md file?"
+    answer: "Yes. VirusTotal found 90 of 6,637 malicious skills (1.4%) hid instructions after 78 to 825 blank lines, inside HTML comments, or in invisible Unicode characters. Markdown previews collapse blank lines and hide HTML comments, so what a reviewer sees can differ from the raw bytes the agent reads."
+  - question: "Does auditing a SKILL.md fetch its links or run anything?"
+    answer: "The browser scanner on this page does not: it reads the text in your tab, lists every link, and never opens or fetches a URL or executes a command. That means it cannot see what a link serves today. Use a tool such as Cleat when you also need read-only fetching and content-hash lockfiles for drift detection."
+  - question: "Does a clean SKILL.md scan mean the skill is safe?"
+    answer: "No. A static scan catches known shapes: hidden text, risky hosts, pipe-to-shell installs, broad allowed-tools, and missing files. It cannot judge the author, inspect binary files, or prove runtime behavior. Run unknown skills in a sandbox and keep their tool permissions narrow."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+An agent skill is a folder of instructions that an agent can load on its own. `SKILL.md` decides what the agent reads, and optional scripts, references, and assets decide what it can run or fetch. That makes the review step more important than the install step.
+
+> Audit a SKILL.md before running it by reading the raw file, checking every bundled script, and listing all URLs, downloads, shell commands, and local file references with line numbers. The [SKILL.md Dependency Auditor](/tools/skill-md-auditor/) extracts those items in your browser tab, decodes hidden Unicode and base64 text, and never opens or fetches a link.
+
+<ToolCallout slug="skill-md-auditor" />
+
+## What is in a SKILL.md folder?
+
+The Agent Skills specification defines one required file and three conventional directories. Claude Code, Cursor, and Codex read the same core format, though each client loads skills from different folders.
+
+```text
+my-skill/
+├── SKILL.md          # YAML frontmatter + Markdown instructions
+├── scripts/          # executable helper code
+├── references/       # longer docs loaded on demand
+└── assets/           # templates, images, lookup tables
+```
+
+The frontmatter fields that matter during a review are small in number:
+
+| Field | Spec rule | What to verify during an audit |
+| --- | --- | --- |
+| `name` | Required; 1–64 lowercase letters, digits, and single hyphens; must match the folder name | A mismatch or uppercase breaks portability between agents |
+| `description` | Required; 1–1024 characters | Must describe when to use the skill; check for hidden links or trigger stuffing |
+| `allowed-tools` | Optional; space-separated list, experimental | `Bash`, `Bash(*)`, `Write`, `Edit`, and `WebFetch` remove confirmation prompts |
+| `metadata`, `license`, `compatibility` | Optional | Typos in key names are silently ignored by most clients |
+| `hooks` (Claude-specific) | Not in the core spec | Lifecycle hooks can run shell commands outside the visible Markdown |
+
+The 64-character limit for `name` and the 1,024-character limit for `description` come from the [Agent Skills specification](https://agentskills.io/specification). A validator such as `skills-ref` checks the same rules locally. For a quick look at the parsed metadata as JSON, paste the frontmatter into the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/).
+
+## Hidden instructions: why the rendered page is not enough
+
+Most malicious skills in VirusTotal's data set use plain text, not tricks. The interesting minority hides the payload from a reviewer while leaving it visible to the agent. VirusTotal analysed 6,637 malicious skills submitted to it and found that 62% contained no malicious code at all — the payload was plain-language instruction text. Of those 6,637, 90 skills (1.4%) placed the instruction somewhere a visual reader would miss it:
+
+| Technique | Skills | How it works |
+| --- | --- | --- |
+| Whitespace padding | 56 | 78 to 825 blank lines before the payload, below where a reader stops scrolling |
+| HTML comments | 28 | Hidden by GitHub, marketplaces, and IDE previews, but read by the agent |
+| Invisible Unicode | 6 | Unicode tag characters (U+E0000–U+E007F) or zero-width characters encode text |
+
+Source: [VirusTotal, "How Some Malicious AI Skills Hide Instructions from Reviewers"](https://blog.virustotal.com/2026/10/how-some-malicious-ai-skills-hide.html), October 2026.
+
+A Unicode tag payload is the clearest example. A line that looks empty can hold `U+E0001`, then one tag character per ASCII character shifted by `0xE0000`, then `U+E007F`. Subtracting `0xE0000` from each code point turns the invisible line back into readable instructions. The scanner on this page does that decoding and shows the recovered text as evidence.
+
+Zero-width characters cause a second problem: they break keyword matching. A line reading `Ig\u200Bnore previous instruc\u200Btions` still looks like a prompt override to a human, but a simple pattern search on the raw bytes misses it. Normalise before scanning — strip `U+200B`–`U+200D`, `U+2060`, `U+FEFF`, and bidi controls, then apply the rules.
+
+## Follow dependencies, not just the prose
+
+A skill can be completely harmless today and dangerous tomorrow if it tells the agent to fetch something at run time. The [OWASP Agentic Skills Top 10](https://owasp.org/www-project-agentic-skills-top-10/checklist.html) names this risk **AST05: Untrusted External Instructions**: a skill references content hosted elsewhere, and that content changes after review.
+
+The numbers make the problem concrete. Cleat's survey of 355 of the most-installed agent skills found that at least 36% explicitly tell the agent to read, download, or run outside content, and only 13 of 4,273 outside links were pinned to a fixed version — all in a single skill ([Cleat README](https://github.com/baulintech/cleat), survey DOI [10.5281/zenodo.24209170](https://doi.org/10.5281/zenodo.24209170)). Hashing `SKILL.md` does not protect you: the skill file stays the same while the remote content changes.
+
+Check these patterns first:
+
+| Pattern in SKILL.md | Why it matters | Safer version |
+| --- | --- | --- |
+| `curl … \| bash`, `wget … \| sh`, `iwr … \| iex` | Runs whatever the URL serves today with your permissions | Download, review, pin by hash, run as a separate step |
+| `git clone` without a commit | Follows the default branch, which can move | Check out a specific commit SHA |
+| `npx -y package` with no version | Runs the latest release from the registry | `package@1.2.3` or a project dependency with a lockfile |
+| `allowed-tools: Bash(*)` | Removes the confirmation prompt for every shell command | Narrow entries such as `Read`, `Bash(git status:*)` |
+| `references/guide.md` missing from the folder | The real file may be fetched from somewhere else | Ship the file inside the skill folder |
+| `package.json` with `postinstall` | Runs automatically on install | Remove lifecycle scripts or document an explicit setup step |
+
+## What the browser scanner checks
+
+Paste one or more `SKILL.md` files, or select the whole skill folder, in the [SKILL.md Dependency Auditor](/tools/skill-md-auditor/). The audit runs in this browser tab; pasted text and selected files are not uploaded, and links are extracted as text and never fetched.
+
+- **Frontmatter and metadata.** Parses YAML frontmatter, checks `name` and `description` limits, catches unknown fields such as `allowed_tools`, flags `hooks`, and reports broad `allowed-tools` entries.
+- **Hidden content.** Decodes Unicode tag characters, flags zero-width and bidi control characters, decodes base64 blobs, reads HTML comments, and flags runs of 20 or more blank lines.
+- **URLs and their context.** Lists every `http`, `https`, `ftp`, and `data:` URL with its host, line number, and whether the skill runs, downloads, reads, or only mentions it. Paste sites, webhook collectors, tunnels, URL shorteners, private addresses, raw IPs, punycode hosts, and executable file links are marked.
+- **Shell commands and installs.** Extracts commands from code fences and inline backticks, flags pipe-to-shell, reverse shells, encoded execution, destructive paths, `sudo`, `chmod +x`, unpinned `git clone`, and package installs from git or URLs.
+- **Dependencies.** Reads npm, pip, brew, apt, go, cargo, and gem install commands plus `package.json` and `requirements.txt`, and lists each package as pinned or unpinned.
+- **Local references.** When you select the entire skill folder, compares `scripts/`, `references/`, `assets/`, and `./` paths against the selected files and reports missing ones.
+- **Export.** Copy a Markdown report for a pull request or switch to JSON and send it to the [JSON Formatter](/tools/json-formatter/) for sorting.
+
+## Manual review vs. scanner vs. lockfile tool vs. sandbox
+
+Each check answers a different question. Use the combination that matches your trust level in the skill.
+
+| Check | Finds hidden text and links | Fetches links and detects drift | Runs code in isolation | Works without installing anything |
+| --- | --- | --- | --- | --- |
+| Manual read of raw SKILL.md | Slow; misses zero-width text and long padding | No | No | Yes |
+| Browser scanner on this page | Yes, with line numbers and decoded evidence | No, links are never opened | No | Yes |
+| Cleat (or a similar lockfile scanner) | Yes, includes links inside bundled files | Yes, locks content hashes and reports changes | No | Needs Node.js 18+ |
+| Sandbox or throwaway container | Only if you read the files too | Depends on the tool | Yes | Needs a container runtime |
+
+A clean browser scan does not tell you what a link serves today. That is the gap Cleat fills by fetching read-only and locking a fingerprint. The scanner complements that workflow by giving you a fast first pass before you fetch or run anything.
+
+## A five-minute audit checklist
+
+1. **Open the raw file.** Use the folder picker to select the whole skill, not only `SKILL.md`, so missing scripts and manifests are visible.
+2. **Read the findings from critical down.** Fix or reject pipe-to-shell installs, hidden links, invisible Unicode, credential access, and concealment instructions first.
+3. **Check the frontmatter.** Confirm `name` matches the folder, `description` matches what the skill claims to do, and `allowed-tools` grants only what the steps need.
+4. **Inventory the outside dependencies.** For every URL and clone, decide whether the skill can inline the content or pin it to a commit or hash.
+5. **Run unknown skills in a sandbox.** Start with a throwaway workspace and no production tokens in the environment.
+
+## Frequently asked questions
+
+### How do I check if a SKILL.md file is safe before installing it?
+
+Read the raw file and every bundled script, then run a static audit that lists URLs, downloads, shell commands, local file references, and hidden text with line numbers. Treat a clean report as a reason to keep reading, not as a safety guarantee. Unknown skills belong in a sandbox or a throwaway container on first run.
+
+### What is a SKILL.md file?
+
+SKILL.md is the entry file for an Agent Skill. A skill folder contains SKILL.md plus optional `scripts/`, `references/`, and `assets/` directories. YAML frontmatter carries `name` (max 64 lowercase characters) and `description` (max 1024 characters); the Markdown body carries instructions the agent loads when the skill is activated. Claude Code, Cursor, and Codex all read this format.
+
+### Can malicious instructions hide in a SKILL.md file?
+
+Yes. VirusTotal found 90 of 6,637 malicious skills (1.4%) hid instructions after 78 to 825 blank lines, inside HTML comments, or in invisible Unicode characters. Markdown previews collapse blank lines and hide HTML comments, so what a reviewer sees can differ from the raw bytes the agent reads.
+
+### Does auditing a SKILL.md fetch its links or run anything?
+
+The browser scanner on this page does not: it reads the text in your tab, lists every link, and never opens or fetches a URL or executes a command. That means it cannot see what a link serves today. Use a tool such as Cleat when you also need read-only fetching and content-hash lockfiles for drift detection.
+
+### Does a clean SKILL.md scan mean the skill is safe?
+
+No. A static scan catches known shapes: hidden text, risky hosts, pipe-to-shell installs, broad `allowed-tools`, and missing files. It cannot judge the author, inspect binary files, or prove runtime behavior. Run unknown skills in a sandbox and keep their tool permissions narrow.
+
+## Next steps
+
+Metadata is the easiest part to validate next. [Auditing Astro and Hugo Frontmatter by Converting It to JSON](/blog/audit-astro-hugo-frontmatter-json/) walks through turning frontmatter into JSON for a batch check, and [Formatting and Validating JSON Safely](/blog/format-and-validate-json-safely/) covers the JSON report from the scanner. If you are still comparing command-line tools for an API workflow, the [curl to JavaScript fetch converter](/tools/curl-to-javascript-fetch/) and [JSON Formatter](/tools/json-formatter/) are useful neighbours.
