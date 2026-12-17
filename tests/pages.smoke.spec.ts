@@ -151,11 +151,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
       "/tools/yaml-frontmatter-to-json/",
-<<<<<<< HEAD
       "/tools/factory-yaml-builder/",
-=======
       "/tools/skill-md-auditor/",
->>>>>>> origin/main
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -184,11 +181,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/yaml-frontmatter-syntax-traps/",
       "/blog/how-to-audit-skill-md-files-before-running/",
       "/journey/tool-18-yaml-frontmatter-to-json/",
-<<<<<<< HEAD
       "/journey/tool-20-factory-yaml-builder/",
-=======
       "/journey/tool-19-skill-md-auditor/",
->>>>>>> origin/main
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
