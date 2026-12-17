@@ -21,7 +21,7 @@ import {
   trackToolOpened,
 } from "@/lib/analytics";
 import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
-import { sendToTool } from "@/lib/share-state";
+import { hasChainedInput, sendToTool } from "@/lib/share-state";
 import type { ToolExecution } from "@/lib/tools-loader";
 
 interface ToolWorkspaceProps {
@@ -73,9 +73,11 @@ export function ToolWorkspace({
     }
     const entrySource = window.location.pathname.startsWith("/embed/")
       ? "embed"
-      : window.location.hash.startsWith("#s=")
-        ? "shared_hash"
-        : "direct";
+      : hasChainedInput(slug)
+        ? "chain"
+        : window.location.hash.startsWith("#s=")
+          ? "shared_hash"
+          : "direct";
     trackToolOpened(slug, { execution, entrySource });
   }, [execution, slug]);
 

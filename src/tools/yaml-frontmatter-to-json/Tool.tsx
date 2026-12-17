@@ -1,6 +1,7 @@
 import { Download, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   convertFrontmatter,
@@ -86,6 +87,7 @@ export default function Tool() {
     const text = await file.text();
     setInput(text);
     execute(text, options);
+    trackToolAction(meta.slug, "upload");
     event.target.value = "";
   };
 
@@ -98,6 +100,7 @@ export default function Tool() {
     link.download = "frontmatter.json";
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", "json");
   };
 
   return (

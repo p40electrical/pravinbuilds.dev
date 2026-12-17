@@ -68,6 +68,9 @@ describe("privacy-safe PostHog analytics", () => {
       person_profiles: "identified_only",
       autocapture: false,
       capture_pageview: true,
+      capture_pageleave: true,
+      capture_performance: { web_vitals: true },
+      capture_exceptions: true,
       respect_dnt: true,
       disable_session_recording: false,
       session_recording: {
@@ -103,6 +106,8 @@ describe("privacy-safe PostHog analytics", () => {
     vi.stubEnv("PUBLIC_POSTHOG_KEY", "phc_test_key");
     await initPrivacySafeAnalytics();
 
+    trackToolOpened("json-formatter", { execution: "local", entrySource: "chain" });
+    trackToolAction("csv-to-sql-insert", "upload");
     trackToolAction("csv-to-sql-insert", "run", { trigger: "shortcut", hasOutput: true });
     trackToolExported("csv-to-sql-insert", "download", "sql");
     trackToolError("csv-to-sql-insert", "validation");
@@ -116,6 +121,15 @@ describe("privacy-safe PostHog analytics", () => {
     trackContentToToolClick("blog_callout", "json-formatter");
     trackSupportLinkClicked("buy_me_a_coffee");
 
+    expect(captureMock).toHaveBeenCalledWith("tool_opened", {
+      tool_slug: "json-formatter",
+      execution: "local",
+      entry_source: "chain",
+    });
+    expect(captureMock).toHaveBeenCalledWith("tool_interaction", {
+      tool_slug: "csv-to-sql-insert",
+      action: "upload",
+    });
     expect(captureMock).toHaveBeenCalledWith("tool_interaction", {
       tool_slug: "csv-to-sql-insert",
       action: "run",

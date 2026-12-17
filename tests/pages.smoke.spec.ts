@@ -27,6 +27,8 @@ const routes = [
   "/tools/proto-to-json-sample/",
   "/tools/yaml-frontmatter-to-json/",
   "/tools/prompt-bloat-checker/",
+  "/tools/factory-yaml-builder/",
+  "/tools/skill-md-auditor/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -74,6 +76,8 @@ const routes = [
   "/blog/frontmatter-search-index-json/",
   "/blog/yaml-frontmatter-syntax-traps/",
   "/blog/audit-cursorrules-token-bloat-cli/",
+  "/blog/open-factory-spec-factory-yaml-guide/",
+  "/blog/how-to-audit-skill-md-files-before-running/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -94,6 +98,8 @@ const routes = [
   "/journey/tool-17-proto-to-json-sample/",
   "/journey/tool-18-yaml-frontmatter-to-json/",
   "/journey/tool-21-prompt-bloat-checker/",
+  "/journey/tool-20-factory-yaml-builder/",
+  "/journey/tool-19-skill-md-auditor/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -149,6 +155,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/ndjson-to-json/",
       "/tools/yaml-frontmatter-to-json/",
       "/tools/prompt-bloat-checker/",
+      "/tools/factory-yaml-builder/",
+      "/tools/skill-md-auditor/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
       "/blog/migrate-postman-to-vscode-http-files/",
@@ -175,9 +183,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/audit-astro-hugo-frontmatter-json/",
       "/blog/frontmatter-search-index-json/",
       "/blog/yaml-frontmatter-syntax-traps/",
+      "/blog/how-to-audit-skill-md-files-before-running/",
       "/journey/tool-18-yaml-frontmatter-to-json/",
       "/blog/audit-cursorrules-token-bloat-cli/",
       "/journey/tool-21-prompt-bloat-checker/",
+      "/journey/tool-20-factory-yaml-builder/",
+      "/journey/tool-19-skill-md-auditor/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
