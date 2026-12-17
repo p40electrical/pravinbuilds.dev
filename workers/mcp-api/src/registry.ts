@@ -6,6 +6,7 @@ import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatt
 import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema-to-ts/mcp.ts";
 import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-openapi/mcp.ts";
 import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
+import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
 
@@ -28,6 +29,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   jsonToOpenapi,
   jsonApiDiff,
   cacheControlParser,
+  promptBloatChecker,
   factoryYamlBuilder,
   rfc9457,
   skillMdAuditor,
