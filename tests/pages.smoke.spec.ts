@@ -17,6 +17,7 @@ const routes = [
   "/tools/webhook-hmac-verifier/",
   "/tools/graphql-query-inspector/",
   "/tools/postman-to-http/",
+  "/tools/postmortem-to-eval-jsonl/",
   "/tools/cache-control-parser/",
   "/tools/rfc9457-error-builder/",
   "/tools/json-api-diff-ignore-keys/",
@@ -81,6 +82,7 @@ const routes = [
   "/blog/audit-cursorrules-token-bloat-cli/",
   "/blog/open-factory-spec-factory-yaml-guide/",
   "/blog/how-to-audit-skill-md-files-before-running/",
+  "/blog/convert-incident-postmortems-to-ai-agent-evals/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -104,6 +106,7 @@ const routes = [
   "/journey/tool-21-prompt-bloat-checker/",
   "/journey/tool-20-factory-yaml-builder/",
   "/journey/tool-19-skill-md-auditor/",
+  "/journey/tool-24-postmortem-to-eval-jsonl/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -147,6 +150,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/webhook-hmac-verifier/",
       "/tools/graphql-query-inspector/",
       "/tools/postman-to-http/",
+      "/tools/postmortem-to-eval-jsonl/",
       "/tools/cache-control-parser/",
       "/tools/rfc9457-error-builder/",
       "/tools/json-api-diff-ignore-keys/",
@@ -161,6 +165,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/yaml-frontmatter-to-json/",
       "/tools/web-install-snippet-gen/",
       "/tools/prompt-bloat-checker/",
+      "/tools/postmortem-to-eval-jsonl/",
       "/tools/factory-yaml-builder/",
       "/tools/skill-md-auditor/",
       "/blog/export-chrome-har-and-replay-with-curl/",
@@ -197,6 +202,8 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/journey/tool-21-prompt-bloat-checker/",
       "/journey/tool-20-factory-yaml-builder/",
       "/journey/tool-19-skill-md-auditor/",
+      "/blog/convert-incident-postmortems-to-ai-agent-evals/",
+      "/journey/tool-24-postmortem-to-eval-jsonl/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
