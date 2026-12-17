@@ -1,0 +1,43 @@
+---
+title: "Tool #24 / 100: Date to Temporal Converter"
+description: "Ship log for Tool #24: a line-by-line converter that rewrites legacy Date and moment.js code to Temporal with timezone mapping and pitfall warnings."
+pubDate: 2026-12-17
+author: kabir-nair
+toolNumber: 24
+relatedTools: ["date-to-temporal-converter", "curl-to-javascript-fetch", "web-install-snippet-gen"]
+---
+
+Tool #24 is live: [Date to Temporal Converter](/tools/date-to-temporal-converter/).
+
+The seed was "convert legacy JavaScript Date and moment.js code to the Temporal API," right after Safari 27.3 shipped Temporal on December 14, 2026. That sounds like a lookup table of old method names to new ones. It is not, because the dangerous part of moving to Temporal is not the call syntax. It is the semantics that legacy code depended on without saying so: 0-based months, Sunday-first weekdays, implicit local zones, mutable dates, and millisecond math across DST changes.
+
+## What shipped
+
+The converter is a scanner plus a rule pack in `logic.ts`, with a React workspace on top and no dependencies beyond the existing codebase.
+
+- **Line-by-line rewrites.** `new Date()`, ISO string constructors, multi-argument constructors with 0-based month correction, `Date.now()`, `Date.UTC()`, `Date.parse()`, local and UTC getters, `getTime()`, `toISOString()`, and common moment.js calls (`add`, `subtract`, `startOf`, `endOf`, `diff`, `format`, `tz`, `utc`, `local`, `clone`, `unix`, getters) become Temporal equivalents in place.
+- **Explicit time zone option.** Every legacy site that used the runtime's local zone now needs a named IANA zone. The toolbar defaults to `UTC` with suggestions and validates the zone with `Intl.DateTimeFormat`; `Temporal.Now.timeZoneId()` is the runtime escape hatch noted in the UI.
+- **Pitfall warnings with positions.** Month and weekday numbering shifts, date-only strings that were UTC vs local midnight, offset-less strings, DST calendar-unit arithmetic, `.diff()` truncation vs floating-point `total()`, locale formatting, mutating setters, non-ISO strings, custom format tokens, week starts, and unsupported APIs stay in the output with a line and column warning instead of being rewritten silently.
+- **Protected spans and deterministic errors.** A lightweight scanner tracks strings, template literals, and line/block comments so rewrites never start inside them, and validates bracket balance and unterminated literals across lines, returning 1-based line and column errors.
+- **Large-input path.** Inputs over 30,000 characters are converted in a Web Worker. Line detail, warning caps, and stats are computed in pure logic, so the UI never blocks.
+- **Shareable, embeddable, MCP-ready.** The URL hash restores the input and options, the tool supports `/embed/date-to-temporal-converter/`, and an isolated `mcp.ts` adapter exposes the same logic with a 64 KB input cap through the MCP registry.
+
+## The lesson: rewriting a getter is easy, preserving its meaning is not
+
+My first plan treated `date.getMonth()` to `date.month` as a mechanical rename. It compiles and it is wrong. In legacy code, `if (date.getMonth() === 11)` means December. After the rename it means November. `date.getDay() === 0` means Sunday, while Temporal `.dayOfWeek === 0` is never true because the range is 1 (Monday) to 7 (Sunday). A converter that silently renames those calls creates bugs that pass type checks and only show up near month boundaries or on weekends.
+
+The fix was to accept that a text rewriter cannot safely rewrite surrounding comparisons without a full JavaScript parser. Instead the tool rewrites the accessor and emits a warning at the exact line and column explaining the 1-based month and Monday-first weekday, with the `% 7` hint for old weekday numbering. The same principle applied to calendar math: moment `.add(1, "days")` and `.add(24, "hours")` map to different Temporal operations across a DST transition, and `.diff(other, "days")` changes from truncation to a floating-point `Duration.total()`. Checking MDN also caught that `Duration.total()` requires `relativeTo` whenever calendar units are involved, so the generated `.diff()` rewrite includes it rather than emitting code that throws at runtime.
+
+The second lesson is about scanning before matching. Rewriting inside comments or strings is the classic regex-refactor failure; `"see new Date()"` in a help message should stay text. The first version ran regexes over the raw line and mangled a test string. I added a per-line span scan that carries block-comment and template-literal state across lines, then made every regex skip matches that start inside a protected span. The test suite includes strings, template literals, and multi-line block comments with `new Date()` and `moment()` inside them.
+
+One honest limit: Node 22 has no global `Temporal`, so the unit tests assert the exact generated code, warnings, and line positions rather than executing the output. The WebKit examples and MDN signatures drove the mappings, and the blog guide documents the DST and month-end behaviour.
+
+## Verification
+
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests (including malformed brackets, Unicode identifiers, CRLF input, and a 1,500-line input), a production build, the SEO verifier, the cadence gate, and Playwright smoke tests for the tool, the guide, and the journey route at desktop and 375px widths. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+24 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped with this tool: [Safari 27.3 Temporal: Migrate Date Code Safely](/blog/migrate-javascript-date-to-temporal-api/).

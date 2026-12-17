@@ -1,5 +1,6 @@
 import type { McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
 import { toolDefinition as cacheControlParser } from "../../../src/tools/cache-control-parser/mcp.ts";
+import { toolDefinition as dateToTemporalConverter } from "../../../src/tools/date-to-temporal-converter/mcp.ts";
 import { toolDefinition as factoryYamlBuilder } from "../../../src/tools/factory-yaml-builder/mcp.ts";
 import { toolDefinition as jsonApiDiff } from "../../../src/tools/json-api-diff-ignore-keys/mcp.ts";
 import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatter/mcp.ts";
@@ -35,6 +36,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   rfc9457,
   webInstallSnippetGen,
   skillMdAuditor,
+  dateToTemporalConverter,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));
