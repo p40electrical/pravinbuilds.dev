@@ -26,6 +26,7 @@ const routes = [
   "/tools/ndjson-to-json/",
   "/tools/proto-to-json-sample/",
   "/tools/yaml-frontmatter-to-json/",
+  "/tools/factory-yaml-builder/",
   "/tools/skill-md-auditor/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
@@ -73,6 +74,7 @@ const routes = [
   "/blog/audit-astro-hugo-frontmatter-json/",
   "/blog/frontmatter-search-index-json/",
   "/blog/yaml-frontmatter-syntax-traps/",
+  "/blog/open-factory-spec-factory-yaml-guide/",
   "/blog/how-to-audit-skill-md-files-before-running/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
@@ -93,6 +95,7 @@ const routes = [
   "/journey/tool-16-ndjson-to-json/",
   "/journey/tool-17-proto-to-json-sample/",
   "/journey/tool-18-yaml-frontmatter-to-json/",
+  "/journey/tool-20-factory-yaml-builder/",
   "/journey/tool-19-skill-md-auditor/",
 ];
 
@@ -148,6 +151,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/csv-to-sql-insert/",
       "/tools/ndjson-to-json/",
       "/tools/yaml-frontmatter-to-json/",
+      "/tools/factory-yaml-builder/",
       "/tools/skill-md-auditor/",
       "/blog/export-chrome-har-and-replay-with-curl/",
       "/blog/compare-staging-production-json-payloads/",
@@ -177,6 +181,7 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/blog/yaml-frontmatter-syntax-traps/",
       "/blog/how-to-audit-skill-md-files-before-running/",
       "/journey/tool-18-yaml-frontmatter-to-json/",
+      "/journey/tool-20-factory-yaml-builder/",
       "/journey/tool-19-skill-md-auditor/",
     ]) {
       await page.goto(route);

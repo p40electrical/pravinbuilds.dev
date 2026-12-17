@@ -1,0 +1,39 @@
+---
+title: "Tool #20 / 100: Factory YAML Builder"
+description: "Ship log for Tool #20: a browser builder and validator for Warp Open Factory factory.yaml files with blueprint stages, approval gates, and exact error paths."
+pubDate: 2026-12-16
+author: ananya-iyer
+toolNumber: 20
+relatedTools: ["factory-yaml-builder", "yaml-frontmatter-to-json", "json-formatter"]
+---
+
+Tool #20 is live: [Factory YAML Builder](/tools/factory-yaml-builder/).
+
+Warp's Open Factory Spec turns a software factory into a directory of YAML and Markdown files. The root `factory.yaml` is small enough to write by hand, but the blueprint graph has rules that a YAML parser cannot check: stage names are globally unique, transitions must target a sibling stage or `end`, `end` must be reachable from `start`, and nested scopes cannot be staffed by an ancestor worker. A typo in a stage name can produce a document that parses cleanly and still cannot run.
+
+## What shipped
+
+- **Builder and validator in one tab.** The Builder form generates a complete `factory.yaml` with repositories, worker defaults, blueprint stages, approval gates, and transitions. Validate YAML accepts a pasted or uploaded document and reports findings with field paths.
+- **Two schema versions.** The validator detects `schemaVersion: "0.2.0"` (Open Factory Spec) and `schemaVersion: v1alpha1` (Warp Factories), applies the matching required fields and `codeForges` casing, and accepts the `v1alpha2` alias with a warning.
+- **Graph checks beyond JSON Schema.** It checks reserved and duplicate stage names, transition targets, reachability of `end` in every scope, gate `prompt` and `outputs`, nested-scope containment, and the root foreman rule.
+- **Cross-field checks.** It validates `model` versus `harness`, repository `codeForge` rules when multiple forges are enabled, MCP server transport fields, hook paths and repository references, network policy host entries, and integration issue-tracker exclusivity.
+- **Companion file checklist.** The report lists the worker, runner, and stage prompt files the root document references, because `factory.yaml` alone cannot prove those files exist.
+- **Local and dependency-free.** The YAML parser and writer are written from scratch, so the tool adds no package to the bundle. Nothing leaves the tab, and the state can be shared through a compressed URL hash.
+
+## One lesson: two schemas with the same shape need separate rules
+
+The first version treated `schemaVersion` as a label and validated every document against the Open Factory Spec 0.2.0 rules. That broke on real Warp Factories examples. The Warp v1alpha1 schema accepts `agentDefaults` as a legacy alias for `workerDefaults`, requires uppercase `GITHUB` in `codeForges`, and allows a different set of root fields such as `github` and `automations`. A validator that only knows 0.2.0 rejects valid v1alpha1 files and accepts fields the Warp runtime will reject.
+
+The fix was to branch on the declared version before checking keys. The blueprint rules stay shared because both schemas use the same stage, gate, and transition shape. The root field list, required defaults, and code forge casing come from the selected schema. That keeps one graph validator while making the field checks honest for both versions.
+
+The second lesson was about reachability. A simple "every stage has a `to`" check is not enough: a blueprint can have valid transitions that form a closed loop and never reach `end`. The validator now runs a breadth-first search from `start.to` through each stage's `to` edges and fails when `end` is not reachable. Cycles remain allowed because a review loop is a normal workflow; only an unreachable finish is an error.
+
+## Verification
+
+Unit tests cover the default builder output for both versions, the sample document, YAML syntax errors with line and column, missing required fields, unknown keys, `model` versus `harness`, multiple code forges, reserved and duplicate stage names, missing transition targets, unreachable `end`, gate fields, nested-scope containment, hook and network policy rules, MCP transport conflicts, the `v1alpha2` alias, and Unicode names. The MCP adapter tests validate the definition, the sample document, an invalid document, the byte cap, and missing input.
+
+## Progress
+
+20 of 100 tools shipped, each with a companion guide and a build log.
+
+The companion guide is [What Is Warp's Open Factory Spec? A Quick Guide to Writing Your First factory.yaml](/blog/open-factory-spec-factory-yaml-guide/). It covers both schema versions, a minimal valid document, how approval gates work, the blueprint errors the validator catches, and the companion files to add next.
