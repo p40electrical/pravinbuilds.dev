@@ -7,6 +7,7 @@ import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema
 import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-openapi/mcp.ts";
 import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
+import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
 
 /** Exposures that may run on the remote Worker. stdio-only tools never belong here. */
 const REMOTE_EXPOSURES = new Set(["remote-and-stdio", "server-assisted"]);
@@ -29,6 +30,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   cacheControlParser,
   factoryYamlBuilder,
   rfc9457,
+  skillMdAuditor,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));

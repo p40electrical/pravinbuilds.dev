@@ -1,6 +1,11 @@
 import { Command } from "cmdk";
 import { ArrowRight, Clock, FileText, Search, Star, Wrench, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import {
+  trackSiteSearchOpened,
+  trackSiteSearchPerformed,
+  trackSiteSearchSelected,
+} from "@/lib/analytics";
 import { getFavorites, getRecentTools } from "@/lib/local-prefs";
 
 export interface PaletteTool {
@@ -65,7 +70,10 @@ export function CommandPalette({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setOpen((prev) => !prev);
+        setOpen((prev) => {
+          if (!prev) trackSiteSearchOpened("shortcut");
+          return !prev;
+        });
       }
       if (e.key === "Escape") setOpen(false);
     };
@@ -88,6 +96,7 @@ export function CommandPalette({
         const search = await pf.search(trimmed);
         const topResults = await Promise.all(search.results.slice(0, 5).map((r) => r.data()));
         if (!cancelled) {
+          trackSiteSearchPerformed(search.results.length);
           setPagefindHits(
             topResults.map((item) => ({
               url: item.url,
@@ -130,7 +139,12 @@ export function CommandPalette({
     return items.slice(0, 4);
   }, [favorites, recents, toolBySlug]);
 
-  const navigate = (url: string) => {
+  const navigate = (
+    url: string,
+    section: "pinned" | "recent" | "tool" | "blog" | "journey" | "pagefind",
+    target: string,
+  ) => {
+    trackSiteSearchSelected(section, target);
     setOpen(false);
     window.location.href = url;
   };
@@ -139,7 +153,10 @@ export function CommandPalette({
     return (
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          trackSiteSearchOpened("button");
+          setOpen(true);
+        }}
         aria-label="Open search palette"
         className="inline-flex h-8 items-center gap-2 rounded-md border border-border-default bg-subtle px-2.5 text-xs text-ink-muted transition-colors hover:border-accent hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
@@ -177,7 +194,8 @@ export function CommandPalette({
               value={query}
               onValueChange={setQuery}
               placeholder="Search tools, keywords, or guides..."
-              className="w-full bg-transparent py-3 text-sm text-ink outline-none placeholder:text-ink-muted"
+              data-ph-no-capture
+              className="ph-no-capture w-full bg-transparent py-3 text-sm text-ink outline-none placeholder:text-ink-muted"
             />
             <button
               type="button"
@@ -203,7 +221,13 @@ export function CommandPalette({
                   <Command.Item
                     key={`quick-${tool.slug}`}
                     value={`quick ${tool.name} ${tool.category}`}
-                    onSelect={() => navigate(`/tools/${tool.slug}/`)}
+                    onSelect={() =>
+                      navigate(
+                        `/tools/${tool.slug}/`,
+                        kind === "favorite" ? "pinned" : "recent",
+                        tool.slug,
+                      )
+                    }
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-ink aria-selected:bg-subtle"
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -234,7 +258,7 @@ export function CommandPalette({
                 <Command.Item
                   key={tool.slug}
                   value={`${tool.name} ${tool.category} ${tool.tagline} ${(tool.keywords || []).join(" ")}`}
-                  onSelect={() => navigate(`/tools/${tool.slug}`)}
+                  onSelect={() => navigate(`/tools/${tool.slug}/`, "tool", tool.slug)}
                   className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-ink aria-selected:bg-subtle"
                 >
                   <div className="flex min-w-0 items-start gap-2.5">
@@ -260,7 +284,13 @@ export function CommandPalette({
                   <Command.Item
                     key={article.url}
                     value={`${article.title} ${article.section} ${article.description}`}
-                    onSelect={() => navigate(article.url)}
+                    onSelect={() =>
+                      navigate(
+                        article.url,
+                        article.section === "Blog" ? "blog" : "journey",
+                        article.url,
+                      )
+                    }
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-ink aria-selected:bg-subtle"
                   >
                     <div className="flex min-w-0 items-start gap-2.5">
@@ -291,7 +321,7 @@ export function CommandPalette({
                   <Command.Item
                     key={`pf-${hit.url}`}
                     value={`${query} ${hit.title} ${hit.excerpt}`}
-                    onSelect={() => navigate(hit.url)}
+                    onSelect={() => navigate(hit.url, "pagefind", hit.url)}
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-ink aria-selected:bg-subtle"
                   >
                     <div className="min-w-0">

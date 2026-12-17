@@ -140,6 +140,9 @@ const jsonLd = {
           {related.map((item) => (
             <a
               href={`/tools/${item.slug}/`}
+              data-ph-track="content_to_tool"
+              data-ph-source="related_tools"
+              data-ph-target={item.slug}
               class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
             >
               <div class="text-sm font-medium text-ink">{item.name}</div>
