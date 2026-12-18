@@ -1,13 +1,13 @@
 ---
-title: "Tool #24 / 100: Date to Temporal Converter"
-description: "Ship log for Tool #24: a line-by-line converter that rewrites legacy Date and moment.js code to Temporal with timezone mapping and pitfall warnings."
+title: "Tool #26 / 100: Date to Temporal Converter"
+description: "Ship log for Tool #26: a line-by-line converter that rewrites legacy Date and moment.js code to Temporal with timezone mapping and pitfall warnings."
 pubDate: 2026-12-17
 author: kabir-nair
-toolNumber: 24
+toolNumber: 26
 relatedTools: ["date-to-temporal-converter", "curl-to-javascript-fetch", "web-install-snippet-gen"]
 ---
 
-Tool #24 is live: [Date to Temporal Converter](/tools/date-to-temporal-converter/).
+Tool #26 is live: [Date to Temporal Converter](/tools/date-to-temporal-converter/).
 
 The seed was "convert legacy JavaScript Date and moment.js code to the Temporal API," right after Safari 27.3 shipped Temporal on December 14, 2026. That sounds like a lookup table of old method names to new ones. It is not, because the dangerous part of moving to Temporal is not the call syntax. It is the semantics that legacy code depended on without saying so: 0-based months, Sunday-first weekdays, implicit local zones, mutable dates, and millisecond math across DST changes.
 
@@ -38,6 +38,6 @@ The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests 
 
 ## Progress
 
-24 of 100 tools shipped, each with a companion guide and a build log.
+26 of 100 tools shipped, each with a companion guide and a build log.
 
 A companion guide shipped with this tool: [Safari 27.3 Temporal: Migrate Date Code Safely](/blog/migrate-javascript-date-to-temporal-api/).
