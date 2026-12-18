@@ -1,0 +1,36 @@
+---
+title: "Tool #19 / 100: React i18n Concatenation Linter"
+description: "Ship log for Tool #19: a dependency-free browser scanner that finds concatenated i18n strings, split Trans fragments, and dynamic keys with line numbers."
+pubDate: 2026-12-18
+author: ananya-iyer
+toolNumber: 19
+relatedTools: ["i18n-concat-linter", "json-formatter", "json-api-diff-ignore-keys"]
+---
+
+Tool #19 is live: [React i18n Concatenation Linter](/tools/i18n-concat-linter/).
+
+The bug this tool hunts is quiet. `t("cart.greeting") + ", " + name` passes every test written in English and breaks in Japanese, German, or French. Existing project linters catch it, but only after you install dependencies, wire up config, and run them against a whole repository. Sometimes you just want to paste one component and see what is wrong.
+
+## What shipped
+
+The linter is a pure TypeScript scanner with no dependencies and no parser package. It runs in the tab and ships three outputs: a readable findings report, a JSON diagnostics array, and an ESLint flat-config snippet.
+
+- **Five rules, one pass.** `concat-plus`, `template-literal-concat`, `jsx-fragment-siblings`, `trans-concat`, and `dynamic-key-concat` cover joined calls, mixed template strings, split `<Trans>` blocks, nested translation calls, and keys built at runtime.
+- **Comments and strings are masked first.** A line like `// t("x") + name` or a literal containing `t(...) +` does not produce noise. Template literal expressions are scanned recursively, so `` `${t("items")}: ${count}` `` is still caught.
+- **Line-level exceptions.** Any line containing `eslint-disable` or `i18n-concat-ignore` is skipped, so intentional exceptions stay inline and visible in review.
+- **Safe usage stays quiet.** Attribute calls like `aria-label={t("save")}` and single-sentence `<Trans>Hello {{ name }}</Trans>` blocks do not trigger findings.
+- **Copy-paste CI rules.** The ESLint config tab produces `no-restricted-syntax` selectors for `+`, mixed template literals, and dynamic keys, so a team can add the check without writing a plugin.
+
+## The lesson: dedupe sibling findings at the shared anchor, not per node
+
+The JSX sibling rule looks for a `<Trans>` block next to another JSX child. My first implementation worked from each node and looked left and right. For `<p><Trans>Hello</Trans> and <Trans>World</Trans></p>` that reported the same fragment split twice: once from the first `<Trans>` looking right, and once from the second `<Trans>` looking left. The pair key I built from node positions did not dedupe them because each node has a different start index.
+
+The fix was to report the finding at the position of the thing that connects the two siblings, not at the node. When the sibling is text, both directions now land on the first non-whitespace character of that text, so the existing rule-line-column dedupe collapses the pair into one finding. When the sibling is another translation node, only the left node reports it, because the right node's left-hand hit is skipped for translation siblings. That also fixed an off-by-one column caused by trailing whitespace in the backward text scan.
+
+The trade-off is honest: this is a pattern scanner, not a TypeScript AST. It does not resolve variables, so `const key = "a." + b; t(key)` is not flagged as a dynamic key, and it does not know which identifiers are translation functions imported under unusual names. The tool states that limitation in the UI, and the FAQ points to i18next-cli lint and `eslint-plugin-i18next` for project-wide checks.
+
+## Progress
+
+19 of 100 tools shipped, each with a companion guide and a build log.
+
+The companion guide covers why concatenation breaks word order and punctuation, a comparison with i18next-cli lint and eslint-plugin-i18next, and three edge cases: gender agreement, colon spacing, and dynamic keys with plural categories.
