@@ -1,5 +1,6 @@
 import type { McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
 import { toolDefinition as cacheControlParser } from "../../../src/tools/cache-control-parser/mcp.ts";
+import { toolDefinition as decisionModelSchemaCostCalc } from "../../../src/tools/decision-model-schema-cost-calc/mcp.ts";
 import { toolDefinition as jsonApiDiff } from "../../../src/tools/json-api-diff-ignore-keys/mcp.ts";
 import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatter/mcp.ts";
 import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema-to-ts/mcp.ts";
@@ -27,6 +28,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   jsonApiDiff,
   cacheControlParser,
   rfc9457,
+  decisionModelSchemaCostCalc,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));

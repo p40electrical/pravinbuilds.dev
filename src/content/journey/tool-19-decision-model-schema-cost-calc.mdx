@@ -1,0 +1,38 @@
+---
+title: "Tool #19 / 100: Decision Model Schema & Cost Calculator"
+description: "Ship log for Tool #19: building a browser tool that turns a decision spec into a Gemini or OpenRouter request, typed answer JSON Schema, and cost estimate."
+pubDate: 2026-12-18
+author: ananya-iyer
+toolNumber: 19
+relatedTools: ["decision-model-schema-cost-calc", "json-formatter", "json-to-zod"]
+---
+
+Tool #19 is live: [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/).
+
+Gemini Decision 2 and Nemotron 3.5 Decision 8B landed in December 2026 and split agent work into a new shape: a decision model scores fixed questions with probabilities and zero output tokens, while the standard LLM writes the reply. Engineers comparing the two now ask two things before moving routing traffic: is my request payload valid, and what does it cost per call?
+
+## What shipped
+
+The calculator runs in the browser tab with zero model calls of its own:
+
+- **Decision spec builder for `noul`, `choice`, and `score` questions.** Paste one JSON spec with a shared state and a questions map. The tool validates keys, instructions, option counts (2 to 255), rubric levels (2 to 255), question count (up to 1,000), and per-model context limits with line and column errors.
+- **Two request shapes from one spec.** The Gemini Decisions API endpoint emits `{ model, input, questions }`, and the OpenRouter endpoint emits `{ model, state, questions }`. The `noul` criteria keys are mapped from `true_description` / `false_description` to `true` / `false` for OpenRouter.
+- **Draft 2020-12 answer JSON Schema.** Each question becomes a typed answer property: `noul` is a number from 0 to 1 with confidence, `choice` is an enum of option keys with per-option probabilities, and `score` is a bounded expected score with ordered probabilities.
+- **Cost comparison against standard LLMs.** Presets for Gemini Decision 2, Gemini Decision 1, Nemotron 3.5 Decision 8B, Jev 1.14, and Microsoft-Decision-1.1, plus Gemini 3.1 Flash Lite and Gemini 3.5 Flash as generative baselines. Prices were checked on 2026-12-18.
+- **Measured token override, URL-hash sharing, and a JSON Formatter handoff.** Enter a measured input token count from the provider to replace the bytes / 4 heuristic for the cost math.
+
+## One technical lesson: the same concept has different field names across decision APIs
+
+The first draft of the request builder echoed the spec's `noul` criteria unchanged and only renamed `state` to `input` for Gemini. That looked correct against Google's model page, which documents `true_description` and `false_description`. It was wrong for OpenRouter, whose Decisions schema expects `criteria: { "true": "...", "false": "..." }`.
+
+A test that asserted the OpenRouter payload caught it before the page shipped. The fix was a small normalization layer at the request boundary: the editor keeps one readable spec format, and each endpoint adapter maps only the fields that differ. The schema builder follows the same rule, so the answer contract never depends on which endpoint produced the request.
+
+The second lesson was about cost realism. Gemini bills shared input once and adds tokens for each question's instructions, criteria, and formatting; a heuristic that counted only the state string would understate a 50-question policy request. The estimator now adds 8 tokens per question and 16 envelope tokens, labels every number as an estimate, and lets a measured count override it.
+
+## Guides shipped alongside it
+
+- [Gemini Decision 2 Pricing & JSON Schema Builder: Decision Models vs Standard LLMs](/blog/gemini-decision-2-pricing-json-schema-calculator/) — comparison table, worked monthly cost example, request and answer schema examples, and three routing edge cases.
+
+## Progress
+
+19 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.
