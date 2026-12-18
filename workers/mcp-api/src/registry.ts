@@ -1,5 +1,7 @@
 import type { McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
 import { toolDefinition as cacheControlParser } from "../../../src/tools/cache-control-parser/mcp.ts";
+import { toolDefinition as darkTrafficLinkBuilder } from "../../../src/tools/dark-traffic-link-builder/mcp.ts";
+import { toolDefinition as dateToTemporalConverter } from "../../../src/tools/date-to-temporal-converter/mcp.ts";
 import { toolDefinition as factoryYamlBuilder } from "../../../src/tools/factory-yaml-builder/mcp.ts";
 import { toolDefinition as jsonApiDiff } from "../../../src/tools/json-api-diff-ignore-keys/mcp.ts";
 import { toolDefinition as jsonFormatter } from "../../../src/tools/json-formatter/mcp.ts";
@@ -8,6 +10,7 @@ import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-open
 import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
 import { toolDefinition as postmortemToEvalJsonl } from "../../../src/tools/postmortem-to-eval-jsonl/mcp.ts";
 import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
+import { toolDefinition as promptInjectionHighlighter } from "../../../src/tools/prompt-injection-highlighter/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
 import { toolDefinition as webInstallSnippetGen } from "../../../src/tools/web-install-snippet-gen/mcp.ts";
@@ -31,12 +34,15 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   jsonToOpenapi,
   jsonApiDiff,
   cacheControlParser,
+  darkTrafficLinkBuilder,
   promptBloatChecker,
   postmortemToEvalJsonl,
   factoryYamlBuilder,
   rfc9457,
   webInstallSnippetGen,
   skillMdAuditor,
+  dateToTemporalConverter,
+  promptInjectionHighlighter,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));

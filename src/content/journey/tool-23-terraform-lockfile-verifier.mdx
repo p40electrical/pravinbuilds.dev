@@ -1,0 +1,38 @@
+---
+title: "Tool #23 / 100: Terraform Lockfile Hash & Pin Verifier"
+description: "Ship log for Tool #23: an offline .terraform.lock.hcl auditor that checks provider hashes, unpinned constraints, and release dates against a cutoff."
+pubDate: 2026-12-17
+author: ananya-iyer
+toolNumber: 23
+relatedTools: ["terraform-lockfile-verifier", "yaml-frontmatter-to-json", "json-formatter"]
+---
+
+Tool #23 is live: [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/).
+
+The seed was "verify terraform.lock.hcl provider hashes and flag unpinned providers against a cutoff date." The awkward part is the cutoff date. A lockfile has no timestamps, and this tool runs in the browser without calling the Terraform Registry. The honest design was to accept release dates as optional metadata, compare them when supplied, and report missing dates as `RELEASE_DATE_UNKNOWN` instead of pretending a provider is safe.
+
+## What shipped
+
+- **Block parser with line and column errors.** A small tokenizer handles comments (`#`, `//`, `/* */`), quoted strings with escapes, multi-line hash lists, duplicate attributes, and unexpected top-level blocks. Malformed files return the exact line and column.
+- **Pin analysis.** Missing or empty `constraints` is a high-severity `UNPINNED` finding. A lower-bound-only range such as `>= 3.0` is an `UNBOUNDED_CONSTRAINT` warning. `=`, `~>`, `<`, and `<=` count as an upper bound.
+- **Hash validation.** `h1:` must be 43 base64 characters plus `=`, `zh:` must be 64 hex characters. The report separates missing hashes, missing `h1:` hashes, malformed entries, unknown schemes, and duplicates.
+- **Cutoff checks.** Release dates can be pasted as lines (`source@version YYYY-MM-DD`) or JSON. Providers released after the cutoff get `POST_CUTOFF_RELEASE`; providers with no supplied date get an info finding.
+- **Report and sharing.** Live JSON output with a verdict banner, provider cards, and a findings list. Share links keep the lockfile, cutoff, and release metadata in the URL hash.
+
+## The lesson: lockfile syntax is HCL, not line-oriented text
+
+My first parser split the file into lines and matched `version = "..."` with regexes. That broke on three real cases: a `#` inside a quoted string, a hash list split across lines with trailing commas, and a duplicate `provider` block that silently overwrote the first one. Line regexes cannot tell a comment from a `#` inside a string, and they cannot report an unterminated string at the right column.
+
+Rewriting it as a tokenizer took about a hundred lines and made every error deterministic. The tokenizer records line and column before it consumes each character, so `Unterminated string literal` points at the opening quote, not at the newline where scanning stopped. The parser then only sees tokens, which means an unterminated provider block is just "EOF before `}`" with the block's start position. The unit tests assert exact line and column numbers for three malformed files, plus a 300-provider file to confirm parsing stays linear.
+
+The second lesson is about the cutoff feature. It would have been easy to ship a tool that only says "looks fine" when no date metadata is supplied. Marking unknown dates as info findings and setting the verdict to `review` makes the limitation visible in the report. The blog guide includes a one-command `awk` script for quick terminal triage, with an explicit warning that it cannot check constraint ceilings or hash validity.
+
+## Verification
+
+The tool passed Biome, `pnpm typecheck`, Vitest logic tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the JSON output was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+23 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [How to Verify Terraform .terraform.lock.hcl Provider Hashes and Unpinned Versions](/blog/verify-terraform-lock-hcl-provider-hashes-cutoff-date/).
