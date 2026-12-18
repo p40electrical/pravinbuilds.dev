@@ -32,6 +32,7 @@ const routes = [
   "/tools/prompt-bloat-checker/",
   "/tools/factory-yaml-builder/",
   "/tools/skill-md-auditor/",
+  "/tools/prompt-injection-highlighter/",
   "/blog/",
   "/blog/format-and-validate-json-safely/",
   "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
@@ -82,6 +83,7 @@ const routes = [
   "/blog/audit-cursorrules-token-bloat-cli/",
   "/blog/open-factory-spec-factory-yaml-guide/",
   "/blog/how-to-audit-skill-md-files-before-running/",
+  "/blog/detect-hidden-prompt-injection-webpage-html/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -107,6 +109,7 @@ const routes = [
   "/journey/tool-21-prompt-bloat-checker/",
   "/journey/tool-20-factory-yaml-builder/",
   "/journey/tool-19-skill-md-auditor/",
+  "/journey/tool-24-prompt-injection-highlighter/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -203,6 +206,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/journey/tool-21-prompt-bloat-checker/",
       "/journey/tool-20-factory-yaml-builder/",
       "/journey/tool-19-skill-md-auditor/",
+      "/tools/prompt-injection-highlighter/",
+      "/blog/detect-hidden-prompt-injection-webpage-html/",
+      "/journey/tool-24-prompt-injection-highlighter/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(

@@ -7,6 +7,7 @@ import { toolDefinition as jsonSchemaToTs } from "../../../src/tools/json-schema
 import { toolDefinition as jsonToOpenapi } from "../../../src/tools/json-to-openapi/mcp.ts";
 import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.ts";
 import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
+import { toolDefinition as promptInjectionHighlighter } from "../../../src/tools/prompt-injection-highlighter/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
 import { toolDefinition as webInstallSnippetGen } from "../../../src/tools/web-install-snippet-gen/mcp.ts";
@@ -35,6 +36,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   rfc9457,
   webInstallSnippetGen,
   skillMdAuditor,
+  promptInjectionHighlighter,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));
