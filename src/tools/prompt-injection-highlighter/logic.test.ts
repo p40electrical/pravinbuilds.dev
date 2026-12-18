@@ -298,7 +298,7 @@ describe("prompt-injection-highlighter logic", () => {
 
   it("builds a copy-ready bookmarklet without innerHTML, eval, or Function construction", () => {
     const bookmarklet = buildBookmarklet();
-    expect(bookmarklet.startsWith("javascript:")).toBe(true);
+    expect(new URL(bookmarklet).protocol).toBe("javascript:");
     expect(bookmarklet).not.toContain(" ");
 
     const source = decodeURIComponent(bookmarklet.slice("javascript:".length));

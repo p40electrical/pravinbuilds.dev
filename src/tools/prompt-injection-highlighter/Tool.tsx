@@ -89,8 +89,8 @@ export default function Tool() {
       setInput(chained);
       return;
     }
-    decodeStateFromHash<{ input?: string }>().then((restored) => {
-      if (restored?.input) setInput(restored.input);
+    decodeStateFromHash<{ input?: unknown }>().then((restored) => {
+      if (typeof restored?.input === "string") setInput(restored.input);
     });
   }, []);
 

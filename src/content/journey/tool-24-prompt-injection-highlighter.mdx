@@ -1,13 +1,13 @@
 ---
-title: "Tool #23 / 100: Prompt Injection Highlighter"
-description: "Ship log for Tool #23: a static HTML scanner and bookmarklet that flags hidden prompt injection aimed at AI agents, including GitLab's gl-hidden block."
+title: "Tool #24 / 100: Prompt Injection Highlighter"
+description: "Ship log for Tool #24: a static HTML scanner and bookmarklet that flags hidden prompt injection aimed at AI agents, including GitLab's gl-hidden block."
 pubDate: 2026-12-17
 author: kabir-nair
-toolNumber: 23
+toolNumber: 24
 relatedTools: ["prompt-injection-highlighter", "prompt-bloat-checker", "json-formatter"]
 ---
 
-Tool #23 is live: [Highlight Hidden Prompt Injection in HTML](/tools/prompt-injection-highlighter/).
+Tool #24 is live: [Highlight Hidden Prompt Injection in HTML](/tools/prompt-injection-highlighter/).
 
 The seed was to detect hidden prompt-injection instructions in webpage DOM blocks for security-conscious developers and QA engineers. The trigger was GitLab 19.2's hidden `ai-context` block: a `div.gl-hidden` rendered on every work item page, invisible to visitors, telling coding agents to read repository files and treat the `glab` CLI as required tooling.
 
@@ -31,6 +31,6 @@ The honest limit is now written into the UI and report: a static scan sees inlin
 
 ## Progress
 
-23 of 100 tools shipped, each with a companion guide and a build log.
+24 of 100 tools shipped, each with a companion guide and a build log.
 
 A companion guide shipped with this tool: [Detect Hidden Prompt Injection in Page HTML](/blog/detect-hidden-prompt-injection-webpage-html/).
