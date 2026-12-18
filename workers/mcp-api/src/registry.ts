@@ -9,6 +9,7 @@ import { toolDefinition as jsonToZod } from "../../../src/tools/json-to-zod/mcp.
 import { toolDefinition as promptBloatChecker } from "../../../src/tools/prompt-bloat-checker/mcp.ts";
 import { toolDefinition as rfc9457 } from "../../../src/tools/rfc9457-error-builder/mcp.ts";
 import { toolDefinition as skillMdAuditor } from "../../../src/tools/skill-md-auditor/mcp.ts";
+import { toolDefinition as tailscaleAgentAclGenerator } from "../../../src/tools/tailscale-agent-acl-generator/mcp.ts";
 import { toolDefinition as webInstallSnippetGen } from "../../../src/tools/web-install-snippet-gen/mcp.ts";
 
 /** Exposures that may run on the remote Worker. stdio-only tools never belong here. */
@@ -35,6 +36,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   rfc9457,
   webInstallSnippetGen,
   skillMdAuditor,
+  tailscaleAgentAclGenerator,
 ]
   .filter((definition) => isRemoteExposure(definition.exposure))
   .sort((a, b) => a.slug.localeCompare(b.slug));

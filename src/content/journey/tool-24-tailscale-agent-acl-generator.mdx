@@ -1,0 +1,37 @@
+---
+title: "Tool #24 / 100: Tailscale Agent ACL & Tag Policy Generator"
+description: "Ship log for Tool #24: a browser generator for least-privilege Tailscale tag policies, grants or ACLs, risk warnings, and policy tests."
+pubDate: 2026-12-18
+author: kabir-nair
+toolNumber: 24
+relatedTools: ["tailscale-agent-acl-generator", "prompt-bloat-checker", "webhook-hmac-verifier"]
+---
+
+Tool #24 is live: [Tailscale Agent ACL & Tag Policy Generator](/tools/tailscale-agent-acl-generator/).
+
+The seed was "tailscale acl policy generator for ai agents tag." The real question behind it is not syntax trivia; it is identity. An AI agent joined with an auth key you created without tags is logged in as you, inherits your permissions, and hides inside your user's audit trail. The fix is a tag identity declared in `tagOwners`, scoped by least-privilege `grants` or `acls`, and pinned down with `tests`. The tool turns a short list of destination and port lines into that policy snippet in the browser and flags rules that quietly open more than intended.
+
+## What shipped
+
+- **Rule parser with line and column errors.** Each line is `<destination> <ports>`, with `#` comments. Destinations cover tags, host aliases, IPv4, IPv6 (bracketed or compact), CIDRs, groups, services, IP sets, autogroups, user emails, and `*`. Ports cover single values, ranges, protocol prefixes that stay sticky across a comma list, wildcard selectors, and IANA protocol numbers. Malformed lines report exact line and column positions.
+- **Grants and classic ACL output.** Grants are the default because Tailscale recommends them for new policies; ACLs emit `action`, optional `proto`, and `dst` split per protocol. Annotated HuJSON includes merge instructions and a `tailscale up` example, and a toggle switches to strict JSON.
+- **Tag ownership and identity guidance.** `tagOwners` defaults to `autogroup:admin`, validates emails, groups, tags, and role autogroups, warns when `autogroup:member` lets any member mint tagged keys, and normalizes tags to lowercase.
+- **Risk warnings.** High and medium findings cover wildcard destinations and ports, `autogroup:internet`, `0.0.0.0/0` and `::/0`, wide port ranges, destination rules pointing at the agent's own tag, bare ports in grants, and non-port protocols with port numbers.
+- **Generated tests.** Explicit ports become `accept` assertions grouped by protocol, including `icmp:*` as port `0`. A `deny` assertion for `192.0.2.3:443` is added only when no wildcard, autogroup, host alias, IP set, or covering CIDR rule could reach that address. CIDRs, IPv6, and non-device destinations are skipped with informational notes.
+- **Live UI and sharing.** The workspace shows a verdict banner, rule and warning counts, the findings list, and the generated policy as you type. Share links store state in the URL hash only, and strict JSON output can be sent to the JSON Formatter.
+
+## The lesson: grants and ACLs disagree about what a bare port means
+
+The tempting simplification is to treat a rule line as `destination` plus a list of ports and render it the same way in both formats. That produces a policy that looks right and is broader than the user expects. In grants, `ip: ["5432"]` matches every protocol that supports ports, not just TCP. In classic ACLs, omitting `proto` applies the rule to all TCP and UDP traffic. Only a protocol-prefixed selector like `tcp:5432` (or a grant `ip` entry with `tcp:`) narrows it to one protocol.
+
+So the parser keeps the protocol alongside every port token instead of flattening the line early. A comma list is grouped by protocol while preserving first-seen order, which also means `tag:registry 443,udp:53` splits into a bare entry and a UDP entry rather than being rejected. The generator then emits a `PLAIN_PORT_PROTOCOL` warning for bare ports in grants, and the sample rules use explicit protocols so the default example passes cleanly. The second surprise was tests: Tailscale's test format accepts only concrete endpoints and single ports, so the generator refuses to invent assertions for CIDRs, wildcards, services, groups, or IPv6 addresses, and suppresses the public-IP deny canary whenever a rule could plausibly match it. A test that rejects a valid policy is worse than no test.
+
+## Verification
+
+The tool passed Biome, `pnpm typecheck`, 16 Vitest logic tests plus MCP adapter tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the generated policy was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+24 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [Don't Let Your AI Agent Log Into Tailscale 'As You': Generate Least-Privilege Agent ACLs in 30 Seconds](/blog/tailscale-acl-policy-generator-ai-agents-tag/).
