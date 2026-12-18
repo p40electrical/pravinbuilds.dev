@@ -1,5 +1,6 @@
 import type { McpToolDefinition } from "../../../src/lib/mcp-contract.ts";
 import { toolDefinition as cacheControlParser } from "../../../src/tools/cache-control-parser/mcp.ts";
+import { toolDefinition as ciLogExfilAuditor } from "../../../src/tools/ci-log-exfil-auditor/mcp.ts";
 import { toolDefinition as darkTrafficLinkBuilder } from "../../../src/tools/dark-traffic-link-builder/mcp.ts";
 import { toolDefinition as dateToTemporalConverter } from "../../../src/tools/date-to-temporal-converter/mcp.ts";
 import { toolDefinition as factoryYamlBuilder } from "../../../src/tools/factory-yaml-builder/mcp.ts";
@@ -33,6 +34,7 @@ export const REMOTE_TOOLS: readonly McpToolDefinition[] = [
   jsonToOpenapi,
   jsonApiDiff,
   cacheControlParser,
+  ciLogExfilAuditor,
   darkTrafficLinkBuilder,
   promptBloatChecker,
   factoryYamlBuilder,

@@ -1,0 +1,44 @@
+---
+title: "Tool #27 / 100: CI Log Exfiltration Auditor"
+description: "Ship log for Tool #27: a browser auditor that finds base64+gzip secret dumps, redactor bypasses, and risky workflows in CI files and logs."
+pubDate: 2026-12-18
+author: ananya-iyer
+toolNumber: 27
+relatedTools: ["ci-log-exfil-auditor", "webhook-hmac-verifier", "json-formatter"]
+---
+
+Tool #27 is live: [CI Log Exfiltration Auditor](/tools/ci-log-exfil-auditor/).
+
+On 15 December 2026, the public `bex-co/bex` repository became the clearest recent example of a zero-egress CI leak. Attackers printed gzip-compressed, Base64-encoded secrets behind an `EXFILB64::` prefix into public GitHub Actions logs, and patched the project's own log redactor so those lines skipped masking. No outbound connection was needed, so egress monitoring saw nothing.
+
+## What shipped
+
+The auditor scans three kinds of text in one pass: GitHub Actions workflow YAML, shell and Python scripts, and CI log output. It runs locally in the tab and returns line-numbered findings, a JSON report, and a remediation checklist.
+
+- **Known indicators.** `EXFILB64::`, `PYEXFIL`, `i126_exfil`, `X-I126-Tag`, `109.238.87.4`, `.HEX=`, `.REV=`, `.DOT=`, `JSON_GZB64=` and related strings from the incident are flagged as critical.
+- **Redactor bypasses.** A prefix check such as `line.startswith("EXFILB64::")` that writes or returns the raw line and runs ahead of a `redact()` call is flagged, while the legitimate `::add-mask::` passthrough is allowed.
+- **Encoded exfiltration.** Lines that encode, gzip, hex-dump, reverse, or insert characters into environment or secret data are flagged, including Python `gzip.compress` and `b64encode` chains that build a blob across lines.
+- **Network exfiltration.** `curl`, `wget`, `requests`, `fetch`, and similar calls to raw IPv4 addresses or with secret/encoded payloads are flagged.
+- **Workflow exposure.** `pull_request_target`, `permissions: write-all`, direct `${{ secrets.* }}` interpolation inside `run:` blocks, and `toJSON(secrets)` are flagged; normal `env:` mappings are not.
+- **Log output.** Unmasked secret assignments, long Base64 runs, gzip blobs with the `H4sI` prefix, long hex blobs, and masked `***` lines are separated so only real exposure is reported.
+- **Safe-by-default output.** Snippets shorten long encoded values to `<encoded N chars>` so a shared report does not copy the secret again.
+
+## The lesson: a rule needs a context window, not just a regex on one line
+
+The Python payload is three lines. The line that actually encodes the secret is a single assignment:
+
+```python
+blob = base64.b64encode(gzip.compress(json.dumps(d).encode())).decode()
+```
+
+The word `environ` appears on the line before it. A line-by-line regex that demands a secret variable on the same line as `base64` misses the most important hook in the sample.
+
+I added a small secret-context window: a line that combines gzip and Base64 is flagged when any line within three lines above or below reads `os.environ`, `process.env`, `printenv`, `kubeconfig`, or a secret-like variable. The window also needed guards. Without them, the `import base64, gzip, json, os, sys` line inherited the same context and got flagged as an encoder. The rule now requires the encoding line to look like an assignment or output, which keeps the import line clean.
+
+The second honest limit is noise control. This is a pattern scanner, not a parser. It cannot decode a blob or prove that a workflow is safe. The report says so, and the remediation tab tells you to rotate first, remove hooks, and only then search logs for the indicators.
+
+## Progress
+
+27 of 100 tools shipped, each with a companion guide and a build log.
+
+The companion guide tears down the bex-co/bex compromise, explains why Base64 and gzip defeat literal secret masking, compares native masking and secret scanning with this auditor, and walks through three edge cases: chunked gzip blobs, redactor allowlists, and runtime-fetched secrets.
