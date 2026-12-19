@@ -1,13 +1,12 @@
 ---
-title: "Tool #19 / 100: OpenGuardrail Deny-by-Default Policy Generator"
-description: "Ship log for Tool #19: a browser tool that emits deny-by-default OpenGuardrail MCP policies, GuardrailSpec evidence gates, and a tool coverage audit."
+title: "OpenGuardrail Deny-by-Default Policy Generator"
+description: "Ship log: a browser tool that emits deny-by-default OpenGuardrail MCP policies, GuardrailSpec evidence gates, and a tool coverage audit."
 pubDate: 2026-12-18
 author: kabir-nair
-toolNumber: 19
 relatedTools: ["openguardrail-deny-policy-gen", "json-formatter", "json-to-openapi"]
 ---
 
-Tool #19 is live: [OpenGuardrail Deny-by-Default Policy Generator](/tools/openguardrail-deny-policy-gen/).
+The OpenGuardrail policy generator is live: [OpenGuardrail Deny-by-Default Policy Generator](/tools/openguardrail-deny-policy-gen/).
 
 Alibaba's OpenGuardrail (v0.1.0-alpha.1) puts an evidence gate in front of risky agent tool calls. Its MCP proxy wraps a local stdio server for Cursor, Claude Code, or Cline. The proxy catches the gotcha in its own README: unmatched ordinary tools use `defaultAction`, and that default is `pass_through`. A policy file only fails closed when it sets `defaultAction: deny` and maps guarded tools to a scene backed by a `guardrail.open/v1alpha1` GuardrailSpec.
 
@@ -35,4 +34,4 @@ A second small trap: tool patterns such as `rm_*` contain `*`. The README exampl
 
 ## Progress
 
-19 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.
+Every tool in this series ships with pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log. Display numbers are assigned at build time, so parallel work never collides.

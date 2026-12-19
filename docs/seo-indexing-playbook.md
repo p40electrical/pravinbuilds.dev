@@ -48,7 +48,7 @@ One shipped tool creates **three indexable URLs** in the same change:
 
 1. `/tools/<slug>` — tool page
 2. `/blog/<evergreen-slug>` — companion guide
-3. `/journey/tool-NN-<slug>` — build log
+3. `/journey/<slug>` — build log (legacy logs retain `/journey/tool-NN-<slug>`)
 
 The owner runs **three coding agents in parallel**, each shipping one tool, its journey log, and
 two to three guides per day. That is **12–15 new URLs/day**, and `ops/seo/cadence.json` encodes a
@@ -173,7 +173,7 @@ LLMs add their own live-search fetchers. Use the same page quality for both.
 | Tool schema and breadcrumbs | `src/layouts/ToolLayout.astro` |
 | Article schema, dates, author | `src/layouts/ArticleLayout.astro` |
 | Direct answer, tables, citations, `<ToolCallout>` | `src/content/blog/<slug>.mdx` |
-| Build log narrative | `src/content/journey/tool-NN-<slug>.mdx` |
+| Build log narrative | `src/content/journey/<slug>.mdx` (legacy logs keep `tool-NN-<slug>.mdx`) |
 | Sitemap and embed exclusion | `astro.config.mjs` |
 | Crawler access | `public/robots.txt` |
 
