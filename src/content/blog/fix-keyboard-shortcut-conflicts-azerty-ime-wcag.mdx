@@ -1,0 +1,111 @@
+---
+title: "International Keyboard Shortcut Tester: Fixing AZERTY, IME, and WCAG 2.1.4 Key Conflicts on the Web"
+description: "Audit web keyboard shortcuts across AZERTY, QWERTZ, Dvorak, Cyrillic, and Korean IME layouts. Fix AltGr, keyCode 229, and WCAG 2.1.4 issues."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["keyboard-shortcut-ime-tester", "web-install-snippet-gen", "cors-preflight-tester"]
+tags: ["keyboard", "accessibility", "wcag", "ime", "aria-keyshortcuts", "tanstack-hotkeys"]
+howToSteps:
+  - "Open the Keyboard Shortcut & IME Layout Tester and focus the live keydown recorder to inspect event.key, event.code, legacy keyCode, modifiers, and isComposing."
+  - "Paste each shortcut one per line as Shortcut: Action, such as Mod+K: Open command palette, or click Load Example."
+  - "Review findings for layout drift, unreachable logical keys, duplicate or cross-layout collisions, AltGr and macOS Option collisions, IME composition key conflicts, browser-reserved chords, and WCAG 2.1.4 single-character shortcuts."
+  - "Copy the generated aria-keyshortcuts markup for macOS and Windows/Linux plus the TanStack Hotkeys v1 useHotkeys snippet."
+faqs:
+  - question: "Why does a keyboard shortcut work on QWERTY but fail on AZERTY or Dvorak?"
+    answer: "A logical binding such as Mod+K matches event.key, the typed character. AZERTY swaps A/Q, Z/W, and moves M; Dvorak puts K where US QWERTY has V. The shortcut fires on the key that types K, but documentation, screenshots, and handlers that compare event.code expect the old position. Use logical keys for character actions and [KeyW] physical tokens only for fixed positions such as movement keys."
+  - question: "Why does Korean, Japanese, or Chinese IME break my shortcut handler?"
+    answer: "During IME composition, keydown events arrive with isComposing true and keyCode 229, and event.key is often Process. Enter, Escape, and arrows commit or cancel the candidate instead of triggering the app. Safari can also send the confirming Enter with isComposing false and keyCode 229. Raw listeners must return early on event.isComposing || event.keyCode === 229; TanStack Hotkeys v1 pauses hotkeys during composition."
+  - question: "What does WCAG 2.1.4 require for single-key shortcuts?"
+    answer: "WCAG 2.1.4 Character Key Shortcuts (Level AA) covers shortcuts that use only a letter, number, punctuation, or symbol, including Shift plus a symbol such as ?. At least one applies: the shortcut can be turned off, remapped, or active only when the relevant component has focus. A help key ? fails unless you add an off switch, remapping, or a focus scope."
+  - question: "Why does Ctrl+Alt+E never fire on German or French keyboards?"
+    answer: "Windows reports AltGr as Control+Alt together. On AZERTY AltGr+E types the euro sign and on QWERTZ AltGr+Q types @, so Control+Alt plus a printable key is consumed as character input. TanStack Hotkeys v1 ignores AltGr character input; raw handlers should check event.getModifierState('AltGr') and avoid Control+Alt printable-key shortcuts."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Use the Keyboard Shortcut & IME Layout Tester to inspect live keydown events, audit shortcuts across AZERTY, QWERTZ, Dvorak, Cyrillic, and Korean layouts, and generate aria-keyshortcuts and TanStack Hotkeys v1 snippets. Every keystroke and shortcut list stays in your browser tab, so test production key maps before shipping single-key shortcuts, IME forms, or AltGr combos.
+
+<ToolCallout slug="keyboard-shortcut-ime-tester" />
+
+## Why shortcuts break outside US QWERTY
+
+A web keyboard shortcut usually compares `event.key`, the character produced by the active layout, or `event.code`, the physical key position. Those two values agree on US QWERTY and diverge almost everywhere else:
+
+- **AZERTY (France):** `event.key` for physical `KeyW` is `z`, `KeyA` types `q`, `Semicolon` types `m`, and the digit row types `& é " ' ( - è _ ç à` until Shift is held.
+- **QWERTZ (Germany):** `KeyY` and `KeyZ` swap, and AltGr layers add `@`, `€`, `{`, `}`, and backslash on printable keys.
+- **Dvorak:** the key that types `K` sits at physical `KeyV`; `KeyK` types `t`.
+- **Cyrillic (Russia):** `KeyK` produces `л`, so a raw `event.key === "k"` check never fires while that layout is active.
+- **Korean 2-set IME:** Latin keys produce Hangul jamo such as `ㅏ` on `KeyK`, and composition events add `isComposing: true` with `keyCode: 229`.
+
+The [UI Events KeyboardEvent key Values](https://www.w3.org/TR/uievents-key/) specification defines both values, and the [TanStack Hotkeys layout guide](https://tanstack.com/hotkeys/latest/docs/guides/key-matching-and-layouts) makes the trade-off explicit: logical bindings follow the character, while bracketed physical bindings such as `[KeyW]` match `event.code` exactly.
+
+## Three real-world edge cases
+
+### 1. Windows AltGr is Ctrl+Alt
+
+On Windows, AltGr sets both `ctrlKey` and `altKey` to true. A `Control+Alt+E` binding on AZERTY collides with AltGr+E (`€`), and `Control+Alt+Q` on QWERTZ collides with AltGr+Q (`@`). Check the live recorder: the event shows `Control+Alt` and `getModifierState("AltGraph")` is true. TanStack Hotkeys v1 ignores AltGr character input; a hand-written listener must check `event.getModifierState("AltGraph")` before treating the chord as a shortcut.
+
+On macOS the same class of bug appears as Option dead keys. Option+E starts an accent composition, and Option+Shift+/ types `¿` instead of `?`, so `Alt+?` or `Mod+Alt+?` may never arrive as a plain key.
+
+### 2. IME composition and Safari's confirming Enter
+
+Since Firefox 65, `keydown` fires during Input Method Editor composition ([MDN keydown](https://developer.mozilla.org/en-US/docs/Web/API/Element/keydown_event)). For Korean, Japanese, and Chinese users, Enter, Escape, and arrows commit or cancel the candidate. Browsers report `isComposing: true` and `keyCode: 229` (`VK_PROCESSKEY`) during composition. WebKit also fires the confirming Enter after `compositionend` with `isComposing: false` but still `keyCode: 229`.
+
+The reliable guard for raw listeners is:
+
+```js
+target.addEventListener("keydown", (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
+  // handle the shortcut
+});
+```
+
+TanStack Hotkeys v1 pauses registered hotkeys while composition is active, including that trailing Safari Enter, so a shortcut does not steal the keystroke meant for the IME.
+
+### 3. WCAG 2.1.4 Character Key Shortcuts
+
+[WCAG 2.1.4](https://www.w3.org/WAI/WCAG21/Understanding/character-key-shortcuts.html) (Level AA) applies when a shortcut uses only a letter, punctuation, number, or symbol character, including Shift+symbol combinations such as `?`. The author must provide at least one of: an off switch, remapping, or activation only on focus. Single-key help shortcuts (`?`), `G` then `H` navigation sequences, and typing shortcuts all fall under the rule; Escape, Enter, Tab, and arrow keys do not, because they are not character keys.
+
+The tester flags every single-character shortcut that lacks Control, Alt, or Meta and writes the remediation into the report. It also flags unmodified Enter, Escape, and arrow keys as IME composition clashes.
+
+## Logical keys, physical codes, and output syntax
+
+The matrix below shows how the same intent is written for live event checks, `aria-keyshortcuts`, and TanStack Hotkeys v1:
+
+| Intent | Raw keydown check | aria-keyshortcuts (macOS / Windows-Linux) | TanStack Hotkeys v1 | Trade-off |
+| --- | --- | --- | --- | --- |
+| Save / command with platform modifier | `(e.metaKey \|\| e.ctrlKey) && e.key.toLowerCase() === "k"` | `Meta+K` / `Control+K` | `Mod+K` | Follows the typed character across Latin layouts |
+| Fixed physical position (game movement) | `e.ctrlKey && e.code === "KeyW"` | `Control+W` (position cannot be expressed) | `Mod+[KeyW]` | Same position everywhere; character changes per layout |
+| Help character | `e.key === "?"` plus IME guard | `?` | `?` | Rejected as `Shift+/`; layouts differ on how `?` is typed |
+| Symbol with Shift | `e.key === "_"` plus IME guard | `_` | `_` | `Shift+-` is layout-dependent and rejected by TanStack |
+| AltGr character input | `e.getModifierState("AltGraph")` | not a shortcut | ignored while typing AltGr | Avoid Control+Alt with printable keys |
+| Korean IME confirm key | skip `isComposing \|\| keyCode === 229` | `Enter` | handled by TanStack | Raw Enter handlers submit prematurely without the guard |
+
+[WAI-ARIA `aria-keyshortcuts`](https://www.w3.org/TR/wai-aria/states_and_properties#aria-keyshortcuts) is a space-separated list of chords with modifiers first: `Alt`, `Control`, `Shift`, `Meta`, or `AltGraph`. It has no `Mod` token, so the generator emits macOS (`Meta`) and Windows/Linux (`Control`) markup separately. Key names follow `KeyboardEvent.key` values, with `Space` for the spacebar and `Plus` for `+`. The attribute only announces the shortcut to assistive technology; it never implements the behavior.
+
+TanStack Hotkeys v1 writes one chord for every platform: `Mod` resolves to Command on macOS and Control elsewhere, modifiers must be ordered `Mod` or `Control`, `Alt`, `Shift`, `Meta`, and the TypeScript types reject `Mod+Meta` and `Shift+/`. The [TanStack Hotkeys React quick start](https://tanstack.com/hotkeys/latest/docs/framework/react/quick-start) registers `useHotkeys` rows with `{ hotkey, callback }`, and the [valid hotkey guide](https://tanstack.com/hotkeys/latest/docs/framework/react/guides/choosing-valid-hotkeys) recommends `Mod` plus letters or digits for core actions and reserves physical codes for fixed positions.
+
+## Audit your own shortcut map
+
+1. Open the [Keyboard Shortcut & IME Layout Tester](/tools/keyboard-shortcut-ime-tester/) and focus the live keydown recorder. Press a shortcut and switch layouts or an IME to compare `event.key`, `event.code`, `keyCode`, and the six layout readings.
+2. Paste every app shortcut one per line as `Shortcut: Action`, for example `Mod+K: Open command palette`, or click Load Example. Parser errors include the exact line and column.
+3. Review the findings list and the layout matrix. Accent cells show where a logical character moves to a different physical key; a dash shows a logical key that cannot be produced on that layout.
+4. Copy the generated `aria-keyshortcuts` markup and the TanStack Hotkeys v1 `useHotkeys` snippet. If you also generate install or embed snippets for the same app, pass them through the [Web Install Snippet Generator](/tools/web-install-snippet-gen/).
+5. Share the audit with the Share button. The URL hash stores the shortcut list and platform only, and never captures a real keystroke unless you add one through the recorder.
+
+## Frequently asked questions
+
+### Why does a keyboard shortcut work on QWERTY but fail on AZERTY or Dvorak?
+
+A logical binding such as `Mod+K` matches `event.key`, the typed character. AZERTY swaps A/Q, Z/W, and moves M; Dvorak puts K where US QWERTY has V. The shortcut fires on the key that types K, but documentation, screenshots, and handlers that compare `event.code` expect the old position. Use logical keys for character actions and `[KeyW]` physical tokens only for fixed positions.
+
+### Why does Korean, Japanese, or Chinese IME break my shortcut handler?
+
+During composition, `keydown` events arrive with `isComposing: true` and `keyCode: 229`, and `event.key` is often `Process`. Enter, Escape, and arrows commit or cancel the candidate. Safari can also send the confirming Enter with `isComposing: false` and `keyCode: 229`. Raw listeners must return early on `event.isComposing || event.keyCode === 229`; TanStack Hotkeys v1 pauses hotkeys during composition.
+
+### What does WCAG 2.1.4 require for single-key shortcuts?
+
+WCAG 2.1.4 Character Key Shortcuts (Level AA) covers shortcuts that use only a letter, number, punctuation, or symbol, including Shift plus a symbol such as `?`. At least one applies: the shortcut can be turned off, remapped, or active only when the relevant component has focus. A help key `?` fails unless you add an off switch, remapping, or a focus scope.
+
+### Why does Ctrl+Alt+E never fire on German or French keyboards?
+
+Windows reports AltGr as Control+Alt together. On AZERTY AltGr+E types `€` and on QWERTZ AltGr+Q types `@`, so Control+Alt plus a printable key is consumed as character input. TanStack Hotkeys v1 ignores AltGr character input; raw handlers should check `event.getModifierState("AltGr")` and avoid Control+Alt printable-key shortcuts.
