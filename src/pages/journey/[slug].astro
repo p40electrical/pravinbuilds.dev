@@ -1,16 +1,18 @@
 ---
 import { getCollection, render } from "astro:content";
 import ArticleLayout from "@/layouts/ArticleLayout.astro";
+import { assignJourneyNumbers } from "@/lib/journey";
 
 export async function getStaticPaths() {
   const entries = await getCollection("journey");
+  const toolNumbers = assignJourneyNumbers(entries);
   return entries.map((entry) => ({
     params: { slug: entry.id },
-    props: { entry },
+    props: { entry, toolNumber: toolNumbers.get(entry.id) },
   }));
 }
 
-const { entry } = Astro.props;
+const { entry, toolNumber } = Astro.props;
 const { Content } = await render(entry);
 ---
 
@@ -21,7 +23,7 @@ const { Content } = await render(entry);
   updatedDate={entry.data.updatedDate}
   section="journey"
   author={entry.data.author}
-  badge={entry.data.toolNumber ? `Tool #${entry.data.toolNumber}` : undefined}
+  badge={toolNumber ? `Tool #${toolNumber}` : undefined}
   relatedTools={entry.data.relatedTools}
 >
   <Content />
