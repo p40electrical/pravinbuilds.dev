@@ -1,0 +1,37 @@
+---
+title: "OpenGuardrail Deny-by-Default Policy Generator"
+description: "Ship log: a browser tool that emits deny-by-default OpenGuardrail MCP policies, GuardrailSpec evidence gates, and a tool coverage audit."
+pubDate: 2026-12-18
+author: kabir-nair
+relatedTools: ["openguardrail-deny-policy-gen", "json-formatter", "json-to-openapi"]
+---
+
+The OpenGuardrail policy generator is live: [OpenGuardrail Deny-by-Default Policy Generator](/tools/openguardrail-deny-policy-gen/).
+
+Alibaba's OpenGuardrail (v0.1.0-alpha.1) puts an evidence gate in front of risky agent tool calls. Its MCP proxy wraps a local stdio server for Cursor, Claude Code, or Cline. The proxy catches the gotcha in its own README: unmatched ordinary tools use `defaultAction`, and that default is `pass_through`. A policy file only fails closed when it sets `defaultAction: deny` and maps guarded tools to a scene backed by a `guardrail.open/v1alpha1` GuardrailSpec.
+
+## What shipped
+
+The generator runs in the browser tab with no server calls:
+
+- **Strict policy spec validation.** Checks top-level fields, rule names, Go `path.Match` tool patterns, duplicate rules, `when` predicates, scene keys, `validForSeconds`, and GuardrailSpec field limits with line and column errors.
+- **Deny-by-default MCP policy YAML.** Always emits `version: 1` and `defaultAction: deny`, plus optional `server`, `destructiveHintPolicy`, ordered rules, `reuseValidRun`, and `when` predicates. Input that asks for `pass_through` is rejected.
+- **GuardrailSpec files per scene.** Auto-generates one check per rule with pass/block/unknown criteria and an evidence requirement, adds a `destructive-tool-approval` fallback check when `destructiveHintPolicy.scene` points at the scene, or accepts custom checks from `scenes.<name>.checks`. Enforces the 20-check limit and the 64 KiB Spec file limit.
+- **Coverage audit.** Takes observed tools from a `tools/list` call, including `annotations.destructiveHint`, and reports each tool as gated by rule, destructive fallback, denied (destructive), or denied by default, with copy-ready `guardrailctl scene create` and `guardrailctl mcp` commands.
+- **URL-hash sharing, JSON Formatter handoff, and an MCP adapter.** The same pure `logic.ts` powers the page, unit tests, and the remote MCP adapter registered in the Worker.
+
+## One technical lesson: concatenating scenes with `---` produces an invalid GuardrailSpec
+
+The first version of the Scene specs tab joined every generated GuardrailSpec with YAML document separators (`---`), the usual way to bundle Kubernetes-style manifests. OpenGuardrail rejects that: its policy and Spec loaders reject multiple YAML documents, and a GuardrailSpec parser also rejects unknown fields, duplicate keys, anchors, and aliases.
+
+That meant the tab could not be saved as one file. The fix was to emit one file per scene with a comment header (`# ---- file: file-cleanup.yaml ----`) and no `---` separators, and to keep multi-file output out of the copy-paste path that users might treat as one document. The coverage audit now also prints the exact `guardrailctl scene create --key ... --spec ./<scene>.yaml` command for each file, so the boundary between scenes stays explicit.
+
+A second small trap: tool patterns such as `rm_*` contain `*`. The README example quotes them, and our YAML emitter now quotes any scalar that `path.Match` or YAML could misread, instead of writing bare patterns that a YAML parser might treat as an alias.
+
+## Guides shipped alongside it
+
+- [Alibaba OpenGuardrail Leaves Unmatched Agent Tools Open by Default: Generate Safe Evidence-Gate Policies](/blog/openguardrail-policy-generator-defaultaction-deny/) — the `defaultAction` gotcha, policy and GuardrailSpec examples, `when` predicate behavior, and deployment steps.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log. Display numbers are assigned at build time, so parallel work never collides.

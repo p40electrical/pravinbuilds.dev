@@ -1,0 +1,165 @@
+---
+title: "Don't Let Your AI Agent Log Into Tailscale 'As You': Generate Least-Privilege Agent ACLs in 30 Seconds"
+description: "Stop giving AI agents your Tailscale user identity. Generate least-privilege tag-based grants, tagOwners, and policy tests in your browser."
+pubDate: 2026-12-18
+author: kabir-nair
+relatedTools: ["tailscale-agent-acl-generator"]
+tags: ["tailscale", "security", "ai-agents", "acl", "least-privilege"]
+howToSteps:
+  - "Pick a dedicated tag for the agent, such as tag:ai-agent, and list the owners allowed to assign it in tagOwners."
+  - "List one destination and port selector per line, using explicit protocols such as tcp:5432 so the agent does not get every protocol on that port."
+  - "Choose grants for a new tailnet policy file or classic ACLs if your existing policy already uses them, and keep annotated HuJSON for the policy editor."
+  - "Review the risk warnings for wildcard destinations, autogroup:internet, broad CIDRs, self-access, and autogroup:member ownership."
+  - "Merge the generated tagOwners, grants or acls, and tests sections into your tailnet policy file, then join the agent with an auth key or OAuth client that carries the tag."
+faqs:
+  - question: "Why should an AI agent authenticate with a tag instead of my Tailscale user account?"
+    answer: "An auth key created without tags inherits your user identity, so the agent's devices get every permission your account has and actions are logged under your name. A tagged device authenticates as a tag identity, similar to a service account. Declare the tag in tagOwners, limit who can assign it, and issue the agent an auth key or OAuth client that carries the tag so grants and ACL rules only allow what you list."
+  - question: "Should I use grants or classic acls in the Tailscale policy file?"
+    answer: "Tailscale recommends grants for new policy files because they cover network access and application capabilities, while ACLs continue to work indefinitely without new features. The generator emits either format: grants use src, dst, and an ip list such as tcp:5432; classic acls use action, src, optional proto, and dst values such as tag:postgres:5432. A plain port without a protocol is broader than it looks, so the example uses explicit tcp: or udp: selectors."
+  - question: "Can I replace my existing tailnet policy file with the generated snippet?"
+    answer: "No. Tailscale expects one complete policy file, so merge the generated tagOwners, grants or acls, and tests sections into your existing file and keep rules other devices rely on. Destination tags, groups, services, host aliases, and IP sets must also exist in that file or your identity provider. The annotated output is HuJSON with comments and trailing commas; turn it off when you need strict JSON for a diff or API upload."
+  - question: "How do the generated tests and risk warnings make the policy least-privilege?"
+    answer: "Every Tailscale policy is deny-by-default, so a tag with no rules cannot reach anything. The generator warns on wildcard destinations or ports, autogroup:internet, 0.0.0.0/0 or ::/0, wide port ranges, rules pointing back at the agent's own tag, plain ports in grants, and tagOwners set to autogroup:member. It writes tests entries asserting each explicit port and adds a deny assertion for 192.0.2.3:443 when no rule could match that public test IP, because Tailscale rejects a policy change when an assertion fails."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+If an AI coding agent joins your tailnet with an auth key you generated from your own account, every device it creates is yours as far as Tailscale is concerned. The agent inherits all of your ACL permissions, its connections show up under your user identity, and revoking its access means revoking an auth key you may also use elsewhere. Coverage in TLDR DevOps and the Tailscale blog has pushed platform teams toward service-account-style identities for automation, and Tailscale's answer is a tag identity declared in `tagOwners` and scoped by grants or ACLs. The [Tailscale Agent ACL & Tag Policy Generator](/tools/tailscale-agent-acl-generator/) builds that policy in your browser and flags over-broad rules before you save them.
+
+> Give an AI agent its own Tailscale tag identity instead of your user account: declare the tag in `tagOwners`, restrict who can assign it, grant only the destinations and protocols it needs with `grants` or `acls`, and add `tests` assertions. A tagged auth key makes the device authenticate as the tag, not as you.
+
+<ToolCallout slug="tailscale-agent-acl-generator" />
+
+## Why "authenticate as me" is the default mistake
+
+Tailscale auth keys are tied to the user who created them unless you attach tags. An untagged auth key is a credential for your user account: the node appears as your device, its traffic is evaluated against rules whose `src` matches your email or a group you belong to, and logs attribute the agent's actions to you. Tags work differently. A tag is not a user; it is a label declared in `tagOwners`, and a device that assumes a tag loses the user identity that authenticated it. From then on, the only rules that match the agent are rules that explicitly list `tag:ai-agent` (or an autogroup that includes tagged devices).
+
+That separation is what makes least-privilege possible. You can give a review agent read access to `tag:postgres` on `tcp:5432` and to `tag:staging-api` on `tcp:443`, while keeping your own devices and every other service invisible to it. Because Tailscale policies are deny-by-default, a tag with no matching rule reaches nothing.
+
+| Approach | Identity in logs and policy `src` | Blast radius if the key leaks | Permissions |
+| --- | --- | --- | --- |
+| Auth key created without tags | Your user account and all your devices | Everything your user can reach | Inherited from every rule matching your email or groups |
+| Tagged auth key or OAuth client with `tag:ai-agent` | The tag identity | Only rules listing `tag:ai-agent` | Explicit grants or ACLs you write for the tag |
+| Manual policy edit with no generator | Tag identity, if you remember `tagOwners` | Depends on every port and destination you typed | Easy to leave out `tagOwners`, protocols, or tests |
+| Agent ACL & Tag Policy Generator | Tag identity, normalized lowercase | Scoped by your rule lines | Generated `tagOwners`, `grants` or `acls`, `tests`, and risk warnings |
+
+## A concrete least-privilege policy for a review agent
+
+Suppose a code review agent needs to inspect a Postgres read replica, call a staging API, and scrape a metrics endpoint. In the generator you set the agent tag to `tag:ai-agent`, the owners to `autogroup:admin`, and enter three rule lines:
+
+```text
+tag:postgres tcp:5432
+tag:staging-api tcp:443
+tag:metrics tcp:9090
+```
+
+With grants selected and annotated HuJSON enabled, the tool emits a snippet like this (abridged comments are added by the tool):
+
+```hujson
+{
+  "tagOwners": {
+    "tag:ai-agent": ["autogroup:admin"],
+  },
+
+  "grants": [
+    {
+      "src": ["tag:ai-agent"],
+      "dst": ["tag:postgres"],
+      "ip": ["tcp:5432"],
+    },
+    {
+      "src": ["tag:ai-agent"],
+      "dst": ["tag:staging-api"],
+      "ip": ["tcp:443"],
+    },
+    {
+      "src": ["tag:ai-agent"],
+      "dst": ["tag:metrics"],
+      "ip": ["tcp:9090"],
+    },
+  ],
+
+  "tests": [
+    {
+      "src": "tag:ai-agent",
+      "proto": "tcp",
+      "accept": ["tag:postgres:5432", "tag:staging-api:443", "tag:metrics:9090"],
+      "deny": ["192.0.2.3:443"],
+    },
+  ],
+}
+```
+
+Notice what is absent: there is no `action` field in a grant, no `proto` field on the rule, and no rule for `tag:ai-agent` itself. Grants use `src`, `dst`, and an `ip` list where a protocol prefix scopes the port. The `tests` section asserts that the agent can reach each of those three ports and denies a fictional public IP on port 443, using the documentation address range Tailscale's test documentation uses for proving there is no public internet path. Tailscale runs these assertions whenever the policy changes and rejects the update if one fails.
+
+After merging the snippet into your tailnet policy file, join the agent with an auth key created with `tag:ai-agent` (or an OAuth client configured with the same tag):
+
+```bash
+tailscale up --auth-key=<tagged-auth-key>
+```
+
+If a device is already joined as your user and you own the tag, apply it with `tailscale up --advertise-tags=tag:ai-agent`; the owner restriction in `tagOwners` controls who is allowed to do that.
+
+## Grants vs classic ACLs: what changes in the output
+
+Tailscale recommends `grants` for new tailnet policy files. ACLs are supported indefinitely, but new capabilities land in grants first, so the generator defaults to grants and offers classic ACLs for existing files that standardize on them.
+
+| Feature | `grants` (default) | `acls` (classic) |
+| --- | --- | --- |
+| Rule shape | `src`, `dst`, and `ip` list | `action: "accept"`, `src`, optional `proto`, `dst` |
+| Protocol scope | Encoded in each `ip` entry, such as `tcp:5432` or `udp:53` | Separate `proto` field; omitted means TCP and UDP traffic |
+| Bare port meaning | Every protocol that supports ports | Allowed protocols without a `proto` value |
+| Generated tests | `accept` per explicit port, optional `deny` canary | `accept` per explicit port, optional `deny` canary |
+| Recommended for | New policies and application capabilities | Existing policies already written in ACL syntax |
+
+The tool converts the same rule lines to whichever format you choose. A line with mixed protocols such as `tag:registry 443,udp:53` becomes two grants (one for plain port `443`, one for `udp:53`) or two ACL entries with separate `proto` values. A single rule cannot carry two protocols in classic ACL syntax, so splitting is required rather than cosmetic.
+
+## Edge cases that break a copy-pasted policy
+
+### 1. The auth key has no tag, so the device is still you
+
+Declaring `tagOwners` does not tag anything by itself. If the device joins with an untagged auth key, it shows up as your user, matches rules for your email, and ignores the grants for `tag:ai-agent`. Create the auth key, OAuth client, or ephemeral CI key with the tag attached, or run `tailscale up --advertise-tags=tag:ai-agent` on an existing device as a tag owner. Also confirm the tag is declared in `tagOwners` before you try to assign it; Tailscale rejects tags that are not declared. If you type `tag:AI-Agent`, the generator normalizes it to lowercase because tag names are case-insensitive.
+
+### 2. A bare port in grants is broader than it looks
+
+Writing `tag:postgres 5432` looks like a single port, and in grants it is. But without a protocol prefix, the grant applies to every protocol that supports ports, not just TCP. The generator raises a medium-severity `PLAIN_PORT_PROTOCOL` warning for that line and keeps the output valid. Prefix the port with `tcp:` or `udp:` when the agent only needs one protocol. In classic ACLs, omitting `proto` on an access rule means the rule applies to all TCP and UDP traffic, so the same advice holds there. The sample rules use `tcp:5432`, `tcp:443`, and `tcp:9090` for that reason.
+
+### 3. Wildcards, exit nodes, and rules that point back at the agent
+
+A quick test rule like `* *` or a destination of `autogroup:internet` can turn a scoped agent into a general-purpose network client. The generator flags wildcard destinations and ports, `autogroup:internet` exit-node access, `0.0.0.0/0` and `::/0`, wide port ranges, and destination rules whose target is the agent's own tag, since those let agents reach each other. It also flags `autogroup:member` in `tagOwners`, because that lets any tailnet member create auth keys and devices carrying the agent tag. Fix high-severity findings before merging, and use the tests section to lock in the ports you actually rely on.
+
+## How the generator validates your rules
+
+The parser reads one rule per line as `<destination> <ports>`, ignoring blank lines and everything after `#`. Destinations can be tags, host aliases, IPv4 or IPv6 addresses, CIDRs, groups, services, IP sets, autogroups, user emails, or `*`. Port selectors can be single ports from 1 to 65535, ranges like `8000-8010`, protocol-prefixed selectors like `tcp:443`, or `*` where the protocol allows it. A protocol prefix stays sticky across a comma list on the same line, so `tcp:443,8443` means TCP on both ports, while `443,udp:53` mixes a bare port with UDP.
+
+Malformed input returns a precise error with line and column, including the offending line in the rules box. Common mistakes it catches:
+
+- `tag:db` with no port selector
+- `tag:db 9000-8000` with a reversed range
+- `tag:db tcp:*,443` combining a wildcard with a port for the same protocol
+- `tag:db icmp:80` assigning a port to a protocol that has none
+
+The generator also deduplicates identical rules, caps each rule at 128 port selectors and the rules box at 200 rule lines, and limits test expansion so a large paste never freezes the Tab. Tests are only generated for concrete device destinations (tags, user emails, host aliases, and IPv4 addresses) and explicit ports; CIDRs, IPv6 addresses, wildcards, autogroups, groups, services, and IP sets are skipped with an informational note because Tailscale's test format does not accept them. When the rules could plausibly reach `192.0.2.3:443` (for example a wildcard destination, a host alias, a broad CIDR, or a rule on port 443), the tool omits the deny canary rather than generating an assertion that would reject your policy.
+
+## Merge, apply, and inspect
+
+HuJSON allows comments and trailing commas, which is why the annotated output includes merge instructions and an example `tailscale up` line. Tailscale expects a complete policy file, so do not paste the snippet over your existing file: merge `tagOwners`, `grants` or `acls`, and `tests` into what you already have. If your rules target `tag:postgres`, `tag:staging-api`, or another tag that already exists in your policy, keep its existing `tagOwners` entry; the generator reminds you with an informational warning listing destination tags not declared in the snippet. Turn off annotated HuJSON when you want strict JSON, and use the Share button to copy a URL whose state lives only in the hash fragment.
+
+Keep the rest of your policy readable while you edit by running the generated JSON through the [JSON Formatter & Validator](/tools/json-formatter/), check any HMAC signing secrets you expose to agents with the [Webhook HMAC Verifier](/tools/webhook-hmac-verifier/), and trim the system prompts those agents load with the [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+## Frequently asked questions
+
+### Why should an AI agent authenticate with a tag instead of my Tailscale user account?
+
+An auth key created without tags inherits your user identity, so the agent gets all of your permissions and its traffic is logged under your name. A tagged device authenticates as a tag identity, like a service account. Declare the tag in `tagOwners`, restrict who can assign it, and issue the agent an auth key or OAuth client that carries the tag.
+
+### Should I use grants or classic acls in the Tailscale policy file?
+
+Tailscale recommends grants for new policy files and keeps supporting ACLs indefinitely. Grants put the protocol in the `ip` list, such as `tcp:5432`; classic ACLs use a separate `proto` field and `dst` values such as `tag:postgres:5432`. A bare port is broader than it looks in either format, so the example uses explicit `tcp:` selectors.
+
+### Can I replace my existing tailnet policy file with the generated snippet?
+
+No. Merge the generated `tagOwners`, `grants` or `acls`, and `tests` sections into your complete policy file so rules for other devices keep working. Destination tags, groups, services, hosts, and IP sets must already exist in that file or your identity provider. Turn off annotated HuJSON when you need strict JSON for a diff or API upload.
+
+### How do the generated tests and risk warnings make the policy least-privilege?
+
+The policy is deny-by-default, so a tag with no rules reaches nothing. The generator flags wildcards, `autogroup:internet`, broad CIDRs, wide port ranges, self-access, bare ports in grants, and `autogroup:member` ownership. Its `tests` entries assert each explicit port and add a deny assertion for `192.0.2.3:443` when no rule could match that test IP; Tailscale rejects a policy update when an assertion fails.

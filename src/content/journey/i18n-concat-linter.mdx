@@ -1,13 +1,12 @@
 ---
-title: "Tool #19 / 100: React i18n Concatenation Linter"
-description: "Ship log for Tool #19: a dependency-free browser scanner that finds concatenated i18n strings, split Trans fragments, and dynamic keys with line numbers."
+title: "React i18n Concatenation Linter"
+description: "Ship log: a dependency-free browser scanner that finds concatenated i18n strings, split Trans fragments, and dynamic keys with line numbers."
 pubDate: 2026-12-18
 author: ananya-iyer
-toolNumber: 19
 relatedTools: ["i18n-concat-linter", "json-formatter", "json-api-diff-ignore-keys"]
 ---
 
-Tool #19 is live: [React i18n Concatenation Linter](/tools/i18n-concat-linter/).
+The React i18n Concatenation Linter is live: [React i18n Concatenation Linter](/tools/i18n-concat-linter/).
 
 The bug this tool hunts is quiet. `t("cart.greeting") + ", " + name` passes every test written in English and breaks in Japanese, German, or French. Existing project linters catch it, but only after you install dependencies, wire up config, and run them against a whole repository. Sometimes you just want to paste one component and see what is wrong.
 
@@ -31,6 +30,6 @@ The trade-off is honest: this is a pattern scanner, not a TypeScript AST. It doe
 
 ## Progress
 
-19 of 100 tools shipped, each with a companion guide and a build log.
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
 
 The companion guide covers why concatenation breaks word order and punctuation, a comparison with i18next-cli lint and eslint-plugin-i18next, and three edge cases: gender agreement, colon spacing, and dynamic keys with plural categories.

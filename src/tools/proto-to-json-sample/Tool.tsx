@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Copy, Download, Terminal, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_OPTIONS,
@@ -155,6 +156,7 @@ export default function Tool() {
     setOptions(nextOptions);
     setInput(text);
     execute(text, nextOptions);
+    trackToolAction(meta.slug, "upload");
     event.target.value = "";
   };
 
@@ -168,6 +170,7 @@ export default function Tool() {
     link.download = `${baseName}.json`;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", "json");
   };
 
   const handleCopyCurl = async () => {

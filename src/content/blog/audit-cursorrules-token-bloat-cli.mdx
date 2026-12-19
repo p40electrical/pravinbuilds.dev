@@ -1,0 +1,106 @@
+---
+title: "Is Your .cursorrules Slowing Down Your Coding Agent? How to Trim Prompt Bloat"
+description: "Audit .cursorrules, AGENTS.md, and system prompts for token bloat: estimate token cost, merge duplicate rules, resolve conflicts, and cut filler."
+pubDate: 2026-12-16
+author: ananya-iyer
+relatedTools: ["prompt-bloat-checker", "json-formatter", "yaml-frontmatter-to-json"]
+tags: ["cursorrules", "agents", "prompt-engineering", "tokens", "cli"]
+howToSteps:
+  - "Paste the full .cursorrules file, AGENTS.md, CLAUDE.md, or system prompt into the Prompt Bloat Checker."
+  - "Read the estimated token count and the share of an 8k, 32k, 128k, and 200k context window."
+  - "Merge exact and near-duplicate rules, and resolve every opposite-polarity conflict the audit reports."
+  - "Cut filler phrases and consolidate repeated process clusters about tests, formatting, git, reading, and scope."
+  - "Re-run the audit and copy the JSON report as a before-and-after record for the pull request."
+faqs:
+  - question: "How many tokens does my .cursorrules file cost?"
+    answer: "Divide the character count by about four for plain English text. A 4,000-character .cursorrules file is roughly 1,000 tokens, and that cost repeats on every request where the harness injects the file."
+  - question: "Should I delete duplicate rules from .cursorrules?"
+    answer: "Yes. Identical and near-identical rules add cost on every request and drift apart when one copy is edited. Keep one clear sentence for each instruction and delete the weaker copy."
+  - question: "What is an opposite-polarity rule conflict?"
+    answer: "Two rules that use almost the same words but one says always and the other says never, for example use pnpm for installs and never use pnpm for installs. The audit reports the pair with both line numbers so you can choose one."
+  - question: "How big should an always-on rules file be?"
+    answer: "Aim under 2,000 estimated tokens for rules that load on every request. Move file-specific or task-specific instructions into scoped rule files that only load when the agent touches those files."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+Your `.cursorrules` file is not free documentation. If your harness injects it into every request, its full token count is paid on every turn, before the agent reads a single line of your code. Bloat shows up as duplicate rules, process checklists repeated in three places, polite filler, and contradictory instructions that the model has to guess between.
+
+> Trim `.cursorrules` and agent harness prompts by measuring their token cost, then removing exact and near-duplicate rules, resolving opposite-polarity conflicts, cutting filler phrases, and consolidating repeated process rules. A 4,000-character rules file costs about 1,000 tokens on every request, so a 50% trim saves roughly 500 tokens per turn without losing an instruction.
+
+<ToolCallout slug="prompt-bloat-checker" />
+
+## Why always-on rules cost more than you think
+
+Token math is simple but easy to ignore. At about four characters per token, a 6,000-character `.cursorrules` file is roughly 1,500 tokens. In a 40-turn agent session that file alone accounts for about 60,000 input tokens, before tool output, retrieved files, or the conversation. A bloated 30,000-character rules file can reach 7,500 tokens per turn and compete with the code the agent actually needs to read.
+
+Recent commentary on "unhobbling" agent harnesses — Unwind AI and TLDR AI, December 14, 2026 — makes the same point from the other side: smaller, more focused harness instructions and better tools often beat long procedural rule files. Every redundant line pushes the agent toward pattern-matching the checklist instead of doing the task.
+
+## Five bloat patterns this audit finds
+
+| Pattern | What it looks like | Why it costs you | Fix |
+| --- | --- | --- | --- |
+| Exact duplicates | The same bullet pasted twice | Paid on every request, zero new signal | Delete the later copy |
+| Near-duplicates | "Always write tests for new features" and "Make sure to write unit tests for every new feature" | Same intent, two wordings, risk of drift | Merge into one sentence |
+| Opposite-polarity conflict | "Use pnpm for dependency installs" and "Never use pnpm for dependency installs" | Agent behavior becomes a coin flip | Keep one version |
+| Filler phrases | "Please make sure to carefully follow these rules" | Tokens with no behavioral change | Cut filler, keep the imperative |
+| Process cluster | Three or four rules each about tests, formatting, or reading files | Repetition crowds out project-specific facts | Consolidate into one block |
+
+The checker also flags long rules (120+ estimated tokens), oversized fenced code blocks, and commented-out rules, because all three still ship in the prompt.
+
+## Before and after: a concrete trim
+
+Here is a realistic section of a `.cursorrules` file and the tightened version. Token counts are estimates at about four characters per token.
+
+| Before | Est. tokens | After | Est. tokens |
+| --- | --- | --- | --- |
+| You are an expert senior React developer. Please always make sure to carefully follow these rules. | 26 | (delete) | 0 |
+| Always write tests for new features. | 9 | Write tests for new features and run `pnpm test` before committing. | 14 |
+| Make sure to write unit tests for every new feature you add. | 16 | (merged above) | 0 |
+| Please remember to run the test suite before you commit. | 14 | (merged above) | 0 |
+| Write clean, readable code. | 6 | Write clean, readable code. | 6 |
+| Write clean, readable code. | 6 | (deleted duplicate) | 0 |
+
+The trimmed section keeps every actionable instruction and removes about 60 estimated tokens, most of it repetition and filler. In a 40-turn session that is roughly 2,400 input tokens saved from one small section.
+
+## How to audit from the command line
+
+You can get a first-pass number without any tooling:
+
+```bash
+# Character count and rough token estimate at 4 chars per token
+wc -c .cursorrules AGENTS.md CLAUDE.md 2>/dev/null
+```
+
+Divide each count by four. If a file is over about 8,000 characters (roughly 2,000 tokens), audit it. For a repeatable report you can attach to a pull request, paste the file into the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) — it returns a JSON report with the token estimate, line-numbered findings, rule clusters, and context-budget shares. Send that JSON to the [JSON Formatter & Validator](/tools/json-formatter/) when you want a sorted diff between two versions.
+
+When you edit markdown rule files with frontmatter, the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/) can show you the exact metadata block before you commit.
+
+## What to keep in an always-on rules file
+
+After the trim, an always-on rules file should hold only facts the agent cannot infer from the repository:
+
+- **Project-specific constraints:** the package manager, generated files never to edit, deployment rules.
+- **Commands that are not obvious:** the exact test, lint, and build commands.
+- **Hard safety rules:** never log secrets, never commit `.env` values.
+- **Short scope limits:** one sentence about unrelated refactors.
+
+Move framework tutorials, long code samples, and per-directory conventions into scoped rule files (such as `.cursor/rules/*.mdc` with globs) or into docs the agent reads on demand. The audit flags long rules and code blocks exactly because they are the usual candidates for that move.
+
+## Frequently asked questions
+
+### How many tokens does my .cursorrules file cost?
+
+Divide the character count by about four for plain English text. A 4,000-character file is roughly 1,000 tokens, repeated on every request where the harness injects the file.
+
+### Should I delete duplicate rules from .cursorrules?
+
+Yes. Duplicates cost tokens on every request and drift apart when you edit only one copy. Keep one clear sentence per instruction.
+
+### What is an opposite-polarity rule conflict?
+
+Two rules that use almost the same words but opposite polarity, for example "Use pnpm for dependency installs" and "Never use pnpm for dependency installs". The audit reports both line numbers so you can choose one.
+
+### How big should an always-on rules file be?
+
+Aim under 2,000 estimated tokens for rules that load on every request. Move file-specific and task-specific details into scoped rules that load only when the agent touches those files.

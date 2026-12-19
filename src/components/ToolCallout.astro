@@ -17,6 +17,9 @@ const tool = getToolBySlug(slug);
     </div>
     <a
       href={`/tools/${tool.slug}/`}
+      data-ph-track="content_to_tool"
+      data-ph-source="blog_callout"
+      data-ph-target={tool.slug}
       class="inline-flex items-center rounded-md bg-accent px-3.5 py-2 text-xs font-medium text-white! no-underline! hover:bg-accent-hover"
     >
       Launch Free Tool →

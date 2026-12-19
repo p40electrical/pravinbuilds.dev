@@ -74,6 +74,11 @@ export function sendToTool(targetSlug: string, payload: string): void {
   window.location.href = `/tools/${targetSlug}/`;
 }
 
+export function hasChainedInput(currentSlug: string): boolean {
+  if (typeof window === "undefined") return false;
+  return sessionStorage.getItem(`${CHAIN_STORAGE_PREFIX}${currentSlug}`) !== null;
+}
+
 export function consumeChainedInput(currentSlug: string): string | null {
   if (typeof window === "undefined") return null;
   const key = `${CHAIN_STORAGE_PREFIX}${currentSlug}`;

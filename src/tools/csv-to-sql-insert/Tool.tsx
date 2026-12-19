@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ConvertOptions,
@@ -178,6 +179,7 @@ export default function Tool() {
     setFileInfo({ name: file.name, bytes: text.length });
     setInput(text);
     setError(null);
+    trackToolAction(meta.slug, "upload");
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -210,6 +212,7 @@ export default function Tool() {
     link.download = `${base}.sql`;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", "sql");
   };
 
   return (
