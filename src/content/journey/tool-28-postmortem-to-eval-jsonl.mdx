@@ -1,0 +1,38 @@
+---
+title: "Tool #28 / 100: Postmortem to AI Eval JSONL"
+description: "Ship log for Tool #28: a browser converter turning Markdown incident postmortems into redacted AI agent eval JSONL cases."
+pubDate: 2026-12-17
+author: aarav-mehta
+toolNumber: 28
+relatedTools: ["postmortem-to-eval-jsonl", "ndjson-to-json", "prompt-bloat-checker"]
+---
+
+Tool #28 is live: [Postmortem to AI Eval JSONL](/tools/postmortem-to-eval-jsonl/).
+
+Engineering teams increasingly want SRE and debugging agents graded against real past outages rather than toy benchmarks. Postmortems usually live in Markdown repositories with inconsistent headings, YAML frontmatter or inline metadata bullets, embedded code logs, and occasional secrets or internal IPs—none of which can be dropped straight into OpenAI Evals or Promptfoo without a cleanup pass.
+
+## What shipped
+
+The converter parses single or multi-document postmortem Markdown locally in the browser tab and offloads inputs larger than 100 KB to a Web Worker:
+
+- **Multi-document Markdown splitter.** Splits concatenated postmortems by YAML frontmatter (`---`) or top-level `#` H1 headings while tracking fenced code blocks so `---` and `#` inside code samples stay intact.
+- **Metadata & section classifier.** Extracts `id`, `title`, `severity`, `service`, `date`, and `tags` from either YAML frontmatter or inline metadata lines (`- **Severity:** SEV-1`), then maps headings into `Summary`, `Symptoms`, `Timeline`, `Root Cause`, `Remediation`, and `Action Items`.
+- **Three eval JSONL schemas + task modes.** Outputs Canonical Agent Eval, OpenAI Evals (`item` + `sample`), or Promptfoo (`vars` + `assert`) JSONL tailored for `triage`, `root-cause`, or `remediation` tasks.
+- **Client-side secret & PII redaction.** Masks `Bearer` tokens, common API key prefixes (`sk-`, `ghp_`, `AKIA`, `xox...`), email addresses, and valid IPv4 quads locally before serialization, reporting the exact redaction count.
+- **Completeness warnings & `.jsonl` export.** Reports line-numbered warnings for missing Root Cause, Symptoms, or Action Items sections, exports `.jsonl` files, chains to [NDJSON to JSON](/tools/ndjson-to-json/), and exposes `postmortem_to_eval_jsonl` over MCP (`remote-and-stdio`, 128 KB cap).
+
+## The lesson: fence-aware splitting before section parsing
+
+Early drafts split multi-postmortem batches with a naive regex looking for `^---$` and `^# `. Any postmortem containing a Kubernetes YAML manifest (`---`) or a shell comment (`# restart service`) inside a fenced code block was immediately sliced into broken half-cases. Moving to a single linear pass that tracks fence characters and lengths (```` ``` ```` / `~~~`) and only starts YAML frontmatter when the next non-blank line is a `key: value` pair eliminated false splits without complex backtracking regexes.
+
+A second practical detail was safety by default: incident timelines frequently preserve raw alert emails, private IPv4s, or pasted authorization headers. Making secret/PII redaction default-on in both the UI and MCP adapter keeps sensitive postmortem snippets from leaking if a developer exports directly to a third-party eval runner.
+
+## Verification
+
+Verified with `pnpm biome check --write .`, `pnpm typecheck`, Vitest logic and MCP contract tests, `pnpm build`, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright E2E checks across desktop and `375px` mobile widths.
+
+## Progress
+
+28 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped alongside this tool: [Turn Your Past Incident Postmortems into an AI Agent Eval Suite in 5 Minutes](/blog/convert-incident-postmortems-to-ai-agent-evals/).

@@ -1,13 +1,13 @@
 ---
-title: "Tool #29 / 100: Standard Webhooks Tester"
-description: "Ship log for Tool #29: verify whsec_ HMAC-SHA256 Standard Webhooks signatures with key rotation, raw-body JSON checks, replay window math, and cURL output."
+title: "Tool #30 / 100: Standard Webhooks Tester"
+description: "Ship log for Tool #30: verify whsec_ HMAC-SHA256 Standard Webhooks signatures with key rotation, raw-body JSON checks, replay window math, and cURL output."
 pubDate: 2026-12-18
 author: kabir-nair
-toolNumber: 29
+toolNumber: 30
 relatedTools: ["standard-webhooks-tester", "webhook-hmac-verifier", "curl-to-javascript-fetch"]
 ---
 
-Tool #29 is live: [Standard Webhooks Tester](/tools/standard-webhooks-tester/).
+Tool #30 is live: [Standard Webhooks Tester](/tools/standard-webhooks-tester/).
 
 The seed came from the Standard Webhooks spec: verify HMAC-SHA256 signatures with `whsec_` secrets, handle multi-signature key rotation, catch raw-body JSON whitespace traps, and check the 300-second replay window. We already had a generic webhook HMAC verifier for GitHub and Stripe, but Standard Webhooks signs a different string (`id.timestamp.body`), reads its key from a Base64 secret after a `whsec_` prefix, and sends several signatures in one space-delimited header. That fits a dedicated tester better than a preset.
 
@@ -37,6 +37,6 @@ The change was checked with Biome on changed files, `pnpm typecheck`, Vitest log
 
 ## Progress
 
-29 of 100 tools shipped, each with a companion guide and a build log.
+30 of 100 tools shipped, each with a companion guide and a build log.
 
 Companion guide: [Standard Webhooks Explained: Verify whsec_ HMAC-SHA256 Signatures, Key Rotation, and Replay Windows](/blog/standard-webhooks-signature-verifier-whsec-rotation-replay/).

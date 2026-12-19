@@ -1,0 +1,151 @@
+---
+title: "1.5 Million Indian PAN Numbers Were Exposed in Public Spreadsheets: How to Scrub PII Locally Before Publishing"
+description: "A 45,071-file audit found 1.5 million unique PANs in public corporate filings. Learn how to redact PAN, Aadhaar, GSTIN, and PII from CSV or Excel locally."
+pubDate: 2026-12-17
+author: ananya-iyer
+relatedTools: ["pan-pii-redactor", "csv-to-sql-insert", "excel-column-index"]
+tags: ["privacy", "pan", "aadhaar", "excel", "csv", "security"]
+howToSteps:
+  - "Export the shareholder, vendor, or employee sheet as UTF-8 CSV or keep the .xlsx workbook; keep one header row with clear column names."
+  - "Open the Redact PAN & PII in CSV and Excel Files tool and load the CSV, TSV, or XLSX file locally in the browser."
+  - "Confirm the detected header columns and structured identifiers: PAN, Aadhaar, GSTIN, email, phone, IFSC, card, plus name, DOB, address, and bank-account columns."
+  - "Choose label placeholders such as [PAN] or numbered tokens such as [PAN_1], add any extra names or addresses, and inspect the counts and redaction log."
+  - "Download the redacted CSV, spot-check rows that matter, and share only the reviewed file."
+faqs:
+  - question: "How do I redact PAN numbers in Excel or CSV without uploading the file?"
+    answer: "Open the file in a browser tool that parses the spreadsheet in the tab. For CSV or TSV, paste the rows or choose the file; for XLSX, the workbook is unzipped locally with the browser's built-in decompression. Header-aware redaction replaces named columns such as pan_number and full_name, and pattern detection removes PAN, Aadhaar, GSTIN, email, phone, IFSC, and card values from other cells. Export the result as CSV and review it before sharing."
+  - question: "What is the format of an Indian PAN, and can this tool validate the check digit?"
+    answer: "A PAN is ten characters: five letters, four digits, and one final letter. The fourth character shows the holder type: P for an individual, C for a company, H for a Hindu Undivided Family, F for a firm or LLP, A for an association of persons, T for a trust, B for a body of individuals, L for a local authority, J for an artificial juridical person, and G for government. The tenth character is an alphabetic check digit, but its algorithm is not published, so free-text detection validates the shape and holder code only. A column named pan_number is redacted in full regardless of format."
+  - question: "Does the redactor catch Aadhaar numbers printed with spaces or hyphens?"
+    answer: "Yes. The tool detects 4-4-4 groups separated by spaces or hyphens and confirms the 12th digit with the Verhoeff checksum after removing separators. The first digit must be 2–9. A 12-digit number that fails the checksum is not treated as Aadhaar in free text, because about one in ten random strings passes a checksum check. If the column header is aadhaar_number or aadhaar, every non-empty value in that column is redacted anyway."
+  - question: "Does it support legacy .xls files or keep Excel formatting?"
+    answer: "No. Legacy .xls, macro-enabled .xlsm, and binary .xlsb files are rejected with a message; save the workbook as .xlsx or CSV first. XLSX workbooks are read locally and each worksheet can be selected and exported as plain redacted CSV. Formulas are not evaluated (cached values are read), and formulas, cell formatting, merged-cell layout, and multiple sheets are not preserved in one CSV."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Public corporate filings are supposed to create transparency, not a searchable directory of taxpayer identifiers. A December 2026 audit reported by InfoSec Write-ups showed how ordinary spreadsheet publishing can turn shareholder records into a large PII data set.
+
+> Use a browser-based redactor to remove Indian PAN numbers, Aadhaar numbers, GSTINs, emails, phone numbers, and name or address columns from CSV and XLSX files before sharing. The tool on this page parses and redacts locally in your browser tab: files, extra terms, and output are never uploaded. Use it before publishing shareholder lists, vendor exports, or support downloads.
+
+<ToolCallout slug="pan-pii-redactor" />
+
+## What the 45,071-file audit found
+
+The [InfoSec Write-ups investigation](https://infosecwriteups.com/how-i-found-millions-of-shareholder-records-exposed-on-corporate-websites-7022e461dbd8), published on 8 December 2026, began with Google dork queries for public dividend statements. It grew into a crawl of 4,520 reachable listed-company websites, discovered about 2.2 million PDF, spreadsheet, and Word document links, and processed the text of roughly 600,000 PDFs. The story also circulated through TLDR InfoSec and other security newsletters.
+
+| Measure reported | Figure |
+| --- | --- |
+| Shortlisted files in the audit | 45,071 |
+| Companies whose files listed shareholders | About 2,900 |
+| Unique PANs in those files | 1,545,851 |
+| PANs belonging to individuals | 1,491,088 (96.46%) |
+| PANs appearing on two or more company sites | 17.4% |
+| Rows in one spreadsheet tab that held only 4,584 PANs | 110,000 |
+
+Those numbers matter for anyone who publishes spreadsheets. The files were not taken from a misconfigured database. They were public unclaimed-dividend notices, registers of members, shareholding patterns, and registrar exports posted by companies on their own websites. The same investor often appears across several years because companies republish unpaid dividend lists annually. An old file can stay online long after the person or team that uploaded it has moved on.
+
+A PAN is a permanent tax and financial identifier, used for bank accounts, tax filings, investments, and KYC checks, which is why exposing a PAN next to a name, address, and shareholding is more sensitive than exposing a name alone. Official guidance from the [Income Tax Department](https://www.incometaxindia.gov.in/w/how-pan-is-formed-and-how-it-gets-its-unique-identity-) describes the PAN as ten characters: three alphabetic series characters, a fourth character for holder status, a fifth character from the surname or entity name, four sequential digits, and a tenth alphabetic check digit.
+
+## Why a spreadsheet is harder to redact than it looks
+
+A spreadsheet looks like a grid of isolated cells, but the risky values live in several places at once:
+
+- **Structured identifiers** hide inside free-text notes. A cell that says "PAN ABCPD1234E; alt email ramesh.k@example.in" contains two categories of PII in one field, wrapped by humans rather than by a fixed format.
+- **Composite identifiers overlap.** A GSTIN contains a PAN inside it, plus a state code, an entity number, a Z marker, and a check digit. If you replace only the inner PAN, `27ABCPD1234E1Z5` becomes `27[PAN]1Z5`. That still leaks the state and GSTIN shape and leaves a broken identifier.
+- **Aadhaar formatting varies.** People paste Aadhaar numbers as `234567890124`, `2345 6789 0124`, or `2345-6789-0124`. A simple 12-digit search misses the spaced forms, while a broad 12-digit search flags invoice numbers, account references, and phone numbers.
+- **The fourth character of a PAN carries meaning.** Replacing any ten-character letter-and-digit string creates false positives. Checking the fourth character against the ten valid holder codes (`A`, `B`, `C`, `F`, `G`, `H`, `J`, `L`, `P`, `T`) avoids most of that noise, and PANs should be matched case-insensitively because exports sometimes lowercase them.
+- **Names, dates of birth, and addresses have no fixed pattern.** A regex cannot reliably tell "Ramesh Kumar" from "Ramesh Kumar Associates" or distinguish a home address from a warehouse address. Column headers such as `full_name`, `dob`, and `address` are stronger evidence, and anything else needs an explicit list.
+
+The 110,000-row tab with only 4,584 PAN-bearing rows is the clearest warning. If you only search for PANs, you can still publish a complete list of names, addresses, and holdings. Redaction has to cover both identifier patterns and sensitive columns.
+
+## How to redact PAN and PII from CSV or Excel locally
+
+For a quick local pass, use the [Redact PAN & PII in CSV and Excel Files](/tools/pan-pii-redactor/) tool. It runs entirely in the browser tab, so a spreadsheet does not need to leave your machine.
+
+1. **Prepare the sheet.** Export the data as UTF-8 CSV, or keep the `.xlsx` workbook. Keep one header row with descriptive names such as `full_name`, `pan_number`, `aadhaar_number`, `email`, `phone`, `dob`, `address`, and `bank_account`.
+2. **Load the file.** Paste CSV or TSV text, drag in a `.csv` or `.xlsx` file, or use Load Example to try synthetic data first. Multi-sheet workbooks let you pick a worksheet.
+3. **Check what was detected.** The page lists the header columns it matched and the categories found. `pan_number` is redacted in full, while free-text cells are scanned for PAN, Aadhaar, GSTIN, email, phone, IFSC, and Luhn-valid card numbers. Make sure `first row is header` matches your file.
+4. **Choose the replacement style.** Labels such as `[PAN]`, `[AADHAAR]`, and `[EMAIL]` are easiest to read. Numbered tokens such as `[PAN_1]` and `[PAN_2]` keep repeated values linked across rows without storing the original value in the output. The same value receives the same token within one run.
+5. **Add extra terms if needed.** If a person's name sits in a column called `Applicant` or an address is split across odd headers, enter the exact names or addresses under Extra terms to redact. Matching is case-insensitive and whole-word.
+6. **Review and export.** Check the replacement counts, the header-match table, and the redaction log (it never prints original values). Download the `.csv` and spot-check a few rows in a spreadsheet before you share it.
+
+A simple CSV input and default label output look like this:
+
+```csv
+employee_id,full_name,pan_number,aadhaar_number,email
+EMP-1042,Ramesh Kumar,ABCPD1234E,2345 6789 0124,ramesh.kumar@example.in
+```
+
+```csv
+employee_id,full_name,pan_number,aadhaar_number,email
+EMP-1042,[NAME],[PAN],[AADHAAR],[EMAIL]
+```
+
+The output preserves the row count and column order, which keeps the file usable for analysis and review.
+
+## Ways to redact a spreadsheet compared
+
+There is no single best method. The right choice depends on whether you are publishing one file, running a recurring pipeline, or dealing with PDFs.
+
+| Approach | File leaves your machine | Handles CSV and XLSX | Catches spaced Aadhaar and embedded GSTIN | Repeatable and reviewable | Best fit |
+| --- | --- | --- | --- | --- | --- |
+| Spreadsheet Find and Replace | No | Yes, in a desktop app | No; misses spacing, lowercase, and embedded PANs | No | One-off values you already know |
+| CSV/XLSX redactor on this page | No; runs in the browser tab | Reads CSV, TSV, and XLSX; exports CSV | Yes, with checksum and header rules | Yes, settings and counts | Publishing checks and one-off shares |
+| Python script with pandas or openpyxl | No, runs locally | Yes | Yes, if you write and test the rules | Yes, scripted in a repo | Recurring batches and CI pipelines |
+| PDF or image redaction tool | Depends on the tool | No; different input format | Not applicable | Depends | Scanned dividend notices and PDFs, not spreadsheet cells |
+| Online converter that uploads files | Yes | Often | Varies | Varies | Avoid for unpublished PII |
+
+The browser tool is deliberately limited to CSV, TSV, and XLSX input. PDFs and images need a separate redaction workflow, and a Python pipeline is still the better choice when the same transformation must run every night with tests.
+
+## Three real-world edge cases
+
+### 1. The GSTIN contains a PAN
+
+Take a valid-format GSTIN such as `27ABCPD1234E1Z5`. It starts with state code `27`, then the ten-character PAN `ABCPD1234E`, then entity code `1`, the letter `Z`, and a check digit. A naive regex that replaces `[A-Z]{5}[0-9]{4}[A-Z]` will find the PAN inside the GSTIN and produce `27[PAN]1Z5`, or skip it if word-boundary rules treat the surrounding characters as part of a longer token.
+
+The tool matches and validates a GSTIN first, checks the state code (01–38 or 97) and the embedded PAN holder code, and replaces the whole 15-character token. A PAN anywhere else is still caught. This is also why lowercase values should not slip through: GSTINs and PANs are accepted case-insensitively for redaction, then replaced with uppercase-labeled placeholders.
+
+### 2. Aadhaar spacing and checksum false positives
+
+Aadhaar numbers are 12 digits, begin with 2–9, and carry a Verhoeff check digit. Verhoeff is designed to detect every single-digit error and every adjacent transposition, which is why UIDAI uses it and why a regex alone is not enough. Consider:
+
+- `2345 6789 0124` passes the checksum and should be redacted.
+- `2345 6789 0125` fails the checksum and is probably a typo or a different 12-digit number.
+- `1345 6789 0121` starts with 1 and is outside the issued range.
+
+The redactor strips spaces and hyphens, checks the first digit, and runs Verhoeff before labeling a free-text number as Aadhaar. If a whole column is named `aadhaar_number`, every non-empty value is redacted even when its checksum is wrong. That gives you both sides: fewer false positives in notes and full coverage in a labeled column.
+
+### 3. The PAN-free rows are still personal data
+
+The audit's spreadsheet example with 110,000 rows and only 4,584 PAN entries is not a safe file after you scrub the PAN column. The rest of the sheet still links names, addresses, and holdings. Header-aware redaction catches common name, DOB, address, and bank-account columns, and Extra terms catches unusual labels.
+
+Sharing also deserves care. Many browser tools put the full input into the URL hash so a link can restore the file. For a PII redactor that would copy raw cell values into browser history and the clipboard. This tool's Share button copies only redaction settings through the URL hash. Cell data and extra terms never go into the link.
+
+## What "local" means for this tool
+
+The per-tool privacy note on the page states the boundary: CSV text, selected XLSX content, cell values, and output stay in the browser tab. XLSX files are ZIP archives; the tool reads their XML entries with the browser's built-in `DecompressionStream` and never sends the archive anywhere. Output is a plain CSV file with a UTF-8 BOM in the download so Excel opens non-ASCII text correctly.
+
+Local processing reduces exposure; it does not make a file anonymous by itself. Always review the redacted output, check that column headers match what the file actually contains, and remember that numbered tokens can still allow linkage within a file even though the original values are gone. For very large workbooks, split the sheet first: the tool caps CSV input at 1,000,000 characters and XLSX workbooks at 8 MB, with 50,000 rows and 400 columns per sheet.
+
+## Frequently asked questions
+
+### How do I redact PAN numbers in Excel or CSV without uploading the file?
+
+Open the file in a browser tool that parses the spreadsheet in the tab. For CSV or TSV, paste the rows or choose the file; for XLSX, the workbook is unzipped locally with the browser's built-in decompression. Header-aware redaction replaces named columns such as `pan_number` and `full_name`, and pattern detection removes PAN, Aadhaar, GSTIN, email, phone, IFSC, and card values from other cells. Export the result as CSV and review it before sharing.
+
+### What is the format of an Indian PAN, and can this tool validate the check digit?
+
+A PAN is ten characters: five letters, four digits, and one final letter. The fourth character shows the holder type: P for an individual, C for a company, H for a Hindu Undivided Family, F for a firm or LLP, A for an association of persons, T for a trust, B for a body of individuals, L for a local authority, J for an artificial juridical person, and G for government. The tenth character is an alphabetic check digit, but its algorithm is not published, so free-text detection validates shape and holder code only. A column named `pan_number` is redacted in full regardless of format.
+
+### Does the redactor catch Aadhaar numbers printed with spaces or hyphens?
+
+Yes. The tool detects 4-4-4 groups separated by spaces or hyphens and confirms the twelfth digit with the Verhoeff checksum after removing separators. The first digit must be 2–9. A 12-digit number that fails the checksum is not treated as Aadhaar in free text, because about one in ten random strings passes a checksum check. If the column header is `aadhaar_number` or `aadhaar`, every non-empty value in that column is redacted anyway.
+
+### Does it support legacy .xls files or keep Excel formatting?
+
+No. Legacy `.xls`, macro-enabled `.xlsm`, and binary `.xlsb` files are rejected with a message; save the workbook as `.xlsx` or CSV first. XLSX workbooks are read locally, each worksheet can be selected, and the export is plain redacted CSV. Formulas are not evaluated (cached values are read), and formulas, cell formatting, merged-cell layout, and multiple sheets are not preserved in one CSV.
+
+## Next steps
+
+If the redacted CSV goes into a database, the [CSV to SQL INSERT Batch Generator](/tools/csv-to-sql-insert/) turns it into escaped `INSERT` statements, and [Turning Messy CSV Exports into Safe Multi-Row PostgreSQL INSERT Queries](/blog/csv-to-postgres-multi-row-insert/) covers batching and NULL handling. If your spreadsheet trips over UTF-8 or leading zeros before redaction, see [Excel CSV UTF-8 BOM and Leading Zeros](/blog/excel-csv-utf8-bom-leading-zeros/). For column reference checks, the [Excel Column Letter to Number Converter](/tools/excel-column-index/) is a quick companion.
