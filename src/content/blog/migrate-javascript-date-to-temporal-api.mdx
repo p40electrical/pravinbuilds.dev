@@ -1,0 +1,162 @@
+---
+title: "Safari 27.3 Temporal: Migrate Date Code Safely"
+description: "Safari 27.3 ships JavaScript Temporal. Convert legacy Date and moment.js code, fix timezone and month-index pitfalls, and review DST-aware rewrites."
+pubDate: 2026-12-17
+author: kabir-nair
+relatedTools: ["date-to-temporal-converter", "curl-to-javascript-fetch", "web-install-snippet-gen"]
+tags: ["temporal-api", "javascript", "safari", "momentjs", "dates"]
+howToSteps:
+  - "Paste JavaScript or TypeScript that uses Date or moment.js into the Date to Temporal Converter."
+  - "Set the IANA time zone that should replace the runtime's implicit local zone; UTC is the default."
+  - "Review the line-by-line Temporal output and the warnings for 0-based months, weekday numbering, date-only strings, and DST assumptions."
+  - "Replace custom moment format tokens and non-ISO dates manually, then run the rewritten code on Safari 27.3 or a Temporal polyfill before removing moment.js."
+faqs:
+  - question: "Does Safari 27.3 support Temporal everywhere?"
+    answer: "Temporal ships in Safari 27.3 on iOS 27.3, iPadOS 27.3, visionOS 27.3, macOS 27.3 Golden Gate, macOS 26 Tahoe, macOS Sequoia, and HomeView 27.3. Older Safari versions and other browsers still need a polyfill or feature flag, so detect globalThis.Temporal and keep a polyfill until your support matrix catches up."
+  - question: "What is the Temporal equivalent of new Date()?"
+    answer: "It depends on what you meant. For the current time in a specific place, use Temporal.Now.zonedDateTimeISO(\"America/New_York\"). For an exact timestamp, use Temporal.Now.instant(). For today's calendar date, use Temporal.Now.plainDateISO()."
+  - question: "How do months and weekdays differ in Temporal?"
+    answer: "Temporal numbers months from 1 to 12 and weekdays from 1 (Monday) to 7 (Sunday). Date.getMonth() returns 0 to 11 and Date.getDay() returns 0 (Sunday) to 6, and moment.js uses the same 0-based month and weekday numbering, so comparisons and array indexes need review after conversion."
+  - question: "How do I replace moment.js format tokens with Temporal?"
+    answer: "Temporal has no format-token engine. For ISO output, use toPlainDate().toString() for YYYY-MM-DD or toInstant().toString() for a UTC timestamp. For custom or localized layouts, use toLocaleString() with Intl.DateTimeFormat options, or keep a small formatter for tokens that Intl does not cover."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Safari 27.3 now ships JavaScript's Temporal API, so legacy Date and moment.js code can move to built-in immutable date types. Migrate in passes: convert constructors and getters, make every implicit local time zone explicit, then review 0-based indexes, date-only strings, and DST arithmetic warnings before removing the old library.
+
+<ToolCallout slug="date-to-temporal-converter" />
+
+## What Safari 27.3 shipped
+
+Safari 27.3 arrived on December 14, 2026 with support for Temporal in JavaScript, one of 87 new features and 435 bug fixes in the release. [WebKit's announcement](https://webkit.org/blog/18661/webkit-features-for-safari-27-3/) calls it one of the biggest JavaScript additions in years and frames the problem plainly: `Date` treats every date as one kind of value, a UTC millisecond timestamp, whether you meant a birthday, a sent message, or a 9 AM meeting in a specific city.
+
+Temporal gives each meaning its own type:
+
+- `Temporal.PlainDate`: a calendar day with no time and no time zone, so December 1 is December 1 everywhere.
+- `Temporal.PlainTime` and `Temporal.PlainDateTime`: wall-clock time without a zone.
+- `Temporal.Instant`: an exact moment on the timeline.
+- `Temporal.ZonedDateTime`: a time in a specific IANA location that handles daylight saving transitions.
+- `Temporal.Duration`: a length of time.
+
+Temporal values are immutable, months run from 1 to 12, and calendar math works the way people expect: January 31, 2026 plus one month is February 28, 2026. Temporal also works with `Intl` for locale formatting and supports non-Gregorian calendars.
+
+Safari 27.3 is available on iOS 27.3, iPadOS 27.3, visionOS 27.3, macOS 27.3 Golden Gate, macOS 26 Tahoe, macOS Sequoia, and HomeView software version 27.3. [TLDR Dev](https://tldr.tech/dev) highlighted the feature on December 15, 2026. Older Safari versions and other engines still need a polyfill or a flag, so detect `globalThis.Temporal` at runtime and keep a polyfill until your support matrix moves on.
+
+## Date vs moment.js vs Temporal
+
+Three of the sharpest changes do not throw an error when translated naively. They just return a different value, which is why a mechanical find-and-replace is risky.
+
+| Concern | JavaScript Date | moment.js | Temporal |
+| --- | --- | --- | --- |
+| Value model | Mutable object; setters change it in place | Mutable object; `add()` and `startOf()` mutate and return `this` | Immutable value types |
+| Month number | 0 to 11 from `getMonth()` | 0 to 11 from `.month()` | 1 to 12 |
+| Weekday number | 0 (Sunday) to 6 (Saturday) | 0 (Sunday) to 6 (Saturday) | 1 (Monday) to 7 (Sunday) via `.dayOfWeek` |
+| Time zone | Runtime local zone by default; UTC getters | Runtime local zone by default; `moment-timezone` adds zones | No implicit zone; `ZonedDateTime` carries an IANA zone and `Instant` is UTC |
+| `"2026-12-17"` | Parsed as UTC midnight | Parsed as local midnight | `PlainDate.from()` keeps a calendar date with no time |
+| Non-ISO strings | Implementation-defined parser | Permissive multi-format parser | `from()` accepts ISO 8601 only and throws `RangeError` otherwise |
+| DST arithmetic | Millisecond math through setters | Calendar units in local time | `.add({ days: 1 })` is calendar-aware; `.add({ hours: 24 })` is exact elapsed time |
+
+## Three edge cases to review
+
+### 1. Date-only strings and midnight drift
+
+`new Date("2027-03-15")` is parsed as UTC midnight, so in `America/Los_Angeles` it prints March 14 at 5 PM. `moment("2027-03-15")` is parsed as local midnight instead, so its ISO string shifts across the date line in the other direction: in `Asia/Tokyo` it becomes `2027-03-14T15:00:00.000Z`.
+
+Temporal refuses to guess. `Temporal.PlainDate.from("2027-03-15")` is just a calendar date. If you need a timestamp, say where:
+
+```js
+Temporal.PlainDateTime.from("2027-03-15T00:00").toZonedDateTime("America/Los_Angeles");
+```
+
+The converter maps date-only strings to `PlainDate` and raises `DATE-ONLY-UTC` or `MOMENT-DATE-ONLY` so you can decide which type the call site actually needs.
+
+### 2. 0-based months and weekdays
+
+```js
+// December is month 11 and Sunday is weekday 0 in Date and moment.js.
+if (date.getMonth() === 11 && date.getDay() === 0) {
+  showWeekendBanner();
+}
+```
+
+The converter rewrites `date.getMonth()` to `date.month` and `date.getDay()` to `date.dayOfWeek`, and flags each with a warning, but it cannot rewrite the surrounding comparisons. After conversion, `date.month === 11` means November, and `date.dayOfWeek === 0` is never true because `.dayOfWeek` runs from 1 (Monday) to 7 (Sunday). Adjust every comparison and array index before shipping; for the old weekday numbering, `value.dayOfWeek % 7` maps Sunday back to 0.
+
+### 3. DST arithmetic and diff truncation
+
+WebKit's own example shows why calendar days and elapsed hours are separate operations:
+
+```js
+const meeting = Temporal.ZonedDateTime.from("2027-03-13T09:00[America/New_York]");
+meeting.add({ days: 1 }); // 2027-03-14T09:00:00-04:00[America/New_York]
+meeting.add({ hours: 24 }); // 2027-03-14T10:00:00-04:00[America/New_York]
+```
+
+March 14, 2027 is the US daylight saving transition. Adding one calendar day keeps the 9 AM wall-clock meeting; adding 24 elapsed hours lands at 10 AM. moment.js makes the same distinction, which is why the converter rewrites `.add(1, "days")` to `.add({ days: 1 })` and warns on calendar units.
+
+It also rewrites `.diff(other, "days")` to `.since(other, { largestUnit: "days" }).total({ unit: "days", relativeTo: other })` and flags a behaviour change: Moment truncates toward zero by default, while `Duration.total()` returns a floating-point number. Wrap the result in `Math.trunc()` if callers depend on whole units.
+
+## Migrate in one pass with the converter
+
+Paste a file or a single snippet into the [Date to Temporal Converter](/tools/date-to-temporal-converter/). It scans each line while skipping strings, template literals, and comments, validates quotes and brackets with line and column errors, and maps common legacy calls in place:
+
+- Date constructors and statics: `new Date()`, `new Date(ms)`, multi-argument `new Date(y, m, d, ...)`, `Date.now()`, `Date.UTC(...)`, and `Date.parse(...)`.
+- Date accessors: local and UTC getters become Temporal properties, with warnings for 1-based months and the Monday-first `.dayOfWeek`.
+- moment.js: constructors, `moment.tz(...)`, `.add()`, `.subtract()`, `.startOf()`, `.endOf()`, `.diff()`, `.format()`, `.tz()`, `.utc()`, `.local()`, `.clone()`, `.unix()`, and the common getters.
+
+Pick the IANA time zone that should replace the runtime's implicit local zone. UTC is the default; if the original app ran in New York, set `America/New_York` so offset-less strings and multi-argument constructors resolve there. Here is a six-line snippet converted with `America/New_York` selected and annotations turned off:
+
+```js
+// Before
+const meeting = new Date(2027, 2, 13, 9, 0);
+const localTime = new Date("2027-03-13T09:00:00");
+const dayLabel = new Date("2027-03-15");
+const nextDay = moment.tz("2027-03-13T09:00:00", "America/New_York").add(1, "days");
+```
+
+```js
+// After
+const meeting = Temporal.ZonedDateTime.from({ year: 2027, month: 3, day: 13, hour: 9, minute: 0, timeZone: "America/New_York" });
+const localTime = Temporal.PlainDateTime.from("2027-03-13T09:00:00").toZonedDateTime("America/New_York");
+const dayLabel = Temporal.PlainDate.from("2027-03-15");
+const nextDay = Temporal.PlainDateTime.from("2027-03-13T09:00:00").toZonedDateTime("America/New_York").add({ days: 1 });
+```
+
+The converter shows a pitfall list next to the output with line and column positions. Everything it cannot translate safely stays in the output untouched and gets a warning, including:
+
+- Non-ISO date strings such as `"03/13/2027"`, which Temporal will reject.
+- Custom moment format strings such as `.format("DD/MM/YYYY")`.
+- Locale methods such as `.toLocaleDateString()`, `.toDateString()`, and `.toUTCString()`.
+- Mutation-based Date setters, `.getTimezoneOffset()`, `.toDate()`, `.isValid()`, and `.isBefore()` / `.isAfter()` comparisons.
+- Week starts, quarter units, and multi-argument moment parsing.
+
+The converter is a line-oriented scanner rather than a full JavaScript parser, so treat its output as a reviewable first pass. It runs locally in your browser, keeps state in the URL hash for sharing, and exposes the same conversion through an MCP adapter for batch runs.
+
+## Checklist before removing moment.js
+
+1. Feature-detect `globalThis.Temporal` and load a polyfill for browsers that still lack it.
+2. Store exact timestamps as `Temporal.Instant` or UTC ISO strings, calendar dates as `PlainDate`, and local schedules as `ZonedDateTime`.
+3. Audit every rewritten `.month` and `.dayOfWeek` comparison, and every date-only string that became a `PlainDate`.
+4. Replace custom format strings with `Intl.DateTimeFormat`, `.toLocaleString()`, or a small explicit formatter.
+5. Test DST transition days, month ends such as January 31 plus one month, leap years, and negative UTC offsets.
+6. Keep `Date` at serialization boundaries where a library or API still requires it, converting explicitly with `epochMilliseconds`.
+
+## Frequently asked questions
+
+### Does Safari 27.3 support Temporal everywhere?
+
+Temporal ships in Safari 27.3 on iOS 27.3, iPadOS 27.3, visionOS 27.3, macOS 27.3 Golden Gate, macOS 26 Tahoe, macOS Sequoia, and HomeView 27.3. Older Safari versions and other browsers still need a polyfill or feature flag, so detect `globalThis.Temporal` and keep a polyfill until your support matrix catches up.
+
+### What is the Temporal equivalent of new Date()?
+
+It depends on what you meant. For the current time in a specific place, use `Temporal.Now.zonedDateTimeISO` with an IANA zone string such as `"America/New_York"`. For an exact timestamp, use `Temporal.Now.instant()`. For today's calendar date, use `Temporal.Now.plainDateISO()`.
+
+### How do months and weekdays differ in Temporal?
+
+Temporal numbers months from 1 to 12 and weekdays from 1 (Monday) to 7 (Sunday). `Date.getMonth()` returns 0 to 11 and `Date.getDay()` returns 0 (Sunday) to 6, and moment.js uses the same 0-based month and weekday numbering, so comparisons and array indexes need review after conversion.
+
+### How do I replace moment.js format tokens with Temporal?
+
+Temporal has no format-token engine. For ISO output, use `toPlainDate().toString()` for YYYY-MM-DD or `toInstant().toString()` for a UTC timestamp. For custom or localized layouts, use `toLocaleString()` with `Intl.DateTimeFormat` options, or keep a small formatter for tokens that `Intl` does not cover.
+
+Sources: [WebKit: WebKit Features for Safari 27.3](https://webkit.org/blog/18661/webkit-features-for-safari-27-3/), [TLDR Dev](https://tldr.tech/dev), and [MDN: Temporal](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal).

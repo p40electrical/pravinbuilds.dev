@@ -175,8 +175,8 @@ describe("github-pr-artifacts-report-builder logic", () => {
     expect(result.html).not.toContain("</script><script>alert");
     expect(result.html).toContain("&lt;/title&gt;&lt;img src=x onerror=alert(1)&gt;");
     expect(result.html).toContain("&lt;b&gt;ms&lt;/b&gt;");
-    expect(result.html.match(/<script>/g)).toHaveLength(1);
-    expect(result.html.match(/<\/script>/g)).toHaveLength(1);
+    expect(result.html.match(/<script\b/gi)).toHaveLength(1);
+    expect(result.html.match(/<\/script>/gi)).toHaveLength(1);
     expect(escapeHtml(`<&>"'`)).toBe("&lt;&amp;&gt;&quot;&#39;");
   });
 
