@@ -1,0 +1,42 @@
+---
+title: "Tool #30 / 100: Standard Webhooks Tester"
+description: "Ship log for Tool #30: verify whsec_ HMAC-SHA256 Standard Webhooks signatures with key rotation, raw-body JSON checks, replay window math, and cURL output."
+pubDate: 2026-12-18
+author: kabir-nair
+toolNumber: 30
+relatedTools: ["standard-webhooks-tester", "webhook-hmac-verifier", "curl-to-javascript-fetch"]
+---
+
+Tool #30 is live: [Standard Webhooks Tester](/tools/standard-webhooks-tester/).
+
+The seed came from the Standard Webhooks spec: verify HMAC-SHA256 signatures with `whsec_` secrets, handle multi-signature key rotation, catch raw-body JSON whitespace traps, and check the 300-second replay window. We already had a generic webhook HMAC verifier for GitHub and Stripe, but Standard Webhooks signs a different string (`id.timestamp.body`), reads its key from a Base64 secret after a `whsec_` prefix, and sends several signatures in one space-delimited header. That fits a dedicated tester better than a preset.
+
+## What shipped
+
+The tool is a pure verification module in `logic.ts` with a React workspace and no new dependencies. Web Crypto does all HMAC work in the tab.
+
+- **Spec-exact v1 verification.** The signed content is `webhook-id + "." + webhook-timestamp + "." + raw body`. Each `whsec_` secret is stripped of its prefix and Base64-decoded before use as the HMAC key. Every `v1` signature is compared in constant time. The known Svix manual-verification vector is a unit test, so the math is checked against a published signature, not only against itself.
+- **Multi-signature key rotation.** `webhook-signature` is split on whitespace and each `v1,<base64>` entry is tested against each trusted key. The report lists which signature matched which key, flags when an older key matched, and notes a dual-signed rotation window. Secrets are entered one per line, current key first.
+- **Replay window with boundary checks.** The window defaults to ±300 seconds and is configurable from 0 to 86,400. A timestamp exactly on the boundary is accepted and labelled; 301 seconds in the past or future is rejected as expired. An optional simulated "now" field makes those boundary cases easy to test without waiting five minutes.
+- **Raw-body JSON diagnostics.** The tool hashes the pasted bytes and compares them with a compact `JSON.parse` plus `JSON.stringify` round-trip. It reports the first character where the bytes drift and gives hints for trailing whitespace, indentation, `\uXXXX` escapes, and decimal or exponent numbers.
+- **cURL replay generator.** The command uses the received headers and `--data-binary`, so body whitespace survives the shell. Single quotes in a body are escaped for POSIX shells. The endpoint URL only affects this command.
+- **Secret hygiene.** Reports and MCP output never echo raw secrets, only key labels, byte counts, and expected signatures. Share links exclude secrets on purpose, so a copied URL never puts a `whsec_` value into browser history or a chat log.
+- **Honest limits.** `v2a` ed25519 signatures are recognised, listed, and skipped with a note; they are not verified in the browser. The MCP adapter is `remote-and-stdio` and returns verification verdicts as data, including mismatches and expired windows.
+
+## Lessons: test the boundary, not just the happy path
+
+The first replay check used `>` on the absolute age, which accepts a timestamp at exactly 300 seconds. That matches the spec's "within tolerance" reading and Svix's default, but it is worth writing down: a timestamp at 300 seconds old is valid and 301 is expired, and a test with only "60 seconds old" and "10 minutes old" would miss the off-by-one. The unit tests now pin 299, 300, and 301 on both sides of the clock, including tolerance 0.
+
+The second lesson was about where secrets can leak. The obvious report format prints each input secret beside its expected signature, which is helpful while debugging and bad the moment someone clicks Copy. The report, the MCP result, and the share link all drop the raw secret. The share link keeps headers, body, tolerance, and simulated clock only, so a shared reproduction case works for anyone who has the test secret and never exposes the value itself.
+
+One honest limit: I did not visually inspect the tool in a desktop or mobile browser. Unit tests cover the published vector, rotation, boundary timestamps, Unicode bodies, malformed inputs, signing, and cURL quoting. The Playwright smoke gates cover Load Example, the output report, and zero horizontal overflow at 375 px, and the MCP adapter has its own tests.
+
+## Verification
+
+The change was checked with Biome on changed files, `pnpm typecheck`, Vitest logic and MCP tests, the MCP registry test, `pnpm build`, the SEO verifier, the cadence gate, the filtered Playwright tool smoke test, and the full route smoke test at desktop and 375 px widths.
+
+## Progress
+
+30 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [Standard Webhooks Explained: Verify whsec_ HMAC-SHA256 Signatures, Key Rotation, and Replay Windows](/blog/standard-webhooks-signature-verifier-whsec-rotation-replay/).
