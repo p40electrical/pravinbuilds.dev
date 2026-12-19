@@ -1,6 +1,7 @@
 import { Download, Settings2, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ArrayStrategy,
@@ -156,6 +157,7 @@ export default function Tool() {
       const text = await file.text();
       setInput(text);
       execute(text, options);
+      trackToolAction(meta.slug, "upload");
     } catch {
       resetResult();
       setError("Could not read that file. Choose a UTF-8 JSON or NDJSON file and try again.");
@@ -173,9 +175,11 @@ export default function Tool() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `flattened-export.${isTsv ? "tsv" : "csv"}`;
+    const ext = isTsv ? "tsv" : "csv";
+    link.download = `flattened-export.${ext}`;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", ext);
   };
 
   const inputBytes = useMemo(

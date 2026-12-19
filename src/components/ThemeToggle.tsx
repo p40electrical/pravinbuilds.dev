@@ -1,5 +1,6 @@
 import { Moon, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
+import { trackThemeToggled } from "@/lib/analytics";
 
 export function ThemeToggle() {
   const [theme, setTheme] = useState<"light" | "dark" | null>(null);
@@ -14,6 +15,7 @@ export function ThemeToggle() {
     document.documentElement.classList.toggle("dark", next === "dark");
     localStorage.setItem("theme", next);
     setTheme(next);
+    trackThemeToggled(next);
   };
 
   return (

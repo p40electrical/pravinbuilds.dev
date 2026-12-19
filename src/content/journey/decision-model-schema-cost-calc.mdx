@@ -1,13 +1,12 @@
 ---
-title: "Tool #19 / 100: Decision Model Schema & Cost Calculator"
-description: "Ship log for Tool #19: building a browser tool that turns a decision spec into a Gemini or OpenRouter request, typed answer JSON Schema, and cost estimate."
+title: "Decision Model Schema & Cost Calculator"
+description: "Ship log: building a browser tool that turns a decision spec into a Gemini or OpenRouter request, typed answer JSON Schema, and cost estimate."
 pubDate: 2026-12-18
 author: ananya-iyer
-toolNumber: 19
 relatedTools: ["decision-model-schema-cost-calc", "json-formatter", "json-to-zod"]
 ---
 
-Tool #19 is live: [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/).
+The Decision Model Schema & Cost Calculator is live: [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/).
 
 Gemini Decision 2 and Nemotron 3.5 Decision 8B landed in December 2026 and split agent work into a new shape: a decision model scores fixed questions with probabilities and zero output tokens, while the standard LLM writes the reply. Engineers comparing the two now ask two things before moving routing traffic: is my request payload valid, and what does it cost per call?
 
@@ -35,4 +34,4 @@ The second lesson was about cost realism. Gemini bills shared input once and add
 
 ## Progress
 
-19 of 100 tools shipped, each backed by pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log.
+Every tool in this series ships with pure TypeScript unit tests, SEO/GEO documentation, and an honest ship log. Display numbers are assigned at build time, so parallel work never collides.

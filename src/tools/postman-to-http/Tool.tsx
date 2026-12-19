@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ConvertedFile,
@@ -61,6 +62,7 @@ export default function Tool() {
     if (!file) return;
     setCollection(await file.text());
     setActiveFile(0);
+    trackToolAction(meta.slug, "upload");
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -96,6 +98,7 @@ export default function Tool() {
     link.download = active.fileName;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", active.fileName.split(".").pop() || "http");
   }, [active]);
 
   const handleShare = async () => {

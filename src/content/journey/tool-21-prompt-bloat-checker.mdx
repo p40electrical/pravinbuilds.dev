@@ -1,0 +1,37 @@
+---
+title: "Tool #21 / 100: Prompt Bloat Checker"
+description: "Ship log for Tool #21: an auditor that estimates prompt token cost and flags duplicate, conflicting, and filler-heavy rules in .cursorrules."
+pubDate: 2026-12-16
+author: ananya-iyer
+toolNumber: 21
+relatedTools: ["prompt-bloat-checker", "json-formatter", "yaml-frontmatter-to-json"]
+---
+
+Tool #21 is live: [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+Rule files like `.cursorrules`, `AGENTS.md`, and `CLAUDE.md` are injected into the agent prompt on every request. It is easy to add a rule, copy a section from another repo, and never delete anything. Token bloat is invisible until you count it, and duplicate or contradictory rules quietly make agent behavior less predictable.
+
+## What shipped
+
+The checker is one paste box with a line-numbered audit report and a JSON export. Everything runs in the tab with a parser written from scratch.
+
+- **Token estimate with context budgets.** Counts characters, words, lines, and estimated tokens at about four characters per token, then shows the share of 8k, 32k, 128k, and 200k context windows.
+- **Markdown-aware rule parsing.** Headings set the section label, bullets and indented continuation lines become single rules, standalone paragraphs become rules, fenced code blocks are measured but not scanned as rules, and commented-out blocks are flagged as dead weight.
+- **Exact and near-duplicate detection.** Normalizes markdown and punctuation, stems simple plurals, and compares rules by token similarity. A near-duplicate reports both line numbers and the overlap percentage.
+- **Opposite-polarity conflict checks.** When two rules share almost the same meaningful words but one is negated, the audit reports a possible conflict instead of a duplicate.
+- **Filler, clusters, and oversized blocks.** Flags polite or vague filler phrases, groups three or more rules about the same process topic (tests, formatting, git, package manager, reading files, scope, security), and warns about long rules, big embedded code blocks, and files over 2,000 or 8,000 estimated tokens.
+- **MCP and API ready.** The same `logic.ts` powers a `prompt_bloat_checker` MCP adapter with a 128 KB input cap, plus a share link that stores the prompt in the URL hash.
+
+## The lesson: a heuristic audit must say where its numbers come from
+
+Two parts of this tool are guesses, and both needed to be explicit. The first is the token estimate. Exact tokenizers differ by model and by punctuation density, so the tool uses one token per four characters, labels every count as an estimate, and tells you the rule in the sidebar and the report. A precise-looking number from a heuristic would be worse than an honest approximation.
+
+The second is rule similarity. My first pass compared raw text after lowercasing and punctuation stripping. It missed "Always write tests for new features" and "Make sure to write unit tests for every new feature you add" because the modal words and plural endings differed, while flagging two rules that only shared the phrase "do not add comments". The fix was to drop stopwords and modal verbs, stem simple plurals, and combine Jaccard similarity with an overlap coefficient that requires at least three shared meaningful tokens. That caught the real duplicate pair and stopped flagging short rules that share a single subject.
+
+The sample fixture also exposed an ordering bug: a conflicted pair was first counted as both a duplicate and a conflict. Now the similarity pass checks polarity first and emits exactly one finding per pair. A few false positives are still possible in a static heuristic, so every conflict and cluster is labelled as a suggestion with line numbers to check, never an automatic edit.
+
+## Progress
+
+21 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped with this tool: [Is Your .cursorrules Slowing Down Your Coding Agent? How to Trim Prompt Bloat](/blog/audit-cursorrules-token-bloat-cli/).

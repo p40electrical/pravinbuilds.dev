@@ -125,7 +125,7 @@ Status: complete for every adapter shipped so far. `packages/mcp-stdio/server.mj
 
 ### Phase 5: Remote Stateless MCP & REST Worker (`workers/mcp-api`)
 Status: implemented for the seven Phase 1 adapters; deployment is pending the first merge that runs the workflow. The Worker is independent of the static site and is deployed by `.github/workflows/deploy-mcp-api.yml`.
-- `workers/mcp-api/src/index.ts` serves the routes below; `registry.ts` statically imports every remote-capable adapter because Workers cannot discover files at runtime.
+- `workers/mcp-api/src/index.ts` serves the routes below; `scripts/generate-mcp-registry.mjs` generates the gitignored `workers/mcp-api/src/registry.generated.ts` module from every remote-capable `src/tools/*/mcp.ts` adapter (re-exported by `registry.ts`) because Workers cannot discover files at runtime.
   - `POST /mcp` — Stateless Streamable HTTP MCP (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) for `remote-and-stdio` and `server-assisted` tools only. Batch requests are rejected, notifications return `202`, and tool results use the same text-content envelope as the stdio server.
   - `POST /v1/<slug>` — JSON arguments in, `{ ok, data, stats? }` or `{ ok: false, error }` out.
   - `GET /openapi.json` — OpenAPI 3.1 with one POST operation per remote tool, reused adapter schemas, and `x-max-input-bytes`.

@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
 import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_FILTER,
@@ -197,6 +198,7 @@ export default function Tool() {
     if (!file) return;
     const text = await file.text();
     runParse(text, file.name);
+    trackToolAction(meta.slug, "upload");
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -232,6 +234,7 @@ export default function Tool() {
     link.download = isPs ? "replay.ps1" : "replay.sh";
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", isPs ? "ps1" : "sh");
   };
 
   const handleShare = async () => {
