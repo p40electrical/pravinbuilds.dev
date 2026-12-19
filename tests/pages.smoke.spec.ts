@@ -33,6 +33,7 @@ const routes = [
   "/tools/web-install-snippet-gen/",
   "/tools/terraform-lockfile-verifier/",
   "/tools/tailscale-agent-acl-generator/",
+  "/tools/keyboard-shortcut-ime-tester/",
   "/tools/prompt-bloat-checker/",
   "/tools/factory-yaml-builder/",
   "/tools/skill-md-auditor/",
@@ -94,6 +95,7 @@ const routes = [
   "/blog/migrate-javascript-date-to-temporal-api/",
   "/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/",
   "/blog/detect-hidden-prompt-injection-webpage-html/",
+  "/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/",
   "/journey/",
   "/journey/tool-01-json-formatter/",
   "/journey/tool-02-curl-to-fetch/",
@@ -126,6 +128,7 @@ const routes = [
   "/journey/tool-26-date-to-temporal-converter/",
   "/journey/tool-25-dark-traffic-link-builder/",
   "/journey/tool-24-prompt-injection-highlighter/",
+  "/journey/tool-30-keyboard-shortcut-ime-tester/",
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
@@ -242,6 +245,9 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       "/tools/prompt-injection-highlighter/",
       "/blog/detect-hidden-prompt-injection-webpage-html/",
       "/journey/tool-24-prompt-injection-highlighter/",
+      "/tools/keyboard-shortcut-ime-tester/",
+      "/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/",
+      "/journey/tool-30-keyboard-shortcut-ime-tester/",
     ]) {
       await page.goto(route);
       const overflow = await page.evaluate(
