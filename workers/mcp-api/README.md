@@ -14,7 +14,7 @@ Stateless Cloudflare Worker that exposes the repository's MCP adapters over HTTP
 
 Supported MCP methods: `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`. Notifications receive `202 Accepted`. Batch JSON-RPC is rejected.
 
-Only tools with `exposure: "remote-and-stdio"` or `"server-assisted"` are registered. `stdio-only` tools must never be added to `workers/mcp-api/src/registry.ts`.
+Only tools with `exposure: "remote-and-stdio"` or `"server-assisted"` are registered. `scripts/generate-mcp-registry.mjs` writes the gitignored `workers/mcp-api/src/registry.generated.ts` file from `src/tools/*/mcp.ts`; `stdio-only` tools are excluded automatically.
 
 ## Limits and security
 
@@ -77,6 +77,5 @@ Keep `/health` and `/openapi.json` out of the strict rule so health checks and s
 ## Adding a tool
 
 1. Add `src/tools/<slug>/mcp.ts` with a remote exposure and a byte cap no larger than 256 KB.
-2. Add it to `workers/mcp-api/src/registry.ts`.
-3. Run `pnpm test`; `registry.test.ts` fails if the registry and the discovered remote adapters differ.
-4. Redeploy the Worker. The deploy workflow watches adapter and contract changes.
+2. Run `pnpm test`; `scripts/generate-mcp-registry.mjs` regenerates the gitignored `workers/mcp-api/src/registry.generated.ts` automatically and `registry.test.ts` cross-checks it against every discovered remote adapter.
+3. Redeploy the Worker. The deploy workflow watches adapter and contract changes, and Wrangler's `build.command` regenerates `registry.generated.ts` before bundling.

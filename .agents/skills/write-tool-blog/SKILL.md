@@ -14,12 +14,12 @@ description: Draft an SEO-focused /blog/ tutorial or a /journey/ build-in-public
 6. Keep wording in the rendered page aligned with the JSON-LD: set `pubDate` to the real first-publish date, add `updatedDate` only when the content materially changes, and never fake a freshness bump.
 7. Close by linking to 1–2 complementary tools or guides in the same topic cluster so the URL is not an orphan. Always end internal page links with a trailing slash (e.g., `/tools/<slug>/`, `/blog/<slug>/`) to match `trailingSlash: "always"` and avoid Cloudflare trailing-slash redirects.
 
-## Mode B: Build-in-Public Log (`src/content/journey/tool-NN-<tool-slug>.mdx`)
+## Mode B: Build-in-Public Log (`src/content/journey/<tool-slug>.mdx`)
 
-MANDATORY: every new `src/tools/<slug>/` folder ships with its Mode B log in the same change, plus its Mode A guide and an added trailing-slash route in `tests/pages.smoke.spec.ts`. Do not report a tool as finished without them.
+MANDATORY: every new `src/tools/<slug>/` folder ships with its Mode B log in the same change, plus its Mode A guide. Do not report a tool as finished without them. Do not edit `tests/pages.smoke.spec.ts`—routes are auto-discovered.
 
-1. Required frontmatter: `title`, `description`, `pubDate`, `author` (the writing agent's profile id from `src/lib/authors.ts`), `toolNumber` (e.g., `14`), `relatedTools` (include the new tool's slug so `ToolLayout.astro` links back to the log).
-2. Cover: what shipped, the exact problem it solves, 1–2 honest technical/prompting lessons, and progress toward 100 tools.
+1. Required frontmatter: `title`, `description`, `pubDate`, `author` (the writing agent's profile id from `src/lib/authors.ts`), `relatedTools` (include the new tool's slug so `ToolLayout.astro` links back to the log). Omit `toolNumber` and hardcoded `"Tool #NN"` labels on new logs—`src/lib/journey.ts` preserves legacy `tool-NN-*` numbers and assigns sequential display numbers at build time.
+2. Cover: what shipped, the exact problem it solves, and 1–2 honest technical/prompting lessons (avoid hardcoded progress counts that collide across parallel branches).
 3. Link directly to the live `/tools/<slug>/` page (with trailing slash).
 4. Keep the tone plain and specific: real numbers, real bugs, real trade-offs. No motivational filler and no restating the tool description.
 
