@@ -1,13 +1,13 @@
 ---
-title: "Tool #24 / 100: Tailscale Agent ACL & Tag Policy Generator"
-description: "Ship log for Tool #24: a browser generator for least-privilege Tailscale tag policies, grants or ACLs, risk warnings, and policy tests."
+title: "Tool #29 / 100: Tailscale Agent ACL & Tag Policy Generator"
+description: "Ship log for Tool #29: a browser generator for least-privilege Tailscale tag policies, grants or ACLs, risk warnings, and policy tests."
 pubDate: 2026-12-18
 author: kabir-nair
-toolNumber: 24
+toolNumber: 29
 relatedTools: ["tailscale-agent-acl-generator", "prompt-bloat-checker", "webhook-hmac-verifier"]
 ---
 
-Tool #24 is live: [Tailscale Agent ACL & Tag Policy Generator](/tools/tailscale-agent-acl-generator/).
+Tool #29 is live: [Tailscale Agent ACL & Tag Policy Generator](/tools/tailscale-agent-acl-generator/).
 
 The seed was "tailscale acl policy generator for ai agents tag." The real question behind it is not syntax trivia; it is identity. An AI agent joined with an auth key you created without tags is logged in as you, inherits your permissions, and hides inside your user's audit trail. The fix is a tag identity declared in `tagOwners`, scoped by least-privilege `grants` or `acls`, and pinned down with `tests`. The tool turns a short list of destination and port lines into that policy snippet in the browser and flags rules that quietly open more than intended.
 
@@ -32,6 +32,6 @@ The tool passed Biome, `pnpm typecheck`, 16 Vitest logic tests plus MCP adapter 
 
 ## Progress
 
-24 of 100 tools shipped, each with a companion guide and a build log.
+29 of 100 tools shipped, each with a companion guide and a build log.
 
 Companion guide: [Don't Let Your AI Agent Log Into Tailscale 'As You': Generate Least-Privilege Agent ACLs in 30 Seconds](/blog/tailscale-acl-policy-generator-ai-agents-tag/).

@@ -1,0 +1,39 @@
+---
+title: "Tool #25 / 100: AI Dark-Traffic Link Builder"
+description: "Ship log for Tool #25: a browser builder for batch AI referral links, GA4 channel regexes, PostHog snippets, and Cloudflare _redirects."
+pubDate: 2026-12-17
+author: aarav-mehta
+toolNumber: 25
+relatedTools: ["dark-traffic-link-builder", "web-install-snippet-gen", "json-formatter"]
+---
+
+Tool #25 is live: [AI Dark-Traffic Link Builder](/tools/dark-traffic-link-builder/).
+
+Founders publishing `llms.txt` directories, MCP tool responses, and technical guides routinely lose attribution for AI assistant clicks. Native clients like Claude Desktop and mobile AI apps often open links without a `Referer` header, pushing those visits into Direct traffic. Standard UTM generators only build one URL at a time and leave you to write GA4 channel regexes, PostHog cohort filters, and edge redirects by hand.
+
+## What shipped
+
+The builder generates a full AI attribution kit locally in the browser tab with zero dependencies:
+
+- **Batch multi-platform tagging.** Select any combination of Claude, ChatGPT, Perplexity, Gemini, Microsoft Copilot, Grok, `llms.txt`, MCP / Agent Tool, or custom source slugs and generate all tagged links at once.
+- **Three tagging strategies.** Emit standard `utm_*` parameters, a short `?ref=` (or `?via=`) query parameter, or both together, with optional lowercase normalization so GA4 does not split `Claude` and `claude` across rows.
+- **GA4 & PostHog attribution snippets.** Generates a copy-ready GA4 Custom Channel Group regex pair (`Session source` and `Page referrer`), a `gtag.js` landing event snippet, a `posthog.register_once` + `posthog.capture` snippet, and a HogQL insight filter.
+- **Edge redirects & `llms.txt` blocks.** Emits Cloudflare `_redirects` rules, `vercel.json` redirect objects, and Markdown citation blocks for clean `/go/claude`-style shortlinks.
+- **URL hygiene & safety checks.** Preserves existing query parameters and `#hash` fragments, rejects `javascript:` schemes and embedded credentials, warns when existing UTMs are overwritten or URLs exceed 2,000 characters, and escapes embedded strings in generated JS snippets.
+- **MCP & URL-hash sharing.** Exposes `dark_traffic_link_builder` via `mcp.ts` (`remote-and-stdio`, 32 KB cap), compresses UI state into `#s=...`, and chains JSON output directly into the [JSON Formatter](/tools/json-formatter/).
+
+## The lesson: string-escaped snippets and multi-signal attribution
+
+Two small details mattered most during implementation. First, a snippet builder that lets users customize event names and parameter keys is writing executable JavaScript strings. Interpolating raw values into template literals risks syntax errors or `</script>` breakouts if a user tests punctuation or HTML-like input. Wrapping every interpolated value in a helper that calls `JSON.stringify(value).replace(/</g, "\\u003c")` keeps the generated `<script>` safe even under adversarial inputs, which is verified in `logic.test.ts`.
+
+Second, no single signal catches all AI traffic. A GA4 Custom Channel Group that checks only `Page referrer` misses native Claude clicks where `Referer` is absent; a snippet that checks only `utm_source` misses organic citations from ChatGPT web search or Perplexity where you did not control the URL. Checking `utm_source`, then `?ref=`, then `document.referrer` against a known AI domain table in both the GA4 and PostHog snippets ensures every click resolves to a single `ai_platform` property with an explicit `attribution_method`.
+
+## Verification
+
+Verified with `pnpm biome check --write .`, `pnpm typecheck`, Vitest unit and MCP contract suites, `pnpm build`, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright E2E checks across desktop and `375px` mobile viewports.
+
+## Progress
+
+25 of 100 tools shipped, each with a companion guide and a build log.
+
+A companion guide shipped alongside this tool: [Why Google Analytics Misses 1 in 5 Visits (and 100% of Claude Traffic) — Plus a Free Dark-Traffic Link Builder](/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/).
