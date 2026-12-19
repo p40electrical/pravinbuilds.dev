@@ -3310,8 +3310,8 @@ Do NOT stop after writing code. Run the Verification Loop (Phase 4) until EVERY 
    - \`Tool.tsx\`: Wrapped in \`<ToolWorkspace>\`, using semantic tokens from \`src/styles/tokens.css\` (no purple/indigo gradients, no emojis as icons—use \`lucide-react\`). Preserve the \`"Load Example"\` button label, \`#tool-output\` ID, Copy-to-Clipboard feedback, Clear/Reset, inline error reporting, URL-hash state sharing, and \`ph-no-capture\` + \`data-ph-no-capture\` on all input/output containers.
 2. **Content Ships With The Tool (\`AGENTS.md\` Guardrail 6 & 7):**
    - \`src/content/blog/<evergreen-slug>.mdx\`: SEO/GEO guide (any accent CTA button inside MDX prose MUST use \`text-white! no-underline!\`).
-   - \`src/content/journey/tool-NN-<slug>.mdx\`: Build-in-public log with \`toolNumber\` and one honest technical lesson.
-   - Register the new \`/journey/...\` route in \`tests/pages.smoke.spec.ts\`.
+   - \`src/content/journey/<slug>.mdx\`: Build-in-public log with what shipped and one honest technical lesson (no \`tool-NN-\` prefix or hardcoded \`toolNumber\`; display numbers are derived at build time).
+   - Do not edit \`tests/pages.smoke.spec.ts\` or \`workers/mcp-api/src/registry.ts\`; routes and remote MCP adapters are discovered automatically.
 
 ---
 

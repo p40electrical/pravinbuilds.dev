@@ -1,10 +1,12 @@
 ---
 import { getCollection } from "astro:content";
 import BaseLayout from "@/layouts/BaseLayout.astro";
+import { assignJourneyNumbers } from "@/lib/journey";
 
 const entries = (await getCollection("journey")).sort(
   (a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime(),
 );
+const toolNumbers = assignJourneyNumbers(entries);
 ---
 
 <BaseLayout
@@ -37,9 +39,9 @@ const entries = (await getCollection("journey")).sort(
           >
             {entry.data.pubDate.toISOString().slice(0, 10)}
           </time>
-          {entry.data.toolNumber && (
+          {toolNumbers.get(entry.id) && (
             <span class="rounded border border-border-default bg-subtle px-2 py-0.5 font-mono text-[11px] tabular-nums text-ink">
-              Tool #{entry.data.toolNumber}
+              Tool #{toolNumbers.get(entry.id)}
             </span>
           )}
         </div>
