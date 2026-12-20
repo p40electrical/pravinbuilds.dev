@@ -297,5 +297,5 @@ console.log(`Scaffolded tool "${slug}" in src/tools/${slug}/`);
 console.log(
   `Next: implement logic.ts, replace the scaffold privacyNote/FAQ with the real data flow${
     uiOnly ? "" : ", fill in mcp.ts and mcp.test.ts"
-  }, and run pnpm test`,
+  }, add src/content/journey/${slug}.mdx (no tool-NN- prefix), and run pnpm test`,
 );

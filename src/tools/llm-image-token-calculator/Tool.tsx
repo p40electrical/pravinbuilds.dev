@@ -89,6 +89,7 @@ export default function Tool() {
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const chained = consumeChainedInput(meta.slug);
@@ -130,6 +131,29 @@ export default function Tool() {
       if (downsampled?.url) URL.revokeObjectURL(downsampled.url);
     };
   }, [downsampled]);
+
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas || !image) return;
+    let cancelled = false;
+    const source = new Image();
+    source.onload = () => {
+      if (cancelled) return;
+      const maxEdge = 384;
+      const scale = Math.min(1, maxEdge / Math.max(image.width, image.height));
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    };
+    source.src = image.url;
+    return () => {
+      cancelled = true;
+    };
+  }, [image]);
 
   const comparison: CompareResponse | null = useMemo(() => {
     const width = parseDimension(widthInput);
@@ -376,10 +400,11 @@ export default function Tool() {
             />
             {image ? (
               <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-                <img
-                  src={image.url}
-                  alt={`Preview of ${image.name}`}
-                  className="ph-no-capture h-24 w-full min-w-0 rounded border border-border-default bg-subtle object-contain sm:w-36"
+                <canvas
+                  ref={previewCanvasRef}
+                  role="img"
+                  aria-label={`Preview of ${image.name}`}
+                  className="ph-no-capture h-auto max-h-24 w-auto max-w-full min-w-0 rounded border border-border-default bg-subtle object-contain"
                   data-ph-no-capture
                 />
                 <div className="min-w-0 flex-1">

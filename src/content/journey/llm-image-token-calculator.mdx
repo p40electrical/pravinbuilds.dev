@@ -1,13 +1,12 @@
 ---
-title: "Tool #28 / 100: LLM Image Token Calculator"
-description: "Ship log for Tool #28: exact image token math for Claude, GPT, and Gemini, a screenshot vs. text comparison, and a local 1,568px PNG downsampler."
+title: "LLM Image Token Calculator"
+description: "Ship log: exact image token math for Claude, GPT, and Gemini, a screenshot vs. text comparison, and a local 1,568px PNG downsampler."
 pubDate: 2026-12-18
 author: aarav-mehta
-toolNumber: 28
 relatedTools: ["llm-image-token-calculator", "prompt-bloat-checker", "prompt-injection-highlighter"]
 ---
 
-Tool #28 is live: [LLM Image Token Calculator](/tools/llm-image-token-calculator/).
+The LLM Image Token Calculator is live: [LLM Image Token Calculator](/tools/llm-image-token-calculator/).
 
 The seed came from Jon Udell's December 16 post about screenshots and token budgets. The post argued that screenshots are cheap and that base64 does not inflate their token cost. Both claims are right, but "cheap" is not one number. The same 1920 × 1080 screenshot costs 1,560 tokens on Claude standard, 2,691 on Claude 4.7+, 2,448 on GPT-6 Astra, 1,105 on GPT-4o, and 1,120 on Gemini 3. So the tool shows every model at once, compares the image with pasted text, and exports a 1,568 px PNG to show what resizing actually saves.
 
@@ -36,6 +35,6 @@ The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests,
 
 ## Progress
 
-28 of 100 tools shipped, each with a companion guide and a build log.
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
 
 Companion guide: [Screenshot vs. Text Token Budget: Exact Image Token Math for Claude, GPT, and Gemini](/blog/screenshot-vs-text-token-budget-claude-gpt-gemini/).
