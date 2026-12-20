@@ -1,13 +1,12 @@
 ---
-title: "Tool #30 / 100: Keyboard Shortcut & IME Layout Tester"
-description: "Ship log for Tool #30: a browser keyboard event inspector and layout auditor that generates aria-keyshortcuts and TanStack Hotkeys v1 snippets."
+title: "Keyboard Shortcut & IME Layout Tester"
+description: "Ship log: a browser keyboard event inspector and layout auditor that generates aria-keyshortcuts and TanStack Hotkeys v1 snippets."
 pubDate: 2026-12-19
 author: kabir-nair
-toolNumber: 30
 relatedTools: ["keyboard-shortcut-ime-tester", "web-install-snippet-gen", "cors-preflight-tester"]
 ---
 
-Tool #30 is live: [Keyboard Shortcut & IME Layout Tester](/tools/keyboard-shortcut-ime-tester/).
+The Keyboard Shortcut & IME Layout Tester is live: [Keyboard Shortcut & IME Layout Tester](/tools/keyboard-shortcut-ime-tester/).
 
 The seed came from TanStack Hotkeys v1: inspect keyboard shortcuts across international layouts and IME conflicts, then generate `aria-keyshortcuts` and TanStack Hotkeys v1 snippets. A web shortcut that works in a US QWERTY browser can fail on AZERTY, QWERTZ, Dvorak, Cyrillic, or Korean IME, or collide with Windows AltGr and macOS Option characters. The tool turns that audit into a live keydown inspector, a six-layout matrix, deterministic line and column errors, and copyable snippets.
 
@@ -29,10 +28,10 @@ A second small trap was Shift+symbol notation. `Shift+/` is how many codebases d
 
 ## Verification
 
-The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP adapter tests, the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and the filtered Playwright smoke test for `/tools/keyboard-shortcut-ime-tester/`. I did not visually inspect the rendered page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane and a horizontally scrollable matrix table.
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP adapter tests, the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and Playwright route and tool smoke tests at desktop and 375px widths. I did not visually inspect the rendered page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane and a horizontally scrollable matrix table.
 
 ## Progress
 
-30 of 100 tools shipped, each with a companion guide and a build log.
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
 
 Companion guide: [International Keyboard Shortcut Tester: Fixing AZERTY, IME, and WCAG 2.1.4 Key Conflicts on the Web](/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/).
