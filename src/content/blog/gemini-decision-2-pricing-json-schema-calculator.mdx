@@ -1,0 +1,160 @@
+---
+title: "Gemini Decision 2 Pricing & JSON Schema Builder: Decision Models vs Standard LLMs"
+description: "Compare Gemini Decision 2, Nemotron 3.5 Decision 8B, and OpenRouter decision model pricing, then build the JSON schema and cost estimate."
+pubDate: 2026-12-18
+author: ananya-iyer
+relatedTools: ["decision-model-schema-cost-calc", "json-formatter", "json-to-zod"]
+tags: ["decision-models", "gemini-decision-2", "openrouter", "json-schema", "llm-routing"]
+howToSteps:
+  - "Write a JSON spec with a shared state string and a questions map using noul, choice, and score questions."
+  - "Paste the spec into the Decision Model Schema & Cost Calculator and choose Gemini Decision 2 or an OpenRouter decision model."
+  - "Copy the ready-to-send request JSON for the Gemini Decisions API or OpenRouter Decisions API."
+  - "Copy the draft 2020-12 answer JSON Schema to validate typed answers in application code."
+  - "Set calls per day and an output-token allowance for the standard LLM baseline, then read the per-call and monthly cost comparison."
+faqs:
+  - question: "How much does Gemini Decision 2 cost per call compared with a standard LLM?"
+    answer: "Gemini Decision 2 costs $0.10 per 1M input tokens and $0 for output tokens. A 1,000-token request costs about $0.0001 per call, or $30 per month at 10,000 calls per day. A standard LLM such as Gemini 3.1 Flash Lite at the same input plus 80 output tokens costs about $0.00037 per call, or $111 per month."
+  - question: "What is the difference between a noul, choice, and score question?"
+    answer: "A noul question returns a probability from 0 to 1 that a statement is true. A choice question returns the winning option, per-option probabilities, and confidence for 2 to 255 named options. A score question returns an expected score across 2 to 255 ordered rubric levels with per-level probabilities and confidence."
+  - question: "Can a standard LLM replace a decision model for agent routing?"
+    answer: "A standard LLM still fits open-ended planning, free-text generation, and tool calls that need prose. A decision model fits closed routing decisions with a fixed answer set, where the router needs a typed value and a calibrated probability instead of a parsed reply. Many agents keep one LLM for generation and move routing, tool selection, and policy checks to a decision model."
+  - question: "Which request field differs between the Gemini and OpenRouter Decisions APIs?"
+    answer: "Gemini uses input for the shared state, while OpenRouter uses state, and both use a questions map. For noul criteria, Gemini names the keys true_description and false_description, while OpenRouter uses true and false. The schema builder normalizes both shapes so the same spec produces a valid request for either endpoint."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A decision model answers fixed questions with probabilities instead of writing text. That makes agent routing cheaper and easier to validate than prompting an LLM and parsing its reply. Gemini Decision 2, Nemotron 3.5 Decision 8B, and OpenRouter's decision models all return typed answers, and their pricing is mostly input-only.
+
+> A decision model scores typed questions (yes/no `noul`, `choice`, and `score` rubric) in one forward pass and returns probabilities with zero output tokens. The [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/) runs in your browser tab, builds a ready-to-send request for the Gemini or OpenRouter Decisions API, emits a draft 2020-12 JSON Schema for the answers, and estimates per-call and monthly cost against standard LLM baselines.
+
+<ToolCallout slug="decision-model-schema-cost-calc" />
+
+## Decision model comparison table (December 2026)
+
+Prices below were checked on 2026-12-18 on the Gemini API model page and OpenRouter model listings. Decision models bill input tokens only; output tokens are free because no text is generated.
+
+| Model | Delivery | Input per 1M tokens | Output per 1M tokens | Context | Inputs | Key limit |
+| --- | --- | --- | --- | --- | --- | --- |
+| Gemini Decision 2 (`gemini-decision-2`) | Gemini Decisions API, OpenRouter | $0.10 | $0 | 262,144 tokens | Text, image, audio, video, PDF | Up to 1,000 questions per request |
+| Gemini Decision 1 (`gemini-decision-1`) | Gemini Decisions API, OpenRouter | $0.10 | $0 | 262,144 tokens | Text, image, audio, video, PDF | Up to 1,000 questions per request |
+| Nemotron 3.5 Decision 8B (`nvidia/nemotron-3.5-decision-8b`) | OpenRouter (DeepInfra), open weights | $0.042 | $0 | 131,072 tokens | Text, JSON | Text-only state |
+| Jev 1.14 (`typesafe/jev-1.14`) | OpenRouter, TypeSafe | $0.042 | $0 | 262,144 tokens | Text, image | Text and image state |
+| Microsoft-Decision-1.1 (`microsoft/microsoft-decision-1.1`) | OpenRouter, Azure / Microsoft Foundry | $0.042 | $0 | 32,768 tokens | Text, image | Tightest context of the set |
+| Gemini 3.1 Flash Lite (standard LLM baseline) | OpenRouter | $0.25 | $1.50 | ~1M tokens | Multimodal | Pay per output token too |
+
+Gemini Decision 2 replaced Gemini Decision 1 on December 15, 2026 at the same price, with a higher Artificial Analysis Decision Index (79 vs 66) and lower latency (120–170 ms end-to-end per Google). The shared input is billed once per request, and each question adds tokens for its own instructions, criteria, and formatting. Google reports that more than 30 billion decisions were scored through the API in its first month.
+
+One caveat matters for routing thresholds: Google describes Gemini Decision 2 probabilities as calibrated, while NVIDIA states that Nemotron confidence is not a calibrated probability of correctness. Do not copy a threshold tuned on one model to another without re-testing it.
+
+## Worked cost example: 1,000 input tokens, 10,000 calls per day
+
+Take a routing request with a 1,000-token shared state and three questions, run 10,000 times per day (300,000 calls in a 30-day month). For standard LLMs, assume an 80-token JSON reply per call.
+
+| Model | Cost per call | Per 1,000 calls | Per month (300k calls) | vs Gemini 3.1 Flash Lite |
+| --- | --- | --- | --- | --- |
+| Gemini Decision 2 | $0.0001 | $0.10 | $30.00 | 73.0% cheaper |
+| Nemotron 3.5 Decision 8B | $0.000042 | $0.042 | $12.60 | 88.6% cheaper |
+| Microsoft-Decision-1.1 | $0.000042 | $0.042 | $12.60 | 88.6% cheaper |
+| Gemini 3.1 Flash Lite (standard LLM) | $0.00037 | $0.37 | $111.00 | baseline |
+| Gemini 3.5 Flash (standard LLM) | $0.00222 | $2.22 | $666.00 | 6× more expensive |
+
+The decision model wins because routing has a closed answer set. You pay for reading the state once, and the reply costs nothing per token. A standard LLM pays for input and output, and long JSON replies or reasoning tokens push the bill higher. The gap widens as the shared state grows, because every model reads it once while each question adds only its own instructions and criteria.
+
+To check the exact number for your own spec, open the [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/) and set the model, calls per day, and measured input tokens. Token counts in the tool are heuristic estimates (UTF-8 bytes divided by 4, plus 8 tokens per question and 16 for the envelope), so paste a measured count when you have one.
+
+## Request JSON and answer JSON Schema
+
+The builder accepts one small spec and emits both the provider request and a JSON Schema for the answers. Here is the spec used by the Load Example button:
+
+```json
+{
+  "state": "The blue mug I ordered on Monday arrived cracked on Wednesday. I want a replacement sent this week.",
+  "questions": {
+    "is_damaged": {
+      "type": "noul",
+      "instructions": "Did the item arrive damaged?",
+      "criteria": {
+        "true_description": "The customer says the item arrived cracked, broken, or defective.",
+        "false_description": "The customer reports a non-damage issue such as a late delivery or wrong color."
+      }
+    },
+    "queue": {
+      "type": "choice",
+      "instructions": "Which support queue should handle this message?",
+      "criteria": {
+        "billing": "Payment, invoice, or refund questions.",
+        "replacements": "Damaged, missing, or wrong items.",
+        "general": "Product questions and account updates."
+      }
+    },
+    "urgency": {
+      "type": "score",
+      "instructions": "How urgent is this customer issue?",
+      "criteria": [
+        "Low: general question or cosmetic issue.",
+        "Medium: normal workflow blocked but a workaround exists.",
+        "High: revenue or account access is blocked right now."
+      ]
+    }
+  }
+}
+```
+
+With the Gemini endpoint selected, the request uses `input` and keeps `true_description` / `false_description`:
+
+```json
+{
+  "model": "gemini-decision-2",
+  "input": "The blue mug I ordered on Monday arrived cracked on Wednesday. I want a replacement sent this week.",
+  "questions": {
+    "is_damaged": {
+      "type": "noul",
+      "instructions": "Did the item arrive damaged?",
+      "criteria": {
+        "true_description": "The customer says the item arrived cracked, broken, or defective.",
+        "false_description": "The customer reports a non-damage issue such as a late delivery or wrong color."
+      }
+    }
+  }
+}
+```
+
+The Answer schema tab turns the same questions into a draft 2020-12 contract where `answers.is_damaged.noul` is a number from 0 to 1, `answers.queue.choice` is an enum of the three option keys, and `answers.urgency.score` ranges from 0 to 2. Validate model responses against that schema before a router threshold reads them, then pretty-print or minify the schema with the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Three edge cases that break naive cost estimates
+
+### 1. Sending the same state to ten prompts instead of one request
+
+If you ask ten policy questions with ten separate LLM calls, you pay to read the shared state ten times. In a Decisions request, all questions run against one shared state and each question adds only its instructions, criteria, and a small formatting overhead. The calculator models that split explicitly: state tokens once, plus per-question tokens, plus 16 envelope tokens. It also caps a request at 1,000 questions, matching the Gemini Decisions API limit.
+
+### 2. Endpoint field names and noul criteria keys differ
+
+Gemini requests use `input` for the shared state; OpenRouter requests use `state`. For `noul` criteria, Gemini documents `true_description` and `false_description`, while the OpenRouter schema uses `true` and `false`. Pasting a Gemini request body into OpenRouter (or the reverse) either fails validation or silently drops the criteria descriptions. The tool maps both fields from the same spec and warns when you pick an endpoint that does not serve the selected model.
+
+### 3. Context windows are not equal across decision models
+
+Gemini Decision 2 and Jev 1.14 accept 262,144-token inputs, Nemotron 3.5 Decision 8B accepts 131,072, and Microsoft-Decision-1.1 stops at 32,768 even though it costs the same $0.042 per 1M tokens. A long support thread or PDF can fit one model and fail another. The tool blocks requests estimated above the selected model's context limit and warns when a spec uses 80% or more of the window.
+
+## Decision model or standard LLM for agent routing?
+
+Decision models cannot generate text, call functions, or browse, so they do not replace the main model in an agent loop. They replace the prompt-and-parse step for closed decisions: which sub-agent takes a ticket, whether a tool call is safe to run, whether a request needs a bigger model, and which queue owns a message. A standard LLM remains the right choice when the answer is free-form, when no fixed option list exists, or when the output drives tool calls directly.
+
+A practical split is one standard LLM for generation plus decision-model calls for routing and guardrails. If you also generate schemas from captured JSON payloads, pair this guide with [auto-generating strict Zod schemas from JSON](/blog/auto-generate-strict-zod-schemas-from-json/) and browse more LLM utilities in the [API tools category](/tools/category/api/).
+
+## Frequently asked questions
+
+### How much does Gemini Decision 2 cost per call compared with a standard LLM?
+
+Gemini Decision 2 costs $0.10 per 1M input tokens and $0 for output tokens. A 1,000-token request costs about $0.0001 per call, or $30 per month at 10,000 calls per day. Gemini 3.1 Flash Lite costs about $0.00037 per call at the same input plus 80 output tokens, or $111 per month.
+
+### What is the difference between a noul, choice, and score question?
+
+`noul` returns a probability from 0 to 1 that a statement is true. `choice` returns the winning option, per-option probabilities, and confidence for 2 to 255 named options. `score` returns an expected score across 2 to 255 ordered rubric levels with per-level probabilities and confidence.
+
+### Can a standard LLM replace a decision model for agent routing?
+
+A standard LLM still fits open-ended planning, free-text generation, and tool calls that need prose. A decision model fits closed routing decisions with a fixed answer set, where the router needs a typed value and a probability instead of a parsed reply. Many agents keep one LLM for generation and move routing and policy checks to a decision model.
+
+### Which request field differs between the Gemini and OpenRouter Decisions APIs?
+
+Gemini uses `input` for the shared state and OpenRouter uses `state`; both use a `questions` map. For `noul` criteria, Gemini names the keys `true_description` and `false_description`, while OpenRouter uses `true` and `false`. The schema builder normalizes both shapes from one spec.

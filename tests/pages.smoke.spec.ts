@@ -1,141 +1,67 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 async function waitForHydration(page: Page) {
   await page.waitForFunction(() => document.querySelector("astro-island[ssr]") === null);
 }
 
+function discoverContentRoutes(dir: string, urlPrefix: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.(?:md|mdx)$/.test(entry.name))
+    .map((entry) => `${urlPrefix}${entry.name.replace(/\.(?:md|mdx)$/, "")}/`)
+    .sort();
+}
+
+function discoverToolAndCategoryRoutes(): { toolRoutes: string[]; categoryRoutes: string[] } {
+  const toolsRoot = path.resolve("src/tools");
+  const toolRoutes: string[] = [];
+  const categories = new Set<string>();
+
+  for (const entry of fs.readdirSync(toolsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const metaPath = path.join(toolsRoot, entry.name, "meta.ts");
+    if (!fs.existsSync(metaPath)) continue;
+
+    toolRoutes.push(`/tools/${entry.name}/`);
+    const metaSource = fs.readFileSync(metaPath, "utf8");
+    const categoryMatch = metaSource.match(/^\s*category\s*:\s*["']([^"']+)["']/m);
+    if (!categoryMatch) {
+      throw new Error(
+        `Could not determine category from ${path.relative(process.cwd(), metaPath)}`,
+      );
+    }
+    categories.add(categoryMatch[1]);
+  }
+
+  return {
+    toolRoutes: toolRoutes.sort(),
+    categoryRoutes: [...categories].sort().map((category) => `/tools/category/${category}/`),
+  };
+}
+
+const { toolRoutes, categoryRoutes } = discoverToolAndCategoryRoutes();
+const blogRoutes = discoverContentRoutes(path.resolve("src/content/blog"), "/blog/");
+const journeyRoutes = discoverContentRoutes(path.resolve("src/content/journey"), "/journey/");
+
 const routes = [
-  "/",
-  "/tools/",
-  "/tools/category/developer/",
-  "/tools/category/api/",
-  "/tools/category/data/",
-  "/tools/category/frontend/",
-  "/tools/category/seo/",
-  "/tools/dark-traffic-link-builder/",
-  "/tools/curl-to-javascript-fetch/",
-  "/tools/har-to-curl/",
-  "/tools/json-to-openapi/",
-  "/tools/webhook-hmac-verifier/",
-  "/tools/graphql-query-inspector/",
-  "/tools/postman-to-http/",
-  "/tools/postmortem-to-eval-jsonl/",
-  "/tools/cache-control-parser/",
-  "/tools/rfc9457-error-builder/",
-  "/tools/json-api-diff-ignore-keys/",
-  "/tools/json-to-zod/",
-  "/tools/json-schema-to-ts/",
-  "/tools/nested-json-to-csv/",
-  "/tools/csv-to-sql-insert/",
-  "/tools/ndjson-to-json/",
-  "/tools/proto-to-json-sample/",
-  "/tools/yaml-frontmatter-to-json/",
-  "/tools/web-install-snippet-gen/",
-  "/tools/terraform-lockfile-verifier/",
-  "/tools/tailscale-agent-acl-generator/",
-  "/tools/keyboard-shortcut-ime-tester/",
-  "/tools/prompt-bloat-checker/",
-  "/tools/factory-yaml-builder/",
-  "/tools/skill-md-auditor/",
-  "/tools/pan-pii-redactor/",
-  "/tools/date-to-temporal-converter/",
-  "/tools/prompt-injection-highlighter/",
-  "/blog/",
-  "/blog/format-and-validate-json-safely/",
-  "/blog/convert-curl-to-fetch-without-leaking-auth-tokens/",
-  "/blog/export-chrome-har-and-replay-with-curl/",
-  "/blog/reverse-engineer-legacy-rest-api-openapi-3-1/",
-  "/blog/openapi-3-0-vs-3-1-nullable/",
-  "/blog/document-third-party-webhooks-openapi/",
-  "/blog/webhook-hmac-verification-fails-raw-body/",
-  "/blog/timing-safe-hmac-verification-node-java/",
-  "/blog/test-signed-webhooks-locally/",
-  "/blog/pretty-print-minified-graphql-queries-from-network-logs/",
-  "/blog/debug-graphql-variable-type-mismatches/",
-  "/blog/graphql-ast-nodes-linting-cost-analysis/",
-  "/blog/migrate-postman-to-vscode-http-files/",
-  "/blog/rest-client-environments-and-secrets/",
-  "/blog/plain-text-http-files-vs-postman/",
-  "/blog/stale-while-revalidate-vs-must-revalidate/",
-  "/blog/best-cache-control-headers-for-spa-html-json/",
-  "/blog/cloudflare-cache-miss-conflicting-cache-control/",
-  "/blog/rfc-9457-problem-details-rest-api-errors/",
-  "/blog/rfc-9457-validation-errors-extension-members/",
-  "/blog/rfc-9457-spring-boot-express-problem-detail/",
-  "/blog/regression-test-rest-api-ignore-timestamps/",
-  "/blog/detect-silent-breaking-changes-json-api/",
-  "/blog/compare-staging-production-json-payloads/",
-  "/blog/auto-generate-strict-zod-schemas-from-json/",
-  "/blog/runtime-api-validation-react-vite-zod/",
-  "/blog/zod-vs-typescript-interfaces-runtime-safety/",
-  "/blog/sync-json-schema-to-typescript-types/",
-  "/blog/json-schema-oneof-to-typescript-union/",
-  "/blog/json-schema-2020-12-typescript-guide/",
-  "/blog/flatten-nested-json-to-excel-csv/",
-  "/blog/excel-csv-utf8-bom-leading-zeros/",
-  "/blog/stripe-shopify-json-to-csv-workflow/",
-  "/blog/csv-to-postgres-multi-row-insert/",
-  "/blog/sql-insert-batch-size-limits/",
-  "/blog/escape-csv-values-for-sql-insert/",
-  "/blog/what-is-ndjson-json-lines-vs-json-array/",
-  "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
-  "/blog/fix-unexpected-token-json-parse-ndjson/",
-  "/blog/generate-sample-json-from-proto-files/",
-  "/blog/proto3-json-mapping-timestamps-enums-int64/",
-  "/blog/test-grpc-services-postman-grpcurl-json/",
-  "/blog/audit-astro-hugo-frontmatter-json/",
-  "/blog/frontmatter-search-index-json/",
-  "/blog/yaml-frontmatter-syntax-traps/",
-  "/blog/navigator-install-web-install-api-snippet-generator/",
-  "/blog/audit-cursorrules-token-bloat-cli/",
-  "/blog/open-factory-spec-factory-yaml-guide/",
-  "/blog/how-to-audit-skill-md-files-before-running/",
-  "/blog/convert-incident-postmortems-to-ai-agent-evals/",
-  "/blog/redact-pan-numbers-in-excel-csv/",
-  "/blog/migrate-javascript-date-to-temporal-api/",
-  "/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/",
-  "/blog/detect-hidden-prompt-injection-webpage-html/",
-  "/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/",
-  "/journey/",
-  "/journey/tool-01-json-formatter/",
-  "/journey/tool-02-curl-to-fetch/",
-  "/journey/tool-03-har-to-curl/",
-  "/journey/tool-04-json-to-openapi/",
-  "/journey/tool-07-webhook-hmac-verifier/",
-  "/journey/tool-05-cors-preflight-tester/",
-  "/journey/tool-06-graphql-query-inspector/",
-  "/journey/tool-08-postman-to-http/",
-  "/journey/tool-09-cache-control-parser/",
-  "/journey/tool-10-rfc9457-error-builder/",
-  "/journey/tool-11-json-api-diff-ignore-keys/",
-  "/journey/tool-12-json-to-zod/",
-  "/journey/tool-13-json-schema-to-ts/",
-  "/journey/tool-14-nested-json-to-csv/",
-  "/journey/tool-15-csv-to-sql-insert/",
-  "/journey/tool-16-ndjson-to-json/",
-  "/journey/tool-17-proto-to-json-sample/",
-  "/journey/tool-18-yaml-frontmatter-to-json/",
-  "/journey/tool-22-web-install-snippet-gen/",
-  "/journey/tool-23-terraform-lockfile-verifier/",
-  "/blog/verify-terraform-lock-hcl-provider-hashes-cutoff-date/",
-  "/blog/tailscale-acl-policy-generator-ai-agents-tag/",
-  "/journey/tool-29-tailscale-agent-acl-generator/",
-  "/journey/tool-21-prompt-bloat-checker/",
-  "/journey/tool-20-factory-yaml-builder/",
-  "/journey/tool-19-skill-md-auditor/",
-  "/journey/tool-28-postmortem-to-eval-jsonl/",
-  "/journey/tool-27-pan-pii-redactor/",
-  "/journey/tool-26-date-to-temporal-converter/",
-  "/journey/tool-25-dark-traffic-link-builder/",
-  "/journey/tool-24-prompt-injection-highlighter/",
-  "/journey/tool-30-keyboard-shortcut-ime-tester/",
+  ...new Set([
+    "/",
+    "/tools/",
+    ...categoryRoutes,
+    ...toolRoutes,
+    "/blog/",
+    ...blogRoutes,
+    "/journey/",
+    ...journeyRoutes,
+  ]),
 ];
 
 if (!process.env.TOOLS_FILTER?.trim()) {
   for (const route of routes) {
-    test(`route ${route} renders with visible heading and zero console errors`, async ({
-      page,
-    }) => {
+    test(`route ${route} renders cleanly and fits 375px mobile`, async ({ page }) => {
       const consoleErrors: string[] = [];
       page.on("pageerror", (err) => consoleErrors.push(err.message));
       page.on("console", (msg) => {
@@ -147,6 +73,12 @@ if (!process.env.TOOLS_FILTER?.trim()) {
       await expect(page.locator("h1")).toHaveCount(1);
       await expect(page.locator("h1")).toBeVisible();
       expect(consoleErrors).toEqual([]);
+
+      await page.setViewportSize({ width: 375, height: 812 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      );
+      expect(overflow).toBe(false);
     });
   }
 
@@ -159,101 +91,6 @@ if (!process.env.TOOLS_FILTER?.trim()) {
         return footer ? Math.round(footer.getBoundingClientRect().bottom) : 0;
       });
       expect(footerBottom).toBeGreaterThanOrEqual(800);
-    }
-  });
-
-  test("mobile 375px layout has no horizontal overflow", async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 812 });
-    for (const route of [
-      "/",
-      "/tools/json-formatter/",
-      "/tools/har-to-curl/",
-      "/tools/json-to-openapi/",
-      "/tools/webhook-hmac-verifier/",
-      "/tools/graphql-query-inspector/",
-      "/tools/postman-to-http/",
-      "/tools/postmortem-to-eval-jsonl/",
-      "/tools/cache-control-parser/",
-      "/tools/rfc9457-error-builder/",
-      "/tools/json-api-diff-ignore-keys/",
-      "/tools/json-to-zod/",
-      "/tools/json-schema-to-ts/",
-      "/tools/nested-json-to-csv/",
-      "/tools/proto-to-json-sample/",
-      "/tools/category/data/",
-      "/tools/category/frontend/",
-      "/tools/category/seo/",
-      "/tools/dark-traffic-link-builder/",
-      "/tools/csv-to-sql-insert/",
-      "/tools/ndjson-to-json/",
-      "/tools/yaml-frontmatter-to-json/",
-      "/tools/web-install-snippet-gen/",
-      "/tools/terraform-lockfile-verifier/",
-      "/tools/tailscale-agent-acl-generator/",
-      "/tools/prompt-bloat-checker/",
-      "/tools/postmortem-to-eval-jsonl/",
-      "/tools/factory-yaml-builder/",
-      "/tools/skill-md-auditor/",
-      "/tools/pan-pii-redactor/",
-      "/tools/date-to-temporal-converter/",
-      "/blog/export-chrome-har-and-replay-with-curl/",
-      "/blog/compare-staging-production-json-payloads/",
-      "/blog/migrate-postman-to-vscode-http-files/",
-      "/blog/auto-generate-strict-zod-schemas-from-json/",
-      "/blog/runtime-api-validation-react-vite-zod/",
-      "/blog/zod-vs-typescript-interfaces-runtime-safety/",
-      "/blog/sync-json-schema-to-typescript-types/",
-      "/blog/json-schema-oneof-to-typescript-union/",
-      "/blog/json-schema-2020-12-typescript-guide/",
-      "/blog/flatten-nested-json-to-excel-csv/",
-      "/blog/excel-csv-utf8-bom-leading-zeros/",
-      "/blog/stripe-shopify-json-to-csv-workflow/",
-      "/blog/csv-to-postgres-multi-row-insert/",
-      "/blog/sql-insert-batch-size-limits/",
-      "/blog/escape-csv-values-for-sql-insert/",
-      "/blog/what-is-ndjson-json-lines-vs-json-array/",
-      "/blog/convert-bigquery-elastic-ndjson-to-json-array/",
-      "/blog/fix-unexpected-token-json-parse-ndjson/",
-      "/journey/tool-15-csv-to-sql-insert/",
-      "/journey/tool-16-ndjson-to-json/",
-      "/blog/generate-sample-json-from-proto-files/",
-      "/blog/proto3-json-mapping-timestamps-enums-int64/",
-      "/blog/test-grpc-services-postman-grpcurl-json/",
-      "/blog/audit-astro-hugo-frontmatter-json/",
-      "/blog/frontmatter-search-index-json/",
-      "/blog/yaml-frontmatter-syntax-traps/",
-      "/blog/navigator-install-web-install-api-snippet-generator/",
-      "/blog/verify-terraform-lock-hcl-provider-hashes-cutoff-date/",
-      "/journey/tool-18-yaml-frontmatter-to-json/",
-      "/journey/tool-22-web-install-snippet-gen/",
-      "/journey/tool-23-terraform-lockfile-verifier/",
-      "/blog/tailscale-acl-policy-generator-ai-agents-tag/",
-      "/journey/tool-29-tailscale-agent-acl-generator/",
-      "/blog/how-to-audit-skill-md-files-before-running/",
-      "/blog/audit-cursorrules-token-bloat-cli/",
-      "/journey/tool-21-prompt-bloat-checker/",
-      "/journey/tool-20-factory-yaml-builder/",
-      "/journey/tool-19-skill-md-auditor/",
-      "/blog/convert-incident-postmortems-to-ai-agent-evals/",
-      "/journey/tool-28-postmortem-to-eval-jsonl/",
-      "/blog/redact-pan-numbers-in-excel-csv/",
-      "/journey/tool-27-pan-pii-redactor/",
-      "/blog/migrate-javascript-date-to-temporal-api/",
-      "/journey/tool-26-date-to-temporal-converter/",
-      "/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/",
-      "/journey/tool-25-dark-traffic-link-builder/",
-      "/tools/prompt-injection-highlighter/",
-      "/blog/detect-hidden-prompt-injection-webpage-html/",
-      "/journey/tool-24-prompt-injection-highlighter/",
-      "/tools/keyboard-shortcut-ime-tester/",
-      "/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/",
-      "/journey/tool-30-keyboard-shortcut-ime-tester/",
-    ]) {
-      await page.goto(route);
-      const overflow = await page.evaluate(
-        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-      );
-      expect(overflow).toBe(false);
     }
   });
 

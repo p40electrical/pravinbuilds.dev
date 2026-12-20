@@ -1,0 +1,139 @@
+---
+title: "GitHub Pull Request Artifacts Are Here: How to Attach Interactive HTML Benchmark & Diff Reports to Any PR"
+description: "Build a self-contained HTML benchmark and diff report for a GitHub PR artifact, then publish it with gh pr-artifact or the REST API."
+pubDate: 2026-12-17
+author: ananya-iyer
+relatedTools: ["github-pr-artifacts-report-builder"]
+tags: ["github", "pull-request", "benchmarks", "devops"]
+howToSteps:
+  - "Collect benchmark runs as JSON or CSV and capture a unified diff from git diff or diff -u."
+  - "Set the report title, artifact file name, repository, PR number, optional commit SHA, labels, and regression threshold."
+  - "Copy or download the self-contained HTML file under the artifact file name."
+  - "Publish the file with gh pr-artifact or the REST API and confirm it appears on the pull request Artifacts tab."
+faqs:
+  - question: "What are GitHub pull request artifacts?"
+    answer: "Pull request artifacts are files attached to a pull request and shown on its Artifacts tab. A PR can carry Markdown or self-contained HTML attachments, and HTML artifacts can include inline CSS and JavaScript. Each artifact can be tied to a commit, so reviewers see the evidence for the exact revision under review. The feature is in public preview on GitHub.com as of December 2026."
+  - question: "How do I publish a self-contained HTML report as a PR artifact?"
+    answer: "With the gh CLI, install the extension with gh extension install github/gh-pr-artifact and run gh pr-artifact publish <pr> --repo OWNER/REPO report.html. The .html extension makes GitHub store the file as embedded_html. With REST, send a PUT request to the pull request artifacts endpoint with type embedded_html and the HTML in body. The artifact type is immutable after creation."
+  - question: "Why does GitHub return 422 for my artifact file name?"
+    answer: "GitHub artifact identifiers can be up to 231 characters, may contain only letters, numbers, combining marks, spaces, periods, hyphens, and underscores, must start and end with a letter, number, or combining mark, and cannot be digits only. This builder checks those rules for the base name and keeps it to 226 characters so the .html suffix still fits."
+  - question: "Does the generated HTML report load anything from the network?"
+    answer: "No. The report has inline CSS and a static inline script only, with no external fonts, scripts, images, or analytics. All benchmark names, diff paths, and diff lines are HTML-escaped before they are written into the page, so a patch containing script tags cannot inject code into the report."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+GitHub pull request artifacts attach Markdown or self-contained HTML reports to a PR's Artifacts tab. This tool builds an interactive benchmark and unified diff report in your browser without uploading code or metrics, then gives you gh and REST publish commands. Use it when reviewers need performance and diff evidence on the exact commit under review.
+
+<ToolCallout slug="github-pr-artifacts-report-builder" />
+
+## What GitHub pull request artifacts are
+
+GitHub launched Pull Request Artifacts in public preview on GitHub.com on December 15, 2026. An artifact is a file stored with a pull request and shown on its new Artifacts tab. Reviewers open it without downloading a CI log or leaving the PR page.
+
+The format matters:
+
+- **Markdown artifacts** render as formatted notes, tables, and images on the Artifacts tab.
+- **Self-contained HTML artifacts** render as a page, including inline CSS and JavaScript, so a report can be interactive with filters and theme toggles.
+- **Commit association.** An artifact can be tied to a specific commit, so you can tell which revision the numbers describe. The CLI and REST API both accept a commit SHA.
+- **The artifact type is immutable.** The REST API stores a new artifact as `generic` or `embedded_html`, and that type cannot change later.
+- **Feature preview.** To turn the feature on for your account, open your profile picture menu, choose Feature preview, find Pull Request Artifacts, and enable it. The `github/pr-artifacts-getting-started` repository has working examples.
+
+Two rules catch people early. Artifact identifiers can be up to 231 characters, may only use letters, numbers, combining marks, spaces, periods, hyphens, and underscores, must start and end with a letter, number, or combining mark, and cannot be digits only. And reading artifacts requires authentication even on public repositories, so scripts need a token on `GET` requests as well as writes.
+
+## Markdown or HTML: which artifact fits
+
+| Option | Interactive | Lives on the PR | Size and format rules | Best for |
+| --- | --- | --- | --- | --- |
+| Markdown artifact | No | Yes, Artifacts tab | Renders as Markdown; attachments have their own file, image, and video limits | Short summaries, release notes, screenshots |
+| Self-contained HTML artifact | Yes, with inline CSS and JavaScript | Yes, Artifacts tab | One HTML file, stored as `embedded_html` | Benchmark tables, diff viewers, coverage reports, dashboards |
+| CI log or job summary | No | Job page, not the PR Artifacts tab | Log size and retention rules apply | Build output and test logs |
+| Comment with tables | No | Conversation tab | Comment length limits, noisy on every push | Quick human notes |
+| External dashboard link | Depends on the service | Link only | Needs access, can expire or change | Long-lived trends across many PRs |
+
+For a benchmark table and a unified diff, HTML wins because reviewers can filter metrics on the spot and hide context lines in a long patch. Markdown cannot run a filter script. An external dashboard adds a login and drifts away from the commit.
+
+## Build the benchmark and diff report
+
+The [PR Artifact Report Builder](/tools/github-pr-artifacts-report-builder/) turns two text inputs into one self-contained HTML file. Everything runs in your browser.
+
+1. **Benchmark runs.** Paste JSON, either an array of runs or an object with a `runs` array. Each run takes `name`, `baseline`, `head`, and optional `unit` and `higherIsBetter`. Aliases such as `before`, `after`, `metric`, and `higher_is_better` work too. A plain CSV or TSV with a header row is accepted as a fallback. Missing values become new, removed, or no-data rows instead of fake zeros.
+2. **Unified diff.** Paste output from `git diff`, `git diff base...head`, or `diff -u`. The parser reads multi-file diffs, added and deleted files, renames, binary markers, and hunk headers. Old and new line numbers come from the hunk counts.
+3. **Report settings.** Set the title, artifact file name, `owner/repo`, PR number, optional commit SHA, baseline and head labels, regression threshold, and theme. The builder validates the artifact name against GitHub's identifier rules before it generates a command that would fail with 422.
+4. **Download.** Click Save .html. The file is named exactly what the publish command expects.
+
+The sample data in the tool shows the result: five latency and throughput metrics against a 5% threshold classify as one regression, three improvements, and one unchanged metric. The three-file diff shows two added lines in a modified file, one removed line, a new nine-line file, and a deleted file. The whole report is **14,926 bytes (about 14.6 KB)**, with inline CSS and one static inline script. It loads no fonts, images, scripts, or analytics from the network.
+
+Inside the report, reviewers get a metric filter, a file path filter, a "Hide context lines" checkbox, and a theme button that cycles through auto, light, and dark. The default theme follows the browser's color scheme.
+
+## Publish it with the gh CLI or REST
+
+The builder prints both commands with your values filled in. The CLI path is two lines:
+
+```bash
+gh extension install github/gh-pr-artifact
+gh pr-artifact publish 482 --repo acme/checkout-api checkout-benchmark-report.html \
+  --commit 3f9c2a7e1b6d4c8f0a2e5d7b9c1f3e5a7b9d1c3f
+```
+
+The `.html` extension makes the extension publish the file as `embedded_html`. Leave out `--commit` and the artifact attaches to the PR head commit. Pass `--commit ''` to publish it without a commit association. Publishing again with the same file name updates the existing artifact. The extension also has `list`, `view`, `delete`, and `edit --restore-version` commands for managing artifacts later.
+
+The REST path uses the create or update artifact endpoint:
+
+```bash
+jq -n --rawfile body 'checkout-benchmark-report.html' \
+  --arg commit '3f9c2a7e1b6d4c8f0a2e5d7b9c1f3e5a7b9d1c3f' \
+  '{type:"embedded_html", body:$body, commit_oid:$commit}' > artifact.json
+
+curl -X PUT \
+  'https://api.github.com/repos/acme/checkout-api/pulls/482/artifacts/checkout-benchmark-report.html' \
+  -H 'Accept: application/vnd.github+json' \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H 'X-GitHub-Api-Version: 2026-03-10' \
+  -H 'Content-Type: application/json' \
+  --data @artifact.json
+rm -f artifact.json
+```
+
+`jq --rawfile` reads the HTML file as a string, so the JSON body escapes quotes and newlines for you. The endpoint returns 200 when it updates an artifact, 201 when it creates one, 409 on a conflict, 422 on a bad identifier or body, and 429 when you hit rate limits.
+
+In GitHub Actions, the job needs `contents: write` and `pull-requests: write` permissions to publish artifacts with `GITHUB_TOKEN`.
+
+## Three edge cases to plan for
+
+### 1. The identifier fails with 422
+
+The most common publish error is a bad file name. `2026-12-17.html` is digits and hyphens only, so the base name `2026-12-17` is digits and hyphens rather than digits only, but `20261217.html` is rejected. Names over 231 characters, names with slashes or colons, and names starting or ending with a period or hyphen also fail. The builder checks all of these rules on the base name and limits it to 226 characters so the `.html` suffix keeps the full identifier within 231 characters.
+
+### 2. The artifact shows data for the wrong commit
+
+By default, the CLI attaches the artifact to the PR head commit at publish time. If a CI job publishes on a pull request event, that head can already be stale. When you know the reviewed commit, pass its full 40- or 64-character lowercase hex SHA to `--commit` or `commit_oid`. For a merge queue or a report that summarizes several commits, publish without an association with `--commit ''`. Also remember that the type is immutable: to switch an artifact from `generic` to `embedded_html`, publish under a new identifier.
+
+### 3. The diff contains hostile text
+
+A review artifact renders untrusted content from a pull request. A patch can add a line containing `</script><script>alert(1)</script>`, and a benchmark name can hold HTML. The builder escapes every title, metric name, unit, file path, hunk header, and diff line before writing it into the page, and puts no user data inside the script tag. The report also enforces input caps: 300 benchmark runs, 150 diff files, 6,000 hunk lines, 200,000 benchmark characters, and 400,000 diff characters. Oversized inputs stop with an error that names the line instead of producing a truncated report that looks complete.
+
+## Frequently asked questions
+
+### What are GitHub pull request artifacts?
+
+Pull request artifacts are files attached to a pull request and shown on its Artifacts tab. A PR can carry Markdown or self-contained HTML attachments, and HTML artifacts can include inline CSS and JavaScript. Each artifact can be tied to a commit, so reviewers see the evidence for the exact revision under review. The feature is in public preview on GitHub.com as of December 2026.
+
+### How do I publish a self-contained HTML report as a PR artifact?
+
+With the gh CLI, install the extension with `gh extension install github/gh-pr-artifact` and run `gh pr-artifact publish <pr> --repo OWNER/REPO report.html`. The `.html` extension makes GitHub store the file as `embedded_html`. With REST, send a `PUT` request to the pull request artifacts endpoint with type `embedded_html` and the HTML in `body`. The artifact type is immutable after creation.
+
+### Why does GitHub return 422 for my artifact file name?
+
+GitHub artifact identifiers can be up to 231 characters, may contain only letters, numbers, combining marks, spaces, periods, hyphens, and underscores, must start and end with a letter, number, or combining mark, and cannot be digits only. This builder checks those rules for the base name and keeps it to 226 characters so the `.html` suffix still fits.
+
+### Does the generated HTML report load anything from the network?
+
+No. The report has inline CSS and a static inline script only, with no external fonts, scripts, images, or analytics. All benchmark names, diff paths, and diff lines are HTML-escaped before they are written into the page, so a patch containing script tags cannot inject code into the report.
+
+## Sources
+
+- [GitHub Changelog: Pull Request Artifacts public preview](https://blog.github.com/changelog/2026-12-15-pull-request-artifacts-public-preview/)
+- [GitHub Docs: Pull request artifacts reference](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
+- [GitHub Docs: Adding artifacts to a pull request](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/adding-artifacts-to-a-pull-request)
+- [gh-pr-artifact CLI extension](https://github.com/github/gh-pr-artifact)

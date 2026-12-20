@@ -1,6 +1,7 @@
 ---
 import { getCollection } from "astro:content";
 import BaseLayout from "@/layouts/BaseLayout.astro";
+import { assignJourneyNumbers } from "@/lib/journey";
 import { getRelatedTools, type ToolMeta } from "@/lib/tools-loader";
 
 interface Props {
@@ -20,6 +21,7 @@ const [allBlogs, allJourneys] = await Promise.all([
 const companionGuides = allBlogs
   .filter((post) => post.data.relatedTools.includes(tool.slug))
   .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
+const journeyNumbers = assignJourneyNumbers(allJourneys);
 const companionJourneys = allJourneys
   .filter((entry) => entry.data.relatedTools.includes(tool.slug))
   .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
@@ -123,7 +125,9 @@ const jsonLd = {
               class="rounded-lg border border-border-default bg-surface p-4 transition-colors hover:border-accent"
             >
               <div class="font-mono text-[11px] uppercase tracking-wider text-ink-muted">
-                {entry.data.toolNumber ? `Build Log · Tool #${entry.data.toolNumber}` : "Build Log"}
+                {journeyNumbers.get(entry.id)
+                  ? `Build Log · Tool #${journeyNumbers.get(entry.id)}`
+                  : "Build Log"}
               </div>
               <div class="mt-1 text-sm font-medium text-ink">{entry.data.title}</div>
               <p class="mt-1 text-xs text-ink-muted">{entry.data.description}</p>

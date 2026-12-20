@@ -35,7 +35,7 @@ description: Build a new self-contained browser utility tool in src/tools/<slug>
    - Use `lucide-react` icons only (`size={14}`–`16`, `strokeWidth={1.75}`), never emojis.
 
 ## Step 4: Author Decentralized Metadata (`meta.ts`)
-1. No route or registry edits are needed: `tools-loader.ts` and `ToolRunner.tsx` auto-discover `meta.ts` and `Tool.tsx`.
+1. No route or registry edits are needed: `tools-loader.ts` and `ToolRunner.tsx` auto-discover `meta.ts` and `Tool.tsx`, `scripts/generate-mcp-registry.mjs` generates the remote Worker registry from `src/tools/*/mcp.ts`, and `tests/pages.smoke.spec.ts` auto-discovers routes.
 2. Export `meta: ToolMeta` in `src/tools/<slug>/meta.ts` containing:
    - `slug`, `name` (keep concise so `ToolLayout.astro` stays `<= 65` chars), `category`, `tagline`, `description` (`<= 155` chars).
    - `execution` (`"local"` or `"server-assisted"`) and a truthful one-sentence `privacyNote`. This is the only privacy claim the site makes; never rely on a sitewide “100% client-side” claim. Default to `"local"`; if the tool sends input to a server, declare `"server-assisted"` and say what leaves the device.
@@ -47,7 +47,7 @@ description: Build a new self-contained browser utility tool in src/tools/<slug>
 ## Step 5: Companion Content & Verify Everything
 Ship the companion guide and journey log in the same change. Both set `author` to the writing agent's profile from `src/lib/authors.ts`; tool pages never display an author.
 - Include the new tool's `slug` in `relatedTools` on both the companion guide and journey log so `ToolLayout.astro` renders bidirectional links from `/tools/<slug>/` to its guides and build log.
-- Add the new trailing-slash routes (`/tools/<slug>/`, `/blog/<guide-slug>/`, `/journey/tool-NN-<slug>/`) to `tests/pages.smoke.spec.ts`; always end internal page URLs with `/` to match `trailingSlash: "always"` and Cloudflare Static Assets.
+- Name the journey log `src/content/journey/<slug>.mdx` (no `tool-NN-` prefix or hardcoded `toolNumber`; `src/lib/journey.ts` derives display numbers at build time) and keep trailing slashes on every internal page URL to match `trailingSlash: "always"` and Cloudflare Static Assets. Do not edit `tests/pages.smoke.spec.ts` or `workers/mcp-api/src/registry.ts`.
 Run (with `corepack pnpm` if `pnpm` is not globally on `PATH`):
 - `pnpm biome check --write .`
 - `pnpm typecheck`

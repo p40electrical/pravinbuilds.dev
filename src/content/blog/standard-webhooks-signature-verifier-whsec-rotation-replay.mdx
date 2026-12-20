@@ -1,0 +1,196 @@
+---
+title: "Standard Webhooks Explained: Verify whsec_ HMAC-SHA256 Signatures, Key Rotation, and Replay Windows"
+description: "Verify Standard Webhooks whsec_ HMAC-SHA256 signatures, handle multi-signature key rotation, raw-body JSON traps, and the 300-second replay window."
+pubDate: 2026-12-20
+author: kabir-nair
+relatedTools: ["standard-webhooks-tester", "webhook-hmac-verifier", "curl-to-javascript-fetch"]
+tags: ["webhooks", "hmac", "standard-webhooks", "security", "api"]
+howToSteps:
+  - "Copy the webhook-id, webhook-timestamp, webhook-signature headers and the raw request body from the failing delivery."
+  - "Open the Standard Webhooks Tester and paste the headers, raw body, and one or more whsec_ secrets, one per line."
+  - "Read the verdict to see which trusted key matched, whether the timestamp sits inside the 300-second window, and whether JSON re-serialization changed the signed bytes."
+  - "Copy the cURL replay command to reproduce the delivery against your local endpoint."
+faqs:
+  - question: "How do I verify a Standard Webhooks signature with a whsec_ secret?"
+    answer: "Strip the whsec_ prefix, Base64-decode the rest to get the raw HMAC key, then compute HMAC-SHA256 over the exact string webhook-id + '.' + webhook-timestamp + '.' + raw body. Base64-encode the digest and compare it in constant time with each v1,<signature> entry in webhook-signature, which are separated by spaces. Accept only when a signature matches and the timestamp is inside your replay window."
+  - question: "Why does my Standard Webhooks signature fail after JSON is parsed and re-serialized?"
+    answer: "The HMAC covers the raw request bytes. JSON.parse plus JSON.stringify removes whitespace, may reorder keys, and normalizes numbers such as 1.0, so the signed string changes and the digest no longer matches. Read the raw body as text or a Buffer before parsing, and check the raw-body panel for the first byte where a round-trip diverges."
+  - question: "How does multi-signature key rotation work in webhook-signature?"
+    answer: "During rotation the producer signs each delivery with both the current and the previous secret and sends both v1 signatures separated by a space. The consumer tries each signature against each trusted secret and accepts the webhook when any pair matches, so both sides can swap secrets at different times without dropped deliveries. This tester shows which key matched each signature; v2a asymmetric signatures are listed but not verified in the browser."
+  - question: "What is the 300-second replay window and why is webhook-timestamp rejected?"
+    answer: "Standard Webhooks recommends rejecting a delivery when webhook-timestamp is more than 300 seconds away from your server clock in either direction, and because the timestamp is part of the signed string an attacker cannot move it without breaking the HMAC. This tester checks the boundary exactly and can simulate a clock value so you can test stale and future timestamps. Use webhook-id as an idempotency key inside the window."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Standard Webhooks signs `webhook-id`, `webhook-timestamp`, and the raw request body with HMAC-SHA256 using a Base64 key stored behind a `whsec_` prefix. The `webhook-signature` header carries one or more space-delimited `v1,<base64>` signatures so providers can rotate secrets with zero downtime. The Standard Webhooks Tester verifies deliveries from OpenAI, Anthropic, Gemini, and other adopters locally with Web Crypto, shows which key matched, tests the 300-second replay window, and prints a cURL replay command.
+
+<ToolCallout slug="standard-webhooks-tester" />
+
+## What Standard Webhooks signs
+
+The [Standard Webhooks specification](https://github.com/standard-webhooks/standard-webhooks/blob/main/spec/standard-webhooks.md) defines three headers, all prefixed with `webhook-`:
+
+| Header | Example | Role |
+| --- | --- | --- |
+| `webhook-id` | `msg_2KWPBgLlAfxdpx2AI54pPJ85f4W` | Unique message ID, stable across retries, used as an idempotency key |
+| `webhook-timestamp` | `1674087231` | Attempt time in Unix seconds; part of the signed content |
+| `webhook-signature` | `v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=` | Space-delimited list of `version,base64` signatures |
+
+For symmetric signatures the signed content is a single string:
+
+```text
+signed_content = webhook-id + "." + webhook-timestamp + "." + raw_body
+
+signature = base64( HMAC-SHA256( key = base64decode(secret after "whsec_"), msg = signed_content ) )
+```
+
+Three details decide whether a signature verifies:
+
+- **The key is the decoded secret, not the string.** `whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw` becomes 24 raw bytes after Base64 decoding. HMAC keyed with the literal `whsec_...` text will never match, and the spec generates 24 to 64 random bytes per endpoint.
+- **The body is the raw bytes.** One added space, newline, or reordered key changes the digest completely.
+- **The `v1` prefix is a version tag.** Receivers skip signature versions they do not understand instead of failing the whole header.
+
+Other providers sign different strings, which is why a generic HMAC checker is not enough:
+
+| Provider | Signed content | Header | Secret format |
+| --- | --- | --- | --- |
+| Standard Webhooks (OpenAI, Anthropic, Gemini, Clerk, Resend) | `id.timestamp.raw_body` | `webhook-signature` or `svix-signature` | `whsec_` + Base64 |
+| Stripe | `timestamp.raw_body` | `Stripe-Signature: t=...,v1=...` | `whsec_` + Base64 |
+| GitHub | `raw_body` only | `X-Hub-Signature-256: sha256=...` | raw text secret |
+
+The [Standard Webhooks adopter list](https://github.com/standard-webhooks/standard-webhooks) includes OpenAI, Anthropic, Google Gemini, Kong, Svix, Supabase, Clerk, and Resend. [OpenAI's webhook guide](https://developers.openai.com/api/docs/guides/webhooks) points to the same spec and libraries, and [Clerk's `verifyWebhook()`](https://clerk.com/docs/reference/backend/verify-webhook) verifies Standard Webhooks directly. Svix-hosted senders such as Resend and Clerk send the same values under `svix-id`, `svix-timestamp`, and `svix-signature`; map those names to the `webhook-` headers before verifying.
+
+## Verify a signature in Node without a library
+
+The check is short, but every line matters. Use the raw body buffer, compare in constant time, and check the timestamp inside the same function:
+
+```ts
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export function verifyStandardWebhook(opts: {
+  id: string;
+  timestamp: string;
+  signatureHeader: string;
+  rawBody: Buffer | string;
+  secrets: string[]; // whsec_ strings, current key first
+  toleranceSeconds?: number;
+}) {
+  const tolerance = opts.toleranceSeconds ?? 300;
+  const now = Math.floor(Date.now() / 1000);
+  if (!/^\d+$/.test(opts.timestamp)) return { ok: false, reason: "bad timestamp" };
+  if (Math.abs(now - Number(opts.timestamp)) > tolerance) {
+    return { ok: false, reason: "outside replay window" };
+  }
+
+  const content = `${opts.id}.${opts.timestamp}.${opts.rawBody}`;
+  const candidates = opts.signatureHeader
+    .split(" ")
+    .filter((entry) => entry.startsWith("v1,"))
+    .map((entry) => Buffer.from(entry.slice(3), "base64"));
+
+  for (const secret of opts.secrets) {
+    const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
+    const expected = createHmac("sha256", key).update(content).digest();
+    for (const candidate of candidates) {
+      if (candidate.length === expected.length && timingSafeEqual(candidate, expected)) {
+        return { ok: true };
+      }
+    }
+  }
+  return { ok: false, reason: "signature mismatch" };
+}
+```
+
+Returning only a match or a mismatch hides the diagnosis. When verification fails, you need to know whether the secret, the body bytes, the timestamp, or the header version caused it. The [Standard Webhooks Tester](/tools/standard-webhooks-tester/) reports each of those separately.
+
+## Multi-signature key rotation
+
+The `webhook-signature` header is a space-delimited list. During a rotation window the producer signs every delivery with both the new key and the old key:
+
+```text
+webhook-signature: v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE= v1,bm9ldHUjKzFob2VudXRob2VodWUzMjRvdWVvdW9ldQo=
+```
+
+The consumer accepts the delivery when **any** signature matches **any** trusted secret. That is what makes the swap zero-downtime: the consumer can keep its old secret until the rotation window closes (commonly 24 hours), and the provider can start dual-signing before the consumer updates anything. Signing with a compromised old key does not weaken the scheme, because an attacker still needs one valid signature for a trusted key.
+
+In an incident, the order changes slightly. Add the new key to the trust list beside the old key, deploy, then remove the old key once the window ends. The tester takes one secret per line, marks the first usable key as the current key, and lists the expected `v1,` signature for every key. The Load Example button loads a dual-signed delivery with two trusted keys so you can see the rotation match on an older key.
+
+## Raw-body JSON whitespace traps
+
+The signature covers bytes, not objects. These two bodies are semantically equal JSON and cryptographically different messages:
+
+```json
+{"type":"contact.created","data":{"id":"1f81eb52-5198-4599-803e-771906343485"}}
+```
+
+```json
+{
+  "type": "contact.created",
+  "data": { "id": "1f81eb52-5198-4599-803e-771906343485" }
+}
+```
+
+The pretty version changes the bytes at character 1, so its HMAC and Base64 signature differ. Common ways the body drifts before your handler sees it:
+
+- `express.json()` parses the body first, so `JSON.stringify(req.body)` removes whitespace and can reorder integer-like keys. Use `express.raw({ type: "application/json" })` on the webhook route, or the `verify` hook that stores the raw buffer.
+- Next.js App Router route handlers should call `await req.text()` once and pass that string to verification before `JSON.parse`.
+- Editing the body in a proxy, gateway, or test client (adding a trailing newline or reformatting in Postman) breaks the signature even though the JSON is valid.
+- Escaped Unicode `\uXXXX`, escaped slashes `\/`, and numbers like `1.0` are normalized by a parse and stringify round-trip.
+
+The tester's raw-body panel shows the byte count, the SHA-256 of what you pasted, and the first character where `JSON.parse` plus `JSON.stringify` diverges. For a general raw-body comparison against Stripe or GitHub signatures, use the [Webhook HMAC SHA256 Signature Verifier](/tools/webhook-hmac-verifier/).
+
+## The 300-second replay window
+
+The spec requires `webhook-timestamp` to be within some tolerance of the receiver clock. Five minutes (300 seconds) is the default in Svix and Stripe libraries and the value recommended for Standard Webhooks. Because the timestamp is inside the signed string, an attacker cannot move it forward without breaking the HMAC.
+
+| `webhook-timestamp` relative to server clock | `\|age\|` | Verdict with a 300 s window |
+| --- | --- | --- |
+| 2 minutes ago | 120 s | Valid |
+| Exactly 300 s ago | 300 s | Valid, on the boundary |
+| 301 s ago | 301 s | Rejected: expired |
+| 300 s in the future | 300 s | Valid, clock skew tolerated |
+| 301 s in the future | 301 s | Rejected: expired |
+
+Check clock synchronization with NTP before widening the window, because a window that is too wide turns a captured delivery into a long-lived replay. Inside the window, store `webhook-id` for at least twice the tolerance and ignore duplicates. The spec suggests keeping IDs for five minutes; OWASP's [Webhook Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Webhook_Security_Cheat_Sheet.html) recommends ten minutes for a five-minute window. Retries reuse the same `webhook-id` with a fresh `webhook-timestamp`, so a retry passes the replay check and is deduplicated by ID.
+
+The tester lets you set a simulated "now" value so you can test 299, 300, and 301 seconds without waiting.
+
+## Three edge cases that break naive verifiers
+
+### 1. `svix-*` header names carry Standard Webhooks values
+
+Svix-hosted senders such as Resend and Clerk send `svix-id`, `svix-timestamp`, and `svix-signature` instead of the `webhook-` names. The values and the HMAC are identical. Map the headers before calling your verifier; otherwise every delivery fails with a missing timestamp. Note that Stripe also uses `whsec_` secrets but signs `timestamp.body`, not `id.timestamp.body`, so a Stripe secret and a Stripe body do not verify here.
+
+### 2. `v2a` asymmetric signatures are not HMAC
+
+The current spec also defines asymmetric signatures: `v2a` uses ed25519 over the SHA-256 hash of `endpoint_id.msg_id.timestamp.payload`, with `whpk_` public keys and `whsk_` private keys. A header can carry both `v1` and `v2a` entries. The tester verifies every `v1` entry, lists `v2a` entries with a note, and never treats them as a mismatch by themselves.
+
+### 3. A dot in `webhook-id` makes the signed string ambiguous
+
+The signed content joins fields with `.`, so the spec forbids dots in message IDs and timestamps. If you generate test IDs, keep them dot-free. The tester flags an ID that contains a dot in the notes.
+
+## Verify and replay your own delivery
+
+1. Open the [Standard Webhooks Tester](/tools/standard-webhooks-tester/) and paste `webhook-id`, `webhook-timestamp`, and `webhook-signature` from the failed delivery, or click Load Example.
+2. Paste the raw body exactly as received, then add each `whsec_` secret on its own line, current key first.
+3. Read the verdict card: it shows which key matched, the timestamp age against the window, and whether the header carried multiple signatures.
+4. Fix the replay window or body copy if needed, then copy the cURL replay command. It uses `--data-binary` so whitespace survives the shell.
+5. The share link stores headers, body, tolerance, and clock value, never the signing secret. To turn the cURL command into fetch code, use [cURL to JavaScript Fetch](/tools/curl-to-javascript-fetch/).
+
+## Frequently asked questions
+
+### How do I verify a Standard Webhooks signature with a whsec_ secret?
+
+Strip the `whsec_` prefix, Base64-decode the rest to get the raw HMAC key, then compute HMAC-SHA256 over the exact string `webhook-id + "." + webhook-timestamp + "." + raw body`. Base64-encode the digest and compare it in constant time with each `v1,<signature>` entry in `webhook-signature`, separated by spaces. Accept only when a signature matches and the timestamp is inside your replay window.
+
+### Why does my Standard Webhooks signature fail after JSON is parsed and re-serialized?
+
+The HMAC covers the raw request bytes. `JSON.parse` plus `JSON.stringify` removes whitespace, may reorder keys, and normalizes numbers such as `1.0`, so the signed string changes and the digest no longer matches. Read the raw body as text or a Buffer before parsing, and check the raw-body panel for the first byte where a round-trip diverges.
+
+### How does multi-signature key rotation work in webhook-signature?
+
+During rotation the producer signs each delivery with both the current and the previous secret and sends both `v1` signatures separated by a space. The consumer tries each signature against each trusted secret and accepts the webhook when any pair matches, so both sides can swap secrets at different times without dropped deliveries. This tester shows which key matched each signature; `v2a` asymmetric signatures are listed but not verified in the browser.
+
+### What is the 300-second replay window and why is webhook-timestamp rejected?
+
+Standard Webhooks recommends rejecting a delivery when `webhook-timestamp` is more than 300 seconds away from your server clock in either direction, and because the timestamp is part of the signed string an attacker cannot move it without breaking the HMAC. This tester checks the boundary exactly and can simulate a clock value so you can test stale and future timestamps. Use `webhook-id` as an idempotency key inside the window.
