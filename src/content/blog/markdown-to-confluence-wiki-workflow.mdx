@@ -1,0 +1,132 @@
+---
+title: "Automating Engineering RFCs: Writing in Markdown and Publishing to Confluence"
+description: "Write RFCs in Markdown in Git, review them in pull requests, then convert tables, headings, and code blocks to Confluence wiki markup in one paste."
+pubDate: 2026-12-20
+author: kabir-nair
+relatedTools: ["markdown-to-confluence"]
+tags: ["markdown", "confluence", "rfc", "docs-as-code", "engineering-management"]
+howToSteps:
+  - "Keep the RFC as a Markdown file in the repository so the decision history sits next to the code it changes and every edit is reviewable in a pull request."
+  - "Review structure, tables, and open questions in the Markdown diff, then freeze the approved version before publishing."
+  - "Paste the finished Markdown into the Markdown to Confluence Wiki Converter to turn tables, headings, lists, code fences, and links into wiki markup in one pass."
+  - "Copy the output into Confluence Data Center's Insert > Markup dialog, a Jira Data Center text field, or a Jira REST API v2 field, depending on where the RFC lives."
+  - "Keep the Markdown file as the source of truth and paste the converted copy into the wiki, so later revisions can be re-converted instead of hand-edited."
+faqs:
+  - question: "Should an engineering RFC live in Git or in Confluence?"
+    answer: "Keep the source in Git and publish a rendered copy to Confluence. Git gives you line-by-line review, approval history, and a link between a decision and the commit that implements it. Confluence gives stakeholders search, comments, and permissions. Editing only the wiki page loses the review trail; editing only the repository loses the audience. A short conversion step bridges the two without maintaining two hand-written versions."
+  - question: "Will wiki markup paste into Confluence Cloud's new editor?"
+    answer: "No. Atlassian's documentation limits Insert > Markup to the legacy editor and says the new editor does not support markup. The new Cloud editor converts Markdown shortcuts as you type and converts some pasted Markdown, but its table handling is uneven: rows with empty cells or escaped pipes can shift. On Cloud, paste the Markdown or a rendered table and check tables after paste; on Data Center, Jira Data Center text fields, and Jira REST API v2, convert to wiki markup first."
+  - question: "Can I publish straight to Confluence with the REST API from CI?"
+    answer: "Not with wiki markup. Confluence's REST API takes storage format (XHTML), not wiki markup, so a CI publisher needs a Markdown-to-storage-format step and a page ID. Wiki markup is the right target when a person pastes into Insert > Markup, a Jira Data Center field, or a Jira REST API v2 field. Keeping the Markdown in Git still gives you a clean CI path later if you add a storage-format converter."
+  - question: "How do I keep tables readable in both Markdown and Confluence?"
+    answer: "Write tables that fit the wiki markup model: one header row, short cell text, and no column alignment, because wiki markup tables do not store alignment. Use <br> only where a line break matters, since it converts to the wiki break, and avoid pipes in cell text unless they are escaped as \\|. The converter reports ragged rows with line numbers so a broken table is caught before the paste."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Some engineering teams write RFCs in Markdown in the repository, review them as a shared document in Confluence. Both are right, and the pain is the manual copy at the end: tables get rebuilt by hand, code fences lose their language, and the next revision starts a second source of truth. The bridge is a conversion step, not a new tool for writing.
+
+> Write the RFC in Markdown in Git, review it in a pull request, then convert the finished file to Confluence wiki markup for the paste surface. Wiki markup works in Confluence Data Center's Insert > Markup dialog, Jira Data Center text fields, and Jira REST API v2 fields; Confluence Cloud's new editor expects pasted Markdown or rich text instead. The conversion runs in your browser.
+
+<ToolCallout slug="markdown-to-confluence" />
+
+## The workflow in five steps
+
+1. **Draft in `docs/rfcs/`.** One Markdown file per RFC, named with the number and a short slug, such as `docs/rfcs/014-payments-api-v2.md`. Templates live in the same folder so every RFC starts with Context, Decision, Alternatives, Rollout, and Open questions.
+2. **Review in the pull request.** The diff is the review. A table row change is a visible line, an approval is recorded, and the RFC links to the commit that implements the decision.
+3. **Approve and freeze.** Merge the RFC pull request first, so the wiki copy has a commit to point at. Add the commit SHA to the page header.
+4. **Convert once.** Paste the file into the [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/). Tables become `||Header||` and `|cell|` rows, headings become `h2.` lines, lists become `*` and `#` items, and fenced code becomes `{code:bash}` blocks. Warnings point at ragged rows, dropped alignment, and unclosed fences.
+5. **Paste into the right surface.** Use Confluence Data Center's legacy editor with Insert > Markup, a Jira Data Center field, or a Jira REST API v2 field. Keep the Markdown file as the source of truth and repeat steps 4 and 5 on material edits.
+
+## What converts cleanly and what to avoid
+
+An RFC is mostly prose, headings, lists, tables, and code fences, and each maps to a single wiki construct.
+
+```markdown
+## Rollout
+
+1. Enable the flag for internal users.
+2. Watch the error rate for **30 minutes**.
+   - Keep the `rollback` command ready.
+
+```bash
+curl -s https://api.example.com/health
+```
+```
+
+becomes:
+
+```text
+h2. Rollout
+
+# Enable the flag for internal users.
+# Watch the error rate for *30 minutes*.
+#* Keep the {{rollback}} command ready.
+
+{code:bash}
+curl -s https://api.example.com/health
+{code}
+```
+
+| RFC element | Markdown | Wiki markup | Note |
+| --- | --- | --- | --- |
+| Heading | `## Rollout` | `h2. Rollout` | h1 through h6 are supported |
+| Unordered list | `- item` | `* item` | Nested items use `**`, `***` |
+| Ordered list | `1. item` | `# item` | Nested ordered items use `##` |
+| Task list | `- [x] item` | `* (/) item` | `(/)` is done, `(x)` is open |
+| Bold and italic | `**bold**`, `*italic*` | `*bold*`, `_italic_` | Asterisks change meaning |
+| Inline code | `` `rollback` `` | `{{rollback}}` | Braces are escaped in plain text |
+| Link | `[PAY-142](url)` | `[PAY-142\|url]` | Title text is dropped |
+| Fenced code | ` ```bash ` | `{code:bash}` | One `{code}` line closes the block |
+| Blockquote | `> note` | `{quote}` block | Multi-paragraph quotes work |
+| Horizontal rule | `---` | `----` | Four hyphens |
+| Table | pipe rows plus delimiter | `\|\|` header, `\|` cells | No delimiter row, no alignment |
+
+## Three edge cases for long-lived RFCs
+
+### 1. A code fence that contains `{code}`
+
+Wiki markup closes a code block at the first `{code}` line, even inside the body. An RFC that documents Confluence macros in a fenced example therefore breaks its own page. The converter warns when a fenced block contains a literal `{code}` macro, so you can switch that snippet to an indented layout or split it before pasting. The same care applies to code blocks with an odd info string: a plain language name such as `bash` or `ts` is kept, and anything else is dropped with a warning.
+
+### 2. Task lists and nested lists
+
+Markdown task lists are common in rollout plans, and wiki markup renders the checkboxes as emoticons: `- [x] Done` becomes `* (/) Done` and `- [ ] Open` becomes `* (x) Open`. Nested lists keep the parent symbol, so a bullet inside a numbered step becomes `#* item` rather than resetting to a top-level bullet. Ordered lists always start at 1 in wiki markup, so an RFC that numbers steps from 3 gets a warning on that line.
+
+### 3. Tables with escaped pipes, braces, or ragged rows
+
+A cell such as `EU \| US` stays one cell as `|EU \| US|`; a cell such as `{flag}` becomes `|\{flag\}|` so it does not trigger a macro. Rows with fewer or more cells than the header are padded or trimmed and reported with the line number, and empty cells are written as `| |` so adjacent pipes do not read as a header separator. Column alignment from `:---:` has no wiki equivalent and is reported once per table.
+
+## Where the converted output works
+
+Confluence is not one editor. This table records what each surface accepts as of December 2026.
+
+| Surface | Accepts wiki markup | Notes |
+| --- | --- | --- |
+| Confluence Data Center or Server legacy editor, Insert > Markup | Yes | The dialog also accepts Markdown; wiki markup gives you control over escaping |
+| Jira Data Center or Server text fields | Yes | The wiki renderer is the default text format |
+| Jira REST API v2 text fields | Yes | API v3 uses Atlassian Document Format instead |
+| Confluence admin screens and link browser Advanced tab | Yes | Space headers, footers, and sidebars are written in wiki markup |
+| Confluence Cloud new editor | No | Paste Markdown or a rendered table and check tables after paste |
+| Confluence REST API storage format | No | Expects XHTML storage format, not wiki markup |
+
+If your organisation is on Confluence Cloud and wants CI publishing, plan for a storage-format step rather than wiki markup. For manual publishing to Data Center or Jira fields, the conversion above is the whole toolchain: one Markdown file, one browser tab, one paste.
+
+For the paste mechanics and a side-by-side syntax table, read [pasting GitHub Markdown tables into Jira and Confluence](/blog/paste-markdown-table-into-jira-confluence/). For every syntax mapping in one place, use the [Jira wiki markup cheat sheet](/blog/jira-wiki-markup-cheat-sheet-markdown/).
+
+## Frequently asked questions
+
+### Should an RFC live in Git or in Confluence?
+
+Keep the source in Git and publish a copy to Confluence. Git gives you review, approval history, and a link to the implementing commit; Confluence gives stakeholders search, comments, and permissions. Converting one to the other takes a single paste.
+
+### Will wiki markup paste into Confluence Cloud's new editor?
+
+No. Atlassian's docs limit Insert > Markup to the legacy editor and say the new editor does not support markup. On Cloud, paste Markdown or a rendered table and check tables after paste. On Data Center, Jira Data Center fields, and Jira REST API v2, convert to wiki markup first.
+
+### Can I publish to Confluence from CI with this output?
+
+Not directly. Confluence's REST API expects XHTML storage format, and wiki markup is for manual paste, Jira Data Center fields, and Jira REST API v2. Keep the Markdown in Git so a storage-format step can be added to CI later.
+
+### How do I keep tables readable in both formats?
+
+Use one header row, short cell text, and no column alignment, since wiki markup tables keep default alignment. Escape pipes as `\|` and avoid unnecessary `<br>` tags. The converter reports ragged rows with line numbers before you paste.

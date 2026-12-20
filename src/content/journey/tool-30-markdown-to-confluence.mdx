@@ -1,0 +1,39 @@
+---
+title: "Tool #30 / 100: Markdown Table to Confluence Wiki Converter"
+description: "Ship log for Tool #30: a browser converter that turns Markdown tables and documents into Confluence and Jira wiki markup with escaped cells and line warnings."
+pubDate: 2026-12-20
+author: kabir-nair
+toolNumber: 30
+relatedTools: ["markdown-to-confluence"]
+---
+
+Tool #30 is live: [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/).
+
+The seed was "convert Markdown table to Confluence wiki markup" for engineering managers moving docs to Jira. The interesting part is not the basic swap of `| --- |` for nothing and pipes for double pipes. It is that a Markdown table and a wiki table disagree about what a pipe means, what an empty cell means, and what a brace does to the page. The tool converts whole documents, not just one table, because an RFC is never only a table.
+
+## What shipped
+
+- **GFM table conversion with escaping.** Header cells become `||Header||`, data rows become `|cell|`, the delimiter row is removed, and literal pipes inside cells stay `\|`. Empty cells keep a single space so they never collapse into a header separator.
+- **Whole-document conversion.** Headings (`h2.`), setext headings, nested bullet and numbered lists with mixed prefixes such as `#*`, task lists as `(/)` and `(x)`, blockquotes as `{quote}` blocks, horizontal rules as `----`, and fenced code blocks as `{code:lang}` with `{code}` closing.
+- **Inline conversion.** Bold `*text*`, italic `_text_`, bold-italic `*_text_*`, strikethrough `-text-`, inline code `{{code}}`, links `[text|url]`, images `!src|alt=alt!`, autolinks, bare URLs, and `<br>` as a line break. Inline `<sub>` and `<sup>` become `~sub~` and `^sup^`; other HTML tags are dropped with a warning.
+- **Options with real jobs.** Tables only outputs just the tables for comment fields and release notes. Escape literal `{ } [ ]` can be turned off when the source is trusted, while table pipes always stay escaped. Line breaks can be set to a space instead of `\\`.
+- **Line-numbered warnings.** Ragged table rows are padded or trimmed and reported by line. Column alignment, ordered lists that do not start at 1, unclosed code fences, odd code fence info strings, a literal `{code}` inside a fenced block, and unsupported inline HTML each get a warning with the line number.
+- **Bounded, local, and MCP-ready.** Input is capped at 200,000 characters and reports a clean error when empty, whitespace-only, or too large. The page states that conversion runs in the browser tab, share links keep state in the URL hash, and the same `logic.ts` backs a `remote-and-stdio` MCP adapter capped at 128 KB.
+
+## The lesson: escaping depends on where the character is, not just what it is
+
+My first draft escaped the output in one pass at the end: replace `|` with `\|` inside tables, replace `{` and `[` in text, done. That fails in both directions at once. Generated link syntax contains a pipe on purpose: `[PAY-142|https://jira.example.com/browse/PAY-142]` inside a table cell must keep its separator pipe unescaped, or the link breaks. At the same time, a pipe inside an inline code span in a table cell is a literal pipe from the Markdown source, so it must be escaped, and Markdown already gave me `\|` for it. A final global replace cannot tell the three pipes apart.
+
+The fix was to carry context into the converter instead of cleaning up afterwards. `convertInline` receives a `tableCell` flag, so it knows when a literal pipe is data and when a link separator is syntax. For a code span in a cell, the converter first restores the GFM escape (`\|` becomes `|`) and then re-escapes it for wiki markup. For a backslash-escaped pipe in plain cell text, it emits `\|` directly. For a link, the brackets and the pipe are emitted after text escaping, so the generated constructs are never re-escaped.
+
+The second surprise was the empty cell. Writing an empty cell as two adjacent pipes is natural in Markdown and dangerous in wiki markup, where `||` is the header separator. The tool writes `| |` instead, and a test pins that down. Both bugs come from the same mistake: treating punctuation as uniform when its meaning depends on the parser state. The 16 logic tests and the MCP adapter tests now cover escaped pipes in plain cells and code spans, empty cells, `<br>` breaks, ragged rows, alignment warnings, unclosed fences, Unicode, CRLF input, and a 2,000-row table.
+
+## Verification
+
+I ran Biome, `pnpm typecheck`, Vitest for the tool and MCP adapter, the production Astro build with Pagefind, the SEO verifier, the cadence gate with `SEO_BASE_REF=origin/main`, and the Playwright smoke check with `TOOLS_FILTER=markdown-to-confluence`, plus route checks for the new pages at desktop and 375px. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+30 of 100 tools shipped, each with companion guides and a build log.
+
+Three guides shipped with it: [pasting GitHub Markdown tables into Jira and Confluence without losing layout](/blog/paste-markdown-table-into-jira-confluence/), [writing engineering RFCs in Markdown and publishing to Confluence](/blog/markdown-to-confluence-wiki-workflow/), and [a Jira wiki markup cheat sheet for Markdown users](/blog/jira-wiki-markup-cheat-sheet-markdown/).
