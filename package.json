@@ -33,7 +33,7 @@
     "astro": "^7.5.0",
     "cmdk": "^1.0.4",
     "lucide-react": "^1.90.0",
-    "posthog-js": "^1.458.9",
+    "posthog-js": "^1.466.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^4.0.0"
