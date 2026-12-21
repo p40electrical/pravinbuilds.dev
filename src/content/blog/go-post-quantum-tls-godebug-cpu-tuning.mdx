@@ -1,0 +1,149 @@
+---
+title: "Go 1.26.12/1.27.5 Post-Quantum TLS CPU Spike: GODEBUG, GOFIPS140, and ssh.Config Tuning Before the March 2027 P-256 Deadline"
+description: "Tune Go 1.26.12/1.27.5 post-quantum TLS handshake CPU spikes with tlskex, tlsauth, tlsdemote256ecc, GOFIPS140=v1.26.0, and ssh.Config policies."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["post-quantum-godebug-builder", "tailscale-agent-acl-generator", "webhook-hmac-verifier", "terraform-lockfile-verifier"]
+tags: ["go", "post-quantum", "tls", "godebug", "fips-140-3", "ssh"]
+howToSteps:
+  - "Upgrade local and CI toolchains to Go 1.26.12 or 1.27.5 so the Go Checksum Database verifies both Ed25519 and ML-DSA-44 signatures."
+  - "Leave tls.Config.CurvePreferences unset, set the go.mod go directive to 1.24 or newer, and measure baseline client CPU per TLS handshake."
+  - "Pick tlskex, tlsauth, tlsdemote256ecc, and GOFIPS140=v1.26.0 settings, then copy the GODEBUG environment line, go.mod godebug block, and //go:debug directives."
+  - "Configure ssh.Config.KeyExchanges and ssh.ClientConfig.HostKeyAlgorithms only where required, and check the generated SSH snippet against your OpenSSH versions."
+  - "Review inline errors and notes, then share or copy the generated policy and CPU-delta estimate."
+faqs:
+  - question: "Does tlsauth=pq work on Go 1.26.12 or with GOFIPS140=certified?"
+    answer: "No. Go 1.26 has no ML-DSA, and GOFIPS140=certified still selects Go Cryptographic Module v1.0.0 until Go 1.28; both lack ML-DSA, so tlsauth=pq panics at startup. Use Go 1.27.5 with GOFIPS140=v1.26.0 for ML-DSA-only authentication, or choose tlsauth=no256ecc, which rejects P-256 and Ed25519 keys while keeping RSA, P-384, P-521, and ML-DSA working."
+  - question: "Why does my Go client still show higher handshake CPU after setting tlskex=no256ecc?"
+    answer: "The Go team says the extra cost of connecting to PQ-capable servers comes from TLS 1.3 proactively sending key shares. Avoid it with either tlskex=pq or the combination tlskex=no256ecc and tlsdemote256ecc=0; the latter still connects to non-PQ TLS 1.3 servers that support P-384 or P-521 at the cost of an extra round-trip. Costs for non-PQ servers (110%-175% in Go's measurements) are not avoidable, and the Go team has not published CPU figures for the combined setting. Also keep go.mod at go 1.24 or newer and leave tls.Config.CurvePreferences unset."
+  - question: "When should I override ssh.Config.KeyExchanges or prefer ssh-mldsa44-ed25519?"
+    answer: "Leave KeyExchanges unset unless you need a stricter policy: since golang.org/x/crypto v0.62.0 the ssh package prefers post-quantum, P-384, P-521, and 3072+ bit Diffie-Hellman key exchanges over curve25519-sha256 and ecdh-sha2-nistp256. Setting ssh.Config.KeyExchanges replaces that list, so include ssh.KeyExchangeMLKEM768X25519 or use only that constant to require PQ (non-PQ peers then fail). For host keys, composite ssh-mldsa44-ed25519 keys need x/crypto v0.60.0+, a Go 1.27+ build, and OpenSSH 10.6+; distribute the new host key first, then set ssh.ClientConfig.HostKeyAlgorithms to prefer it."
+  - question: "Is any of my configuration or traffic data uploaded?"
+    answer: "No. Toolchain choices, go.mod version, SSH policy options, handshake CPU inputs, and the generated snippets are processed locally in this browser tab. The Share button writes only the generator settings into the URL hash, and no input is sent to a server."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Go 1.26.12 and 1.27.5 cut default TLS 1.3 key shares to X25519MLKEM768 and P-384, raising client handshake CPU by 26%–175% depending on the server. Tune it with GODEBUG settings (tlskex, tlsauth, tlsdemote256ecc), GOFIPS140=v1.26.0 builds, and ssh.Config updates. The GODEBUG & SSH Post-Quantum Policy Builder generates these policies and CPU-delta estimates locally in your browser tab.
+
+<ToolCallout slug="post-quantum-godebug-builder" />
+
+## What Go 1.26.12 and 1.27.5 changed
+
+The Go team released [Go 1.26.12 and Go 1.27.5](https://go.dev/blog/go-256ecc-pqc) on December 8, 2026, six days after the NSA published [an advisory urging an immediate transition to post-quantum cryptography](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF). The release notes behind the blog change more than TLS defaults:
+
+- **Checksum Database signatures.** From Go 1.26.12, 1.27.5, and 1.28, `cmd/go` verifies both the legacy Ed25519 and the new ML-DSA-44 signature on the Go Checksum Database transparency log when downloading modules. Upgrade local and CI toolchains that fetch new `go.sum` lines or toolchain updates.
+- **TLS 1.3 key shares.** Clients negotiating TLS 1.3 send only `X25519MLKEM768` and P-384 key shares by default. All clients and TLS 1.3 servers now prefer P-384 and P-521 over X25519 and P-256. `GODEBUG=tlsdemote256ecc=0` restores the previous behavior.
+- **Client handshake CPU.** The Go team measured **26%–33%** higher client CPU per handshake to a PQ-capable server, **110%–147%** to other TLS 1.3 servers, and **129%–175%** to TLS 1.2 servers. They are [working on improvements](https://go.dev/issue/83950).
+- **Two fixes to check in your own code.** Do not set `tls.Config.CurvePreferences`, and keep the `go.mod` `go` directive at `1.24` or newer. Either can unintentionally disable post-quantum key exchanges; an old `go` directive can amend GODEBUG defaults such as `tlsmlkem=0`.
+- **SSH defaults.** Since `golang.org/x/crypto` v0.62.0, the `ssh` package prefers post-quantum, P-384, P-521, and 3072+ bit Diffie-Hellman key exchanges over `curve25519-sha256` and `ecdh-sha2-nistp256`. PQ support in SSH started in v0.38.0 when built with Go 1.24 or later.
+
+The [GODEBUG documentation](https://go.dev/doc/godebug) lists the three knobs covered here. `tlskex` and `tlsauth` accept `all`, `no256ecc`, or `pq`; any other value panics at startup. `tlsdemote256ecc` accepts `1` (the new default) or `0` (restore the previous order and key shares). An empty value uses the toolchain default.
+
+## GODEBUG, GOFIPS140, and SSH policy comparison
+
+| Policy | What it enforces | Client CPU impact | Compatibility risk | Use when |
+| --- | --- | --- | --- | --- |
+| Defaults (`tlskex=all`, `tlsauth=all`, `tlsdemote256ecc=1`) | Send X25519MLKEM768 + P-384 shares; prefer P-384 and P-521 | +26%–33% PQ-capable TLS 1.3, +110%–147% other TLS 1.3, +129%–175% TLS 1.2 | Extra latency to servers that support neither default key share | Baseline; leave GODEBUG unset |
+| `tlskex=no256ecc` alone | Disable standalone X25519 and P-256 key exchanges; PQ hybrids still work | Still sends the default key shares; no separately published figure | Peers that only support P-256 or X25519 fail | Roll out now to block legacy 256-bit ECC key exchange |
+| `tlskex=pq` | Require post-quantum key exchange and TLS 1.3; also applies to ECH | +26%–33% on completed PQ handshakes | TLS 1.2 and non-PQ peers fail; no fallback | Internal fleets where every peer is PQ-capable and on TLS 1.3 |
+| `tlskex=no256ecc` + `tlsdemote256ecc=0` | Avoid the proactive key-share cost; still reaches non-PQ TLS 1.3 servers that support P-384 or P-521 | Not published by the Go team; expected to be below the default | One extra round-trip for non-PQ TLS 1.3 servers | Reduce PQ keyshare CPU while keeping legacy TLS 1.3 reachability |
+| `tlsauth=no256ecc` | Reject P-256 and Ed25519 authentication keys; keep RSA, P-384, P-521, and ML-DSA | No separate handshake CPU figure published | Breaks chains or client certificates using P-256 or Ed25519 | Prepare for the P-256 CA deadline with private or mixed PKI |
+| `tlsauth=pq` | Accept only ML-DSA keys, enforced for the entire verified chain | No separate handshake CPU figure published | Public WebPKI is not ready; panics on Go 1.26 or FIPS module v1.0.0 | Private ML-DSA roots and clients only, on Go 1.27.5 + `GOFIPS140=v1.26.0` |
+| `GOFIPS140=v1.26.0` | Build with validated Go Cryptographic Module v1.26.0 (CMVP #5581), including ML-DSA | FIPS mode adds self-checks and key tests; key generation can be up to 2x slower | Unsupported on OpenBSD, Wasm, AIX, and 32-bit Windows | Regulated builds that need the validated module with ML-DSA |
+| SSH `KeyExchanges` / `HostKeyAlgorithms` | Require `mlkem768x25519-sha256` or prefer `ssh-mldsa44-ed25519` | SSH handshake cost, not TLS CPU; no figure in the Go post | Requiring PQ drops older peers; setting a list replaces package defaults | Hardening SSH clients after default ordering changes |
+
+## How to diagnose and generate the policy
+
+1. **Measure before changing settings.** Record client CPU per TLS handshake for each server class (PQ-capable TLS 1.3, other TLS 1.3, TLS 1.2) with your own benchmark or pprof profile. The Go ranges are relative measurements from the Go team's testing; your hardware and protocol mix will differ.
+2. **Fix the silent disablers.** Remove explicit `tls.Config.CurvePreferences` assignments, set the `go.mod` `go` directive to `1.24` or newer, and upgrade local and CI toolchains to Go 1.26.12 or 1.27.5.
+3. **Pick a TLS policy.** Choose the default, `tlskex=no256ecc`, `tlskex=pq`, or the compatibility pair `tlskex=no256ecc` with `tlsdemote256ecc=0`. Add `tlsauth=no256ecc` for private PKI readiness, and set `GOFIPS140=v1.26.0` if you need the validated FIPS module.
+4. **Set it in one place per environment.** Use the `GODEBUG` environment variable for runtime overrides, a `godebug ( ... )` block in the main module's `go.mod` (Go 1.23+), or `//go:debug` directives before `package main`. Unrecognized keys in `GODEBUG` are ignored by the runtime, but invalid values for `tlskex` or `tlsauth` panic at startup, and an unrecognized `godebug` line in `go.mod` is a build error. Inspect compiled defaults with `go list -f '{{.DefaultGODEBUG}}' .` and `go version -m ./your-binary`.
+5. **Estimate the CPU delta from your traffic mix.** With a 0.5 ms client CPU baseline, 1,000,000 handshakes per day, and a 40% PQ-capable / 40% other TLS 1.3 / 20% TLS 1.2 mix, the weighted delta is +80.2% to +107%, or 401 to 535 extra CPU-seconds per day. With `tlskex=pq`, completed PQ handshakes add +26%–33% (+10.4%–13.2% weighted, 52–66 CPU-seconds per day) and the other 60% of connections fail.
+6. **Generate and review the bundle.** The [GODEBUG & SSH Post-Quantum Policy Builder](/tools/post-quantum-godebug-builder/) emits the environment line, `go.mod` block, `//go:debug` directives, `GOFIPS140` build command, `ssh.Config` snippet, CPU-delta table, and inline checks for incompatible combinations. Everything runs in the browser tab.
+
+## Three real-world edge cases
+
+### 1. `tlsauth=pq` panics on Go 1.26.12 and under `GOFIPS140=certified`
+
+The Go blog is explicit: `tlsauth=pq` is not supported in Go 1.26, and ML-DSA options, `tlsauth=pq`, and ML-DSA Checksum Database signatures are unavailable when building with Go Cryptographic Module v1.0.0. Go 1.26 has no `crypto/mldsa`, and `GOFIPS140=certified` still selects v1.0.0 until Go 1.28. Because `tlsauth=pq` panics at startup when ML-DSA is unavailable, a build that looks fine at compile time fails immediately at run time. Use Go 1.27.5 with `GOFIPS140=v1.26.0`, or choose `tlsauth=no256ecc`, which keeps RSA, P-384, P-521, and ML-DSA keys working.
+
+Public WebPKI is a different problem. Chrome, Apple, Mozilla, and Microsoft announced plans to [stop trusting P-256 CA certificates before March 15, 2027](https://blog.google/security/keeping-https-connections-safe-in-chrome/), and Go plans a similar change for publicly trusted chains. There is no action for public certificates today; for private roots, move to ML-DSA certificates (Go 1.27+), P-384, P-521, or RSA. Also test any ML-DSA server chain: a middlebox workaround added in Go 1.27.4 causes [interoperability issues with some ML-DSA chains](https://go.dev/issue/84037).
+
+### 2. `tlskex=no256ecc` alone, `go.mod` below 1.24, and `CurvePreferences`
+
+Setting `tlskex=no256ecc` by itself does not remove the proactive key-share cost. The Go blog says to avoid that cost with either `tlskex=pq` or the combination `tlskex=no256ecc` and `tlsdemote256ecc=0`. The combination still connects to non-PQ TLS 1.3 servers that support P-384 or P-521, at the cost of an extra round-trip, and the Go team has not published CPU-delta figures for it. Treat the default-policy estimate as an upper bound and measure the mitigated build.
+
+Two configuration traps can silently undo the hardening even when GODEBUG is correct:
+
+```go
+// Do not do this: an explicit list replaces Go's defaults and can drop X25519MLKEM768.
+// Leave CurvePreferences nil unless you include post-quantum groups yourself.
+cfg := &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}}
+```
+
+- **Old `go.mod` versions.** A `go` directive older than `1.24` can cause the toolchain to amend GODEBUG defaults, such as `tlsmlkem=0`, which disables post-quantum key exchanges. Raise it to at least `1.24`.
+- **GODEBUG placement.** Environment `GODEBUG` overrides settings compiled into the binary. `go.mod` `godebug` blocks work on Go 1.23+ and only in the main module; the toolchain rejects unrecognized settings there. `//go:debug` lines belong before `package main` in the main package. Check the result with `go list -f '{{.DefaultGODEBUG}}' .` and `go version -m ./your-binary`.
+- **PQ hybrids vs standalone 256-bit curves.** `tlskex=no256ecc` disables only standalone X25519 and P-256 key exchanges, except when they are part of a PQ hybrid. Peers that only support P-256 or X25519 fail instead of negotiating a classical exchange.
+
+### 3. SSH: replacing `KeyExchanges` and rolling out `ssh-mldsa44-ed25519` host keys
+
+SSH is moving in the same direction, but with different mechanics. Since `golang.org/x/crypto` v0.62.0 the package prefers post-quantum, P-384, P-521, and 3072+ bit Diffie-Hellman key exchanges over `curve25519-sha256` and `ecdh-sha2-nistp256`, and PQ support has existed since v0.38.0 when built with Go 1.24 or newer. If you set `ssh.Config.KeyExchanges`, your list **replaces** the package list. Always include `ssh.KeyExchangeMLKEM768X25519`, or set `[]string{ssh.KeyExchangeMLKEM768X25519}` to require post-quantum key exchange; peers without it then fail rather than falling back.
+
+Note where the fields live: `KeyExchanges` is on `ssh.Config`, which `ssh.ClientConfig` embeds, while `HostKeyAlgorithms` is a direct field on `ssh.ClientConfig`. A composite literal cannot use promoted fields, so the generated snippet nests `Config: ssh.Config{...}`:
+
+```go
+cfg := &ssh.ClientConfig{
+	User:            "deploy",
+	Auth:            authMethods,
+	HostKeyCallback: hostKeyCallback,
+	HostKeyAlgorithms: []string{
+		"ssh-mldsa44-ed25519",
+		ssh.KeyAlgoED25519,
+		ssh.KeyAlgoRSASHA512,
+	},
+	Config: ssh.Config{
+		KeyExchanges: []string{ssh.KeyExchangeMLKEM768X25519},
+	},
+}
+```
+
+- **Host key rollout.** From `golang.org/x/crypto` v0.60.0, programs built with Go 1.27 or later can use `ssh-mldsa44-ed25519` keys for hosts and users. That is the composite key type OpenSSH 10.6 or later supports; standalone ML-DSA keys (v0.58.0+) are not supported by OpenSSH.
+- **No default PQ preference.** To avoid breaking `ssh.FixedHostKey`, Go clients do not signal a preference for post-quantum host keys. Distribute the new host key to clients first, then configure `ssh.ClientConfig.HostKeyAlgorithms` to prefer it.
+- **Future SSH work.** The Go team is considering TLS-like GODEBUG settings for SSH, additional P-384 signature algorithms, [host key rotation](https://go.dev/issue/37245), larger Diffie-Hellman moduli, and `sntrup761x25519-sha512@openssh.com` support.
+
+## FIPS 140-3: choose `GOFIPS140=v1.26.0`, not `certified`
+
+Go 1.26.12, Go 1.27.5, and Go 1.28 ship the final validated Go Cryptographic Module v1.26.0, covered by [CMVP certificate #5581](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5581). It is the first validated version with ML-DSA; ML-KEM was in the first validated version. The [Go FIPS 140-3 documentation](https://go.dev/doc/security/fips140) lists the accepted `GOFIPS140` values: `off` is the default, `latest` uses the module files in the standard library tree and enables FIPS mode by default, `v1.26.0` and `v1.0.0` select frozen modules and enable FIPS by default, and `certified` is an alias that still selects v1.0.0 until Go 1.28.
+
+Practical constraints when you turn FIPS mode on:
+
+- FIPS mode is unsupported on OpenBSD, Wasm, AIX, and 32-bit Windows.
+- FIPS mode adds integrity self-checks, known-answer and pair-wise consistency tests, and a DRBG; key generation can be up to 2x slower because of the tests. Module v1.26.0 also reserves 32 MiB of BSS for its CPU jitter entropy source.
+- The `fips140` GODEBUG setting (`off`, `on`, or `only`) cannot change after the program starts, and `only` is not for production use.
+- ML-DSA options, `tlsauth=pq`, and ML-DSA Checksum Database signatures are unavailable with module v1.0.0. Pin `GOFIPS140=v1.26.0` in CI and release builds, then confirm it with `go version -m ./your-binary`.
+
+## Generate the GODEBUG, GOFIPS140, and SSH policy in your browser
+
+Open the [GODEBUG & SSH Post-Quantum Policy Builder](/tools/post-quantum-godebug-builder/), choose a preset (Default, Compatibility, Strict PQ, or FIPS 140-3), and adjust the Go version, `tlskex`, `tlsauth`, `tlsdemote256ecc`, `GOFIPS140`, SSH options, and `go.mod` version. Set your client CPU baseline, daily handshake count, and server mix to see the weighted CPU-delta range and per-class breakdown. The tool rejects `tlsauth=pq` on Go 1.26.12 or FIPS module v1.0.0 and warns when `ssh-mldsa44-ed25519` is paired with Go 1.26.12.
+
+Copy the GODEBUG environment line, `go.mod` block, `//go:debug` directives, `GOFIPS140` build command, and `ssh.Config` snippet separately, or copy the full bundle from the output panel. Presets, inputs, and generated snippets stay in your browser tab; Share writes only the settings into the URL hash.
+
+If you are tightening network or CI policy in the same change, use the [Tailscale Agent ACL & Tag Policy Generator](/tools/tailscale-agent-acl-generator/) for access rules, the [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/) for dependency pins, and the [Webhook HMAC Verifier](/tools/webhook-hmac-verifier/) for signature checks.
+
+## Frequently asked questions
+
+### Does tlsauth=pq work on Go 1.26.12 or with GOFIPS140=certified?
+
+No. Go 1.26 has no ML-DSA, and `GOFIPS140=certified` still selects Go Cryptographic Module v1.0.0 until Go 1.28; both lack ML-DSA, so `tlsauth=pq` panics at startup. Use Go 1.27.5 with `GOFIPS140=v1.26.0` for ML-DSA-only authentication, or choose `tlsauth=no256ecc`, which rejects P-256 and Ed25519 keys while keeping RSA, P-384, P-521, and ML-DSA working.
+
+### Why does my Go client still show higher handshake CPU after setting tlskex=no256ecc?
+
+The Go team says the extra cost of connecting to PQ-capable servers comes from TLS 1.3 proactively sending key shares. Avoid it with either `tlskex=pq` or the combination `tlskex=no256ecc` and `tlsdemote256ecc=0`; the latter still connects to non-PQ TLS 1.3 servers that support P-384 or P-521 at the cost of an extra round-trip. Costs for non-PQ servers (110%–175% in Go's measurements) are not avoidable, and the Go team has not published CPU figures for the combined setting. Also keep `go.mod` at `go 1.24` or newer and leave `tls.Config.CurvePreferences` unset.
+
+### When should I override ssh.Config.KeyExchanges or prefer ssh-mldsa44-ed25519?
+
+Leave `KeyExchanges` unset unless you need a stricter policy: since `golang.org/x/crypto` v0.62.0 the `ssh` package prefers post-quantum, P-384, P-521, and 3072+ bit Diffie-Hellman key exchanges over `curve25519-sha256` and `ecdh-sha2-nistp256`. Setting `ssh.Config.KeyExchanges` replaces that list, so include `ssh.KeyExchangeMLKEM768X25519` or use only that constant to require PQ (non-PQ peers then fail). For host keys, composite `ssh-mldsa44-ed25519` keys need x/crypto v0.60.0+, a Go 1.27+ build, and OpenSSH 10.6+; distribute the new host key first, then set `ssh.ClientConfig.HostKeyAlgorithms` to prefer it.
+
+### Is any of my configuration or traffic data uploaded?
+
+No. Toolchain choices, `go.mod` version, SSH policy options, handshake CPU inputs, and the generated snippets are processed locally in this browser tab. The Share button writes only the generator settings into the URL hash, and no input is sent to a server.
