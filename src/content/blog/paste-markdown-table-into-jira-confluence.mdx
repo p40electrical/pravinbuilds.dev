@@ -1,0 +1,126 @@
+---
+title: "Pasting GitHub Markdown Tables into Jira and Confluence Without Losing Layout"
+description: "Paste GitHub Markdown tables into Jira or Confluence without shifted columns: convert pipes to || headers, escape cells, and pick the right paste path."
+pubDate: 2026-12-20
+author: kabir-nair
+relatedTools: ["markdown-to-confluence"]
+tags: ["markdown", "confluence", "jira", "wiki-markup", "tables"]
+howToSteps:
+  - "Convert the Markdown table to wiki markup: remove the | --- | delimiter row, wrap header cells in double pipes (||Header||), and wrap data cells in single pipes (|cell|)."
+  - "Escape literal pipe characters inside cells as \\| and escape braces and brackets as \\{ \\} \\[ \\] so they do not open macros or links."
+  - "Replace <br> and other in-cell line breaks with two backslashes, and give empty cells a single space so they do not merge with a neighbour."
+  - "Paste the result into a surface that renders wiki markup, such as Confluence Data Center's legacy Insert > Markup dialog, a Jira Data Center text field, or a Jira REST API v2 field."
+  - "In Confluence Cloud's new editor, paste the Markdown or a rendered table instead, then check columns with empty or escaped cells."
+faqs:
+  - question: "Why does my pasted Markdown table stay as plain text in Jira or Confluence?"
+    answer: "The editor does not read Markdown pipe tables as tables in every surface. Confluence Cloud's new editor converts Markdown shortcuts while you type and reliably accepts a rendered table pasted from a spreadsheet, but pasted pipe tables are inconsistent. Jira Cloud's current editor accepts Markdown shortcuts and a subset of pasted Markdown, while Jira Data Center text fields and Jira REST API v2 use wiki markup. Match the paste format to the surface, and test one table before pasting a long document."
+  - question: "What is the wiki markup for a Markdown table header row?"
+    answer: "Use double pipes: a Markdown header | Owner | Status | becomes ||Owner||Status||. Delete the | --- | --- | delimiter row entirely because wiki markup has no separator row. Data rows use single pipes: | Platform | In review |. This syntax is the same in Confluence wiki markup and Jira wiki markup."
+  - question: "How do I keep a pipe character inside a table cell?"
+    answer: "Write it as \\| in the Markdown source and keep it as \\| in the wiki output. A single pipe separates cells, so an unescaped one adds a column. In GitHub-flavored Markdown a code span still splits on pipes unless the pipe is escaped, so backticks alone are not enough: write `a \\| b` to get a code span containing a pipe."
+  - question: "How do I add a line break inside a wiki table cell?"
+    answer: "Use two consecutive backslashes, often written \\\\. That is the Confluence and Jira wiki line break, and it also works between paragraphs and list items. Markdown's <br> tag and two trailing spaces both map to it. Avoid blank lines inside a row: wiki markup reads a line break as a new row, so keep one row per source line."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Copying a table from a GitHub README into Jira or Confluence usually ends with shifted columns or a wall of pipes and dashes. The table looks right in the Markdown preview and wrong the moment it lands in the editor, because Atlassian products do not use Markdown tables. They use wiki markup, and each surface accepts it differently.
+
+> Confluence and Jira wiki markup write table headers as `||Header||` and data cells as `|Cell|`, with one line per row and no delimiter row. Convert each Markdown table to that syntax, escape literal pipes and braces, and turn `<br>` into `\\`. The [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/) does this in your browser, whole document at once.
+
+<ToolCallout slug="markdown-to-confluence" />
+
+## Side by side: Markdown vs Jira and Confluence wiki syntax
+
+The two table formats differ in exactly three places: the delimiter row disappears, the header cells switch to double pipes, and the data cells use single pipes.
+
+| What you want | Markdown (GFM) | Wiki markup (Jira and Confluence) |
+| --- | --- | --- |
+| Table header row | `\| Field \| Value \|` | `\|\|Field\|\|Value\|\|` |
+| Separator row | `\| --- \| --- \|` | Removed |
+| Data row | `\| Owner \| Platform \|` | `\|Owner\|Platform\|` |
+| Literal pipe in a cell | <code>&#124; EU &#92;&#124; US &#124;</code> (escaped) | <code>&#124;EU &#92;&#124; US&#124;</code> (escaped) |
+| Line break in a cell | `<br>` or two spaces | `\\` |
+| Bold in a cell | `**bold**` | `*bold*` |
+| Italic in a cell | `*italic*` | `_italic_` |
+| Inline code in a cell | `` `code` `` | `{{code}}` |
+| Link in a cell | `[text](url)` | `[text\|url]` |
+| Column alignment | `:---`, `:---:`, `---:` | No wiki markup equivalent |
+
+The alignment row is the one feature that does not survive. Wiki markup tables do not store column alignment, so `:---:` is dropped and a warning is worth reading before you assume the table is identical.
+
+## A concrete conversion
+
+Take an RFC summary table that uses bold text, a Jira link, inline code, and a two-line cell:
+
+```markdown
+| Field | Value | Notes |
+| --- | --- | --- |
+| Ticket | [PAY-142](https://jira.example.com/browse/PAY-142) | Tracks the rollout |
+| Cutover | `2026-01-15` | Freeze window <br> 48 hours |
+| Region | EU \| US | A literal pipe in a cell |
+```
+
+The converted wiki markup is four lines, ready to paste into a field that renders wiki markup:
+
+```text
+||Field||Value||Notes||
+|Ticket|[PAY-142|https://jira.example.com/browse/PAY-142]|Tracks the rollout|
+|Cutover|{{2026-01-15}}|Freeze window\\48 hours|
+|Region|EU \| US|A literal pipe in a cell|
+```
+
+Notice what changed inside the cells: Markdown bold became `*text*`, italic became `_text_`, the code span became `{{2026-01-15}}`, the link became `[text|url]`, `<br>` became `\\`, and the escaped pipe stayed escaped.
+
+## Three edge cases that shift columns
+
+### 1. A pipe inside a cell, with or without backticks
+
+In GitHub-flavored Markdown, a literal pipe inside a cell must be written `\|`, including inside a code span. Many hand-written tables use backticks around a pipe without escaping it, and GitHub splits that row into extra cells. The converter reports the row with its line number and either pads or drops the extra cell instead of hiding the problem. In the output, every literal pipe inside a cell is written `\|` so the wiki renderer keeps it in the cell.
+
+### 2. Empty cells and `<br>` line breaks
+
+An empty Markdown cell becomes `| |` with a space, not `||`. In a data row, two adjacent pipes are easy to read as a header separator, so the space keeps the cell unambiguous. A cell that spans two lines with `<br>` (the usual way to put a line break inside a Markdown table) becomes `\\`, which is the wiki line break. Do not paste a raw newline inside a wiki table row: wiki markup reads each line as a new row.
+
+### 3. Braces and brackets that open macros
+
+Wiki markup treats `{` as the start of a macro and `[` as the start of a link. A cell that says `{code}` or `[draft]` changes the rendered page unless the characters are escaped as `\{code\}` and `\[draft\]`. The converter escapes braces and brackets in plain text by default, while keeping the brackets it generated for real Markdown links.
+
+## Pick the paste path for your Atlassian product
+
+Wiki markup is not accepted everywhere, and Atlassian's own documentation now limits the Insert > Markup dialog to the legacy Confluence editor. Check this table before you paste.
+
+| Surface (December 2026) | Accepts wiki markup? | What to paste instead |
+| --- | --- | --- |
+| Confluence Data Center or Server, legacy editor, Insert > Markup | Yes | Converted wiki markup, or Markdown through the same dialog |
+| Jira Data Center or Server text fields and the wiki renderer | Yes | Converted wiki markup |
+| Jira REST API v2 text fields | Yes, wiki markup is the v2 text format | Converted wiki markup; API v3 expects ADF instead |
+| Confluence Cloud new editor | No, per Atlassian's wiki markup page | Markdown or a rendered table; re-check tables with empty or escaped cells |
+| Confluence REST API storage format | No, it expects XHTML storage format | Use a storage-format converter, not wiki markup |
+| Confluence admin screens (space header and footer, link browser Advanced tab) | Yes | Converted wiki markup |
+
+This matters for engineering managers moving docs into Jira: a procedure that works on Jira Data Center does not automatically work in the Jira Cloud editor, and the fix is a different paste format, not a different table.
+
+## Convert a whole document, not just one table
+
+Most conversion tools take a single table. The [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/) walks the whole document: headings become `h2. Title`, bullet lists become `* item` with nested `**` levels, ordered lists become `# item`, blockquotes become `{quote}` blocks, fenced code becomes `{code:bash}`, and every table in the file is converted with its cells intact. Turn on Tables only when you need just the tables for a comment field, and check the warnings list for ragged rows, dropped alignment, and unclosed code fences.
+
+To move the same content into other formats afterwards, pass it through the [JSON Formatter](/tools/json-formatter/) or convert structured front matter with the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/). For the full syntax lookup, see the [Jira wiki markup cheat sheet](/blog/jira-wiki-markup-cheat-sheet-markdown/), and for a repeatable docs-as-code process read [how to write RFCs in Markdown and publish to Confluence](/blog/markdown-to-confluence-wiki-workflow/).
+
+## Frequently asked questions
+
+### Why does my pasted Markdown table stay as plain text?
+
+The surface you pasted into does not parse Markdown tables. Confluence Cloud's new editor converts Markdown shortcuts as you type and accepts a rich table copied from a spreadsheet or rendered page, while Data Center text fields and Jira REST API v2 expect wiki markup. Convert the table to wiki markup for those surfaces, or paste the rendered table in the Cloud editor.
+
+### What is the wiki markup for a Markdown header row?
+
+`||Owner||Status||`. Remove the `| --- | --- |` separator row and write each data row with single pipes: `|Platform|In review|`. Jira and Confluence use the same table markup.
+
+### How do I keep a pipe inside a cell?
+
+Write `\|` in Markdown and keep `\|` in the wiki output. A single pipe separates cells, so an unescaped pipe adds a column. Code spans are not exempt: a pipe inside backticks must still be escaped in a GFM table.
+
+### How do I add a line break inside a cell?
+
+Use `\\`, the Confluence and Jira wiki line break. Markdown's `<br>` and two trailing spaces both map to it, and each table row must stay on one line.
