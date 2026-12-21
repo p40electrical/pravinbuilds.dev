@@ -82,6 +82,40 @@ describe("markdown-to-confluence logic", () => {
     expect(result.output).toBe("||Code||Note||\n|{{a \\| b}}|ok|");
   });
 
+  it("escapes literal backslashes in text, table cells, code spans, and image alt text", () => {
+    const paragraph = convertMarkdown(String.raw`Path C:\temp and \\{code} plus \\[draft].`);
+    expect(paragraph.ok).toBe(true);
+    if (!paragraph.ok) return;
+    expect(paragraph.output).toBe(String.raw`Path C:\\temp and \\\{code\} plus \\\[draft\].`);
+
+    const table = convertMarkdown(
+      "| Field | Value |\n| --- | --- |\n| Path | C:\\temp |\n| Code | `C:\\temp` |\n| Pipe | a \\\\| b |",
+    );
+    expect(table.ok).toBe(true);
+    if (!table.ok) return;
+    expect(table.output).toBe(
+      "||Field||Value||\n|Path|C:\\\\temp|\n|Code|{{C:\\\\temp}}|\n|Pipe|a \\\\\\| b|",
+    );
+
+    const code = convertMarkdown("Use `C:\\temp\\{x}` here.");
+    expect(code.ok).toBe(true);
+    if (!code.ok) return;
+    expect(code.output).toBe("Use {{C:\\\\temp\\\\\\{x\\}}} here.");
+
+    const image = convertMarkdown("![a\\|b](https://example.com/a.png)");
+    expect(image.ok).toBe(true);
+    if (!image.ok) return;
+    expect(image.output).toBe("!https://example.com/a.png|alt=a\\\\\\|b!");
+
+    const rawTable = convertMarkdown(
+      "| Field | Value |\n| --- | --- |\n| Pipe | a \\\\| b |\n| Code | `x\\|y` |",
+      { escapeLiterals: false },
+    );
+    expect(rawTable.ok).toBe(true);
+    if (!rawTable.ok) return;
+    expect(rawTable.output).toBe("||Field||Value||\n|Pipe|a \\\\\\| b|\n|Code|{{x\\|y}}|");
+  });
+
   it("warns about column alignment and ragged rows with line numbers", () => {
     const aligned = convertMarkdown("| Left | Right |\n| :--- | ---: |\n| a | b |");
     expect(aligned.ok).toBe(true);

@@ -82,14 +82,14 @@ Wiki markup gives special meaning to punctuation that Markdown treats as plain t
 
 | Character | Escape as | Why |
 | --- | --- | --- |
-| `\|` | `\\\|` | Separates table cells |
-| `{` | `\\{` | Opens a macro such as `{code}` or `{color}` |
-| `}` | `\\}` | Closes a macro |
-| `[` | `\\[` | Opens a link or an anchor |
-| `]` | `\\]` | Closes a link |
-| `*` | `\\*` | Bold delimiter when paired |
-| `_` | `\\_` | Italic delimiter when paired |
-| `-` | `\\-` | Strikethrough or list marker when paired |
+| `\|` | <code>&#92;&#124;</code> | Separates table cells |
+| `{` | `\{` | Opens a macro such as `{code}` or `{color}` |
+| `}` | `\}` | Closes a macro |
+| `[` | `\[` | Opens a link or an anchor |
+| `]` | `\]` | Closes a link |
+| `*` | `\*` | Bold delimiter when paired |
+| `_` | `\_` | Italic delimiter when paired |
+| `-` | `\-` | Strikethrough or list marker when paired |
 
 Inside a generated link such as `[PAY-142|https://example.com]`, keep the separator pipe unescaped. Inside a table cell, the pipes around the link are safe because the wiki parser reads the link construct before it splits cells.
 

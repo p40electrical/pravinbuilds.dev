@@ -154,14 +154,11 @@ function addWarning(state: State, line: number | null, message: string): void {
 }
 
 function escapePlain(text: string, ctx: { escapeLiterals: boolean; tableCell: boolean }): string {
-  let out = text;
-  if (ctx.escapeLiterals) {
-    out = out.replace(/[{}[\]]/g, "\\$&");
-  }
-  if (ctx.tableCell) {
-    out = out.replace(/\|/g, "\\|");
-  }
-  return out;
+  // Escape backslashes in the same pass so input like \{ or \| cannot consume the new escape.
+  if (ctx.escapeLiterals && ctx.tableCell) return text.replace(/[\\{}[\]|]/g, "\\$&");
+  if (ctx.escapeLiterals) return text.replace(/[\\{}[\]]/g, "\\$&");
+  if (ctx.tableCell) return text.replace(/[\\|]/g, "\\$&");
+  return text;
 }
 
 function findClosingBackticks(text: string, from: number, run: number): number {
@@ -339,7 +336,10 @@ function convertInline(input: string, ctx: InlineContext): string {
       } else if (literal === "{" || literal === "}" || literal === "[" || literal === "]") {
         out += ctx.escapeLiterals ? `\\${literal}` : literal;
       } else {
-        out += literal;
+        out += escapePlain(literal, {
+          escapeLiterals: ctx.escapeLiterals,
+          tableCell: ctx.tableCell,
+        });
       }
       index += 2;
       continue;
@@ -355,10 +355,16 @@ function convertInline(input: string, ctx: InlineContext): string {
           code = code.slice(1, -1);
         }
         code = code.replace(/\s*\n\s*/g, " ");
-        if (ctx.escapeLiterals) code = code.replace(/[{}]/g, "\\$&");
         if (ctx.tableCell) {
           // GFM tables escape a pipe inside a code span as \|; restore it, then re-escape for wiki.
-          code = code.replace(/\\\|/g, "|").replace(/\|/g, "\\|");
+          code = code.replace(/\\\|/g, "|");
+        }
+        if (ctx.escapeLiterals && ctx.tableCell) {
+          code = code.replace(/[\\{}|]/g, "\\$&");
+        } else if (ctx.escapeLiterals) {
+          code = code.replace(/[\\{}]/g, "\\$&");
+        } else if (ctx.tableCell) {
+          code = code.replace(/[\\|]/g, "\\$&");
         }
         out += `{{${code}}}`;
         index = close + run;
@@ -372,7 +378,7 @@ function convertInline(input: string, ctx: InlineContext): string {
     if (char === "!" && input[index + 1] === "[") {
       const image = parseLinkAt(input, index + 1);
       if (image) {
-        const alt = image.label.trim().replace(/\|/g, "\\|");
+        const alt = image.label.trim().replace(/[\\|]/g, "\\$&");
         state.stats.images += 1;
         out += alt ? `!${image.dest}|alt=${alt}!` : `!${image.dest}!`;
         index = image.end;
