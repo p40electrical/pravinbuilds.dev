@@ -1,0 +1,198 @@
+---
+title: "GitHub Copilot Cloud Dotfiles: Scaffold a Valid .copilot Folder and Avoid the 4 Setup Gotchas"
+description: "Scaffold a valid .copilot dotfiles repo for GitHub Copilot Cloud, lint secrets and local paths, and avoid the 4 setup gotchas that block sync."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["copilot-cloud-dotfiles-scaffolder", "skill-md-auditor", "yaml-frontmatter-to-json"]
+tags: ["github-copilot", "dotfiles", "agent-skills", "custom-agents", "github-codespaces"]
+howToSteps:
+  - "Create or choose a personal GitHub repository for dotfiles and keep unrelated files out of it."
+  - "Use the Copilot Cloud Dotfiles Scaffolder to write copilot-instructions.md, skills/<name>/SKILL.md, and agents/<name>.agent.md under a root .copilot folder."
+  - "Fix any blocking lint errors, then download the ZIP and unzip it at the root of the dotfiles repository."
+  - "Create the private repository with gh repo create --private, commit the .copilot folder, and push the default branch."
+  - "Open Copilot > Cloud settings, select the dotfiles repository, enable Sync your customizations to the cloud, and start or resume a cloud sandbox session."
+faqs:
+  - question: "What folder structure does Copilot Cloud need in a dotfiles repository?"
+    answer: "Copilot Cloud reads a .copilot directory at the repository root. It expects copilot-instructions.md for personal instructions, skills/SKILL-NAME/SKILL.md for each personal skill, and agents/AGENT-NAME.agent.md for each personal custom agent. If the root .copilot directory is missing, Copilot does not install the repository's dotfiles. The file formats match the personal customizations used by Copilot CLI under ~/.copilot."
+  - question: "Why does my dotfiles repository not apply to Copilot sessions on GitHub Actions?"
+    answer: "Dotfiles personalization works only in cloud sandboxes, not in sessions that run on GitHub Actions. When you start a session where you can choose an environment, pick Cloud instead of Actions. Changes to the dotfiles repository take effect the next time a cloud sandbox is created or resumed, not in a sandbox that is already running."
+  - question: "Does Copilot run install.sh or bootstrap.sh from my dotfiles repository?"
+    answer: "No. Unlike GitHub Codespaces, Copilot does not run dotfiles installation scripts such as install.sh or bootstrap.sh. Put the customization files directly under .copilot. Copilot also copies the entire repository's contents into the sandbox home directory when a root .copilot directory exists, not just the .copilot folder, so keep unrelated files and secrets out of that repository."
+  - question: "Are Copilot Cloud dotfiles and Codespaces dotfiles the same setting?"
+    answer: "Yes. Copilot uses the same dotfiles repository setting as GitHub Codespaces. You can enable dotfiles and select the repository under Copilot > Cloud settings or under Codespaces settings. Both pages share one selection, so changing it in either place changes the repository used for both. You do not need to create a codespace to use dotfiles with Copilot."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+GitHub Copilot Cloud dotfiles use a root `.copilot/` directory with `copilot-instructions.md`, `skills/<SKILL-NAME>/SKILL.md`, and `agents/<AGENT-NAME>.agent.md`. The [Copilot Cloud Dotfiles Scaffolder](/tools/copilot-cloud-dotfiles-scaffolder/) builds that folder as a ZIP in your browser tab, lints secrets and local paths, and prints `gh repo create --private` commands. Use it to set up personal customizations once and reuse them across cloud sessions.
+
+<ToolCallout slug="copilot-cloud-dotfiles-scaffolder" />
+
+GitHub shipped Copilot Cloud dotfiles on December 17, 2026. Before that release, skills and agents saved in your local `~/.copilot` directory stayed on your machine, and skills defined in a repository served only that repository. With dotfiles, your personal instructions, skills, and custom agents travel with you across cloud sessions, whether you start them on github.com or GitHub Mobile. Personal skills and custom agents also appear in the **Installed** tab on the [Customize page](https://github.com/copilot/customize?tab=installed), and custom agents show up in the agent picker when you start a cloud session from github.com.
+
+The setup is small, but four details decide whether it works on the first try. This guide shows the exact folder layout, the four gotchas, and a repeatable workflow that produces a clean private repository.
+
+## The valid `.copilot` folder structure
+
+Your dotfiles repository must contain a `.copilot` directory at its root. A `.copilot` folder nested somewhere else, or a repository with no `.copilot` directory, is ignored. Inside that folder, the layout matches the personal customizations for GitHub Copilot CLI:
+
+```text
+your-dotfiles-repo/
+└── .copilot/
+    ├── copilot-instructions.md
+    ├── skills/
+    │   └── release-notes/
+    │       └── SKILL.md
+    └── agents/
+        └── reviewer.agent.md
+```
+
+| Path in the dotfiles repository | Required | Format and rules | Purpose |
+| --- | --- | --- | --- |
+| `.copilot/copilot-instructions.md` | Optional | Markdown, no frontmatter required | Cross-repository guidance such as response tone, preferred language, or coding conventions. |
+| `.copilot/skills/<SKILL-NAME>/SKILL.md` | Optional | YAML frontmatter with required `name` and `description`, then a Markdown body. The file must be named `SKILL.md`. | A repeatable workflow Copilot loads when the description matches the task. |
+| `.copilot/agents/<AGENT-NAME>.agent.md` | Optional | YAML frontmatter with a required `description`, optional `name`, `tools`, and other CLI settings, then a Markdown body. | A specialist subagent with its own instructions and optional tool allowlist. |
+
+The format references are the Copilot CLI guides for [agent skills](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) and [custom agents](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/create-custom-agents-for-cli). Two naming rules matter in practice:
+
+- **Skill names use lowercase letters and hyphens.** The `name` field should match the skill folder name. The scaffold enforces lowercase letters, numbers, and single hyphens, up to 64 characters, so the folder path stays portable on case-sensitive Linux sandboxes.
+- **An agent's ID comes from its file name.** `agents/reviewer.agent.md` has the ID `reviewer`. The optional `name` field is for display and does not affect deduplication. If a personal agent and a repository agent share the same ID, the personal agent wins.
+
+Here is the frontmatter the scaffolder writes for the sample skill and agent:
+
+```markdown
+---
+name: "release-notes"
+description: "Draft release notes from merged pull requests and commits. Use when asked to prepare a changelog or release notes."
+---
+
+## Steps
+
+1. Read merged pull requests since the last release tag.
+2. Group changes into Added, Changed, Fixed, and Security.
+```
+
+```markdown
+---
+name: "reviewer"
+description: "Reviews a change for bugs, missing tests, and risky behavior. Use when asked for a code review or before opening a pull request."
+---
+
+Review the requested change and report findings in this order:
+```
+
+Quoting YAML values is valid YAML and prevents a colon or quote inside a description from breaking the file when the frontmatter is parsed. To inspect parsed frontmatter as JSON, paste it into the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/).
+
+## The four setup gotchas
+
+### 1. Dotfiles work only in cloud sandboxes, not on GitHub Actions
+
+The documentation is explicit: dotfiles personalization works only in **cloud sandboxes** and does not apply to sessions that run on GitHub Actions. That matters because some Copilot sessions still run on Actions, and setup steps in `.github/workflows/copilot-setup-steps.yml` apply only to Actions sessions. When you start a session and can choose an environment, select **Cloud**, not **Actions**. Changes to the dotfiles repository take effect the next time a sandbox is created or resumed; a sandbox that is already running does not pick them up.
+
+### 2. The dotfiles setting is shared with Codespaces
+
+Copilot uses the same dotfiles repository setting as GitHub Codespaces. You can enable dotfiles and pick the repository under your personal **Copilot > Cloud** settings or under your **Codespaces** settings. Both pages share one selection, so changing it in one place changes the repository used for the other. You do not need to create a codespace to use dotfiles with Copilot.
+
+This coupling is convenient if you already keep a dotfiles repository for Codespaces, but it can surprise you if that repository is full of shell configuration and setup scripts. Read the next gotcha before you reuse that repository.
+
+### 3. The whole repository is copied, not just `.copilot`
+
+When the dotfiles repository contains a root `.copilot` directory, Copilot copies the **entire repository's contents** into the sandbox's home directory, not only the `.copilot` folder. The personal customizations are then available under `~/.copilot`.
+
+That design turns repository hygiene into a security rule:
+
+- Keep unrelated files, old notes, and local configuration out of the dotfiles repository.
+- Never commit secrets or credentials. The documentation says this directly, and a copied home directory makes a leak more likely to spread into every sandbox.
+- Do not add a root README or test fixtures unless you accept that they will land in the sandbox home directory too. The scaffolder's ZIP contains only `.copilot/` files for this reason.
+
+### 4. Copilot does not run dotfiles install scripts
+
+Unlike GitHub Codespaces, Copilot does not run dotfiles installation scripts such as `install.sh` or `bootstrap.sh`. If your current dotfiles repository creates `~/.copilot` files from a script, Copilot Cloud will not run that script. Put the customization files directly in the repository under `.copilot` instead.
+
+The linter in the scaffolder flags references to `install.sh`, `bootstrap.sh`, or `setup.sh` as warnings so you can replace them with checked-in files.
+
+## Dotfiles compared with other Copilot customizations
+
+| Customization | Where it lives | Applies to | What it can carry | Main gotcha |
+| --- | --- | --- | --- | --- |
+| Personal dotfiles | `.copilot/` in your dotfiles repository | Your cloud sandbox sessions across repositories | Personal instructions, skills, and custom agents | Whole repository is copied; no install scripts; setting is shared with Codespaces. |
+| Repository customizations | `.github/` in a project repository | Everyone who works in that repository | Repository instructions, project skills, and project agents | Visible to collaborators and limited to that repository. |
+| Local `~/.copilot` files | Your machine's home directory | Copilot CLI sessions on that machine | Personal instructions, skills, and custom agents | Not available in cloud sessions unless the files are also in the dotfiles repository. |
+| Personal custom instructions in settings | Copilot settings on GitHub | Every Copilot conversation in the cloud on github.com and GitHub Mobile | Natural-language response preferences only | Highest instruction priority, but does not provide skills or custom agents. |
+
+If multiple instruction sets apply, personal instructions take the highest priority, repository instructions come next, and organization instructions are prioritized last. All relevant sets are still provided to Copilot, so avoid contradictory rules across them.
+
+## Step-by-step: scaffold, create, and enable
+
+1. **Scaffold the bundle.** Open the [Copilot Cloud Dotfiles Scaffolder](/tools/copilot-cloud-dotfiles-scaffolder/), enter your GitHub owner and repository name, and fill in instructions, skills, and agents. Click **Load Example** for a working layout with one skill and one agent.
+2. **Fix the lint findings first.** Secret patterns block the ZIP. Local paths and install-script references produce warnings that you should fix before committing.
+3. **Download the ZIP.** The file is named after the repository, such as `copilot-dotfiles.zip`, and contains only `.copilot/` files.
+4. **Create the private repository and push the files.** The tool prints the commands for your owner and repository:
+
+```bash
+gh repo create octocat/copilot-dotfiles --private --disable-issues --disable-wiki
+gh repo clone octocat/copilot-dotfiles
+cd copilot-dotfiles
+unzip ~/Downloads/copilot-dotfiles.zip -d .
+git add .copilot
+git commit -m "Add Copilot Cloud dotfiles"
+git branch -M main
+git push -u origin main
+```
+
+On Windows PowerShell, replace the `unzip` line with `Expand-Archive .\copilot-dotfiles.zip -DestinationPath .`.
+
+5. **Enable dotfiles for Copilot Cloud.** Open [Copilot > Cloud settings](https://github.com/settings/copilot/coding_agent), select your dotfiles repository, and enable **Sync your customizations to the cloud**. The same selection appears in Codespaces settings.
+6. **Verify in a new sandbox.** Start a cloud sandbox session or resume an existing one. Open the [Customize page](https://github.com/copilot/customize?tab=installed) and confirm your skills and custom agents appear in the **Installed** tab. Custom agents also appear in the agent picker for cloud sessions started from github.com.
+
+If you already have a dotfiles repository, skip the `gh repo create` and `gh repo clone` steps, unzip into your existing clone, commit only `.copilot`, and enable that repository in the same settings page.
+
+## What the linter checks, and why it runs locally
+
+The scaffolder is a static checker and file generator. Nothing you type is uploaded, and the ZIP is assembled in the browser tab. The linter covers three groups of problems:
+
+- **Structure and metadata.** Missing owner or repository, invalid branch names, invalid skill or agent names, duplicate names that would write to the same path, missing descriptions, bad tool tokens, and lengths over the supported limits.
+- **Secrets.** GitHub tokens, OpenAI and Anthropic style API keys, AWS access keys, Slack tokens, Google API keys, private key blocks, bearer tokens, and hardcoded credential assignments. Any match is a blocking error so the ZIP cannot be downloaded with a secret in it. The report never prints the matched secret value.
+- **Cloud portability.** Local paths such as `/Users/name/...`, `/home/name/...`, `C:\Users\name\...`, `~/...`, and `file://` URLs, plus references to install or bootstrap scripts. These are warnings because the files may still work, but they often point to something that will not exist or will not run in a cloud sandbox.
+
+Every finding includes the generated file path and the line and column in that file. To audit an existing skill more deeply, such as hidden Unicode, URL downloads, or shell commands inside a bundled folder, use the [SKILL.md Dependency Auditor](/tools/skill-md-auditor/).
+
+## Three edge cases to plan for
+
+### 1. The repository has `.copilot`, but Copilot ignores it
+
+Check that `.copilot` is at the repository root and not inside another folder. Also check that the repository you selected in settings is the one you pushed to, and that the branch you pushed is the default branch Copilot reads. A missing root `.copilot` directory means no dotfiles are installed at all.
+
+### 2. You reuse a Codespaces dotfiles repository that contains scripts and other files
+
+Because the dotfiles setting is shared, reusing an existing Codespaces repository is allowed, but Copilot copies the whole repository into the sandbox home directory and does not run `install.sh` or `bootstrap.sh`. Only the root `.copilot` directory is read as customizations. If the repository contains unrelated files, private notes, or secrets, move the `.copilot` directory into a dedicated repository instead of pointing Copilot at the old one.
+
+### 3. A running sandbox does not show the change
+
+Dotfiles changes are applied when a cloud sandbox is created or resumed, not while it is running. Start a new sandbox session or resume an existing one. If the session runs on GitHub Actions, dotfiles do not apply at all, so switch the environment to Cloud where that choice is available.
+
+## Frequently asked questions
+
+### What folder structure does Copilot Cloud need in a dotfiles repository?
+
+Copilot Cloud reads a `.copilot` directory at the repository root. It expects `copilot-instructions.md` for personal instructions, `skills/SKILL-NAME/SKILL.md` for each personal skill, and `agents/AGENT-NAME.agent.md` for each personal custom agent. If the root `.copilot` directory is missing, Copilot does not install the repository's dotfiles. The file formats match the personal customizations used by Copilot CLI under `~/.copilot`.
+
+### Why does my dotfiles repository not apply to Copilot sessions on GitHub Actions?
+
+Dotfiles personalization works only in cloud sandboxes, not in sessions that run on GitHub Actions. When you start a session where you can choose an environment, pick Cloud instead of Actions. Changes to the dotfiles repository take effect the next time a cloud sandbox is created or resumed, not in a sandbox that is already running.
+
+### Does Copilot run install.sh or bootstrap.sh from my dotfiles repository?
+
+No. Unlike GitHub Codespaces, Copilot does not run dotfiles installation scripts such as `install.sh` or `bootstrap.sh`. Put the customization files directly under `.copilot`. Copilot also copies the entire repository's contents into the sandbox home directory when a root `.copilot` directory exists, not just the `.copilot` folder, so keep unrelated files and secrets out of that repository.
+
+### Are Copilot Cloud dotfiles and Codespaces dotfiles the same setting?
+
+Yes. Copilot uses the same dotfiles repository setting as GitHub Codespaces. You can enable dotfiles and select the repository under Copilot > Cloud settings or under Codespaces settings. Both pages share one selection, so changing it in either place changes the repository used for both. You do not need to create a codespace to use dotfiles with Copilot.
+
+## Sources
+
+- [GitHub Changelog: Customize GitHub Copilot in the cloud with dotfiles](https://github.blog/changelog/2026-12-17-sync-your-copilot-customizations-to-the-cloud-with-dotfiles/), December 17, 2026.
+- [GitHub Docs: Personalizing your cloud sessions](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/personalize-cloud-sessions).
+- [GitHub Docs: About cloud sandboxes for GitHub Copilot](https://docs.github.com/en/copilot/concepts/security-governance-and-network-settings/about-cloud-sandboxes).
+- [GitHub Docs: Adding agent skills for GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills).
+- [GitHub Docs: Creating and using custom agents for GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/create-custom-agents-for-cli).

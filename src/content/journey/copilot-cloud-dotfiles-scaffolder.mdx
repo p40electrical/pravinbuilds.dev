@@ -1,0 +1,39 @@
+---
+title: "Copilot Cloud Dotfiles Scaffolder"
+description: "Ship log: a browser scaffolder and linter for GitHub Copilot Cloud dotfiles repos, with a .copilot ZIP and gh repo create commands."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["copilot-cloud-dotfiles-scaffolder", "skill-md-auditor", "yaml-frontmatter-to-json"]
+---
+
+The Copilot Cloud Dotfiles Scaffolder is live: [Copilot Cloud Dotfiles Scaffolder](/tools/copilot-cloud-dotfiles-scaffolder/).
+
+The seed was "scaffold and lint a .copilot cloud dotfiles ZIP (copilot-instructions.md, skills, agents) with gh repo create --private commands." GitHub shipped Copilot Cloud dotfiles on December 17, 2026, two days before this build. The feature is small on the surface: push a `.copilot` folder to a dotfiles repository and your personal instructions, skills, and custom agents follow you across cloud sessions. The sharp edges are all in the setup details, so the tool had to do more than emit three Markdown files.
+
+## What shipped
+
+- **The official `.copilot/` layout.** The generator writes `.copilot/copilot-instructions.md`, `.copilot/skills/<SKILL-NAME>/SKILL.md`, and `.copilot/agents/<AGENT-NAME>.agent.md`. Skill and agent frontmatter uses quoted YAML scalars so a colon, quote, or Unicode character in a description cannot break the file.
+- **A built-in ZIP writer.** The download is a valid ZIP with UTF-8 file names, CRC32 checksums, and a fixed timestamp for deterministic output. No zip dependency was added. The same bytes are returned to the MCP adapter as base64.
+- **Structural validation.** Owner, repository, and branch names are checked against GitHub and git rules. Skill and agent names must be lowercase with single hyphens, unique, and 64 characters or fewer. Descriptions are required and capped at 1,024 characters. Optional agent tool lists are validated token by token.
+- **Secret and portability linting.** GitHub tokens, API keys, AWS keys, Slack tokens, private key blocks, bearer tokens, and hardcoded credential assignments block the ZIP. Local macOS, Linux, and Windows paths, home-relative paths, `file://` URLs, and install-script references are warnings. Findings carry the generated file path plus line and column, and secret values are never printed in the report.
+- **Setup commands and preview.** The output tabs show the `gh repo create --private` workflow, a file tree with every generated file, and the full lint report. An existing-repository variant is included.
+- **Live UI and sharing.** The workspace validates as you type, reports findings in a list, downloads the ZIP from the toolbar or the summary panel, and stores the form state in the URL hash when it fits under the share limit. The layout uses the same two-column `ToolWorkspace` pattern as the other tools, with `ph-no-capture` on every input and output container.
+- **MCP and API ready.** `logic.ts` stays pure, and the `copilot_cloud_dotfiles_scaffolder` adapter exposes the same generator with a 128 KB input cap.
+
+## The lesson: the whole repository is copied, so the ZIP must not contain extras
+
+My first draft included a root `README.md` with setup notes and a short `install.sh` helper. That felt helpful until I re-read the GitHub documentation: when the dotfiles repository contains a root `.copilot` directory, Copilot copies the **entire repository** into the sandbox home directory, not only `.copilot`. Copilot also does not run dotfiles install scripts such as `install.sh` or `bootstrap.sh`, unlike Codespaces.
+
+Both facts change what a scaffolder should generate. A README or script at the root would be copied into the home directory of every sandbox, and the script would sit there without ever running. The fix was to make the ZIP contain only `.copilot/` files, put the setup notes in the tool's commands tab and this guide, and add a lint warning when instructions, skills, or agents mention `install.sh`, `bootstrap.sh`, or `setup.sh`. The same reasoning is why the generated commands run `git add .copilot` instead of `git add .`.
+
+A smaller technical surprise came from the ZIP writer. Using STORE entries with no compression avoids a dependency and is plenty small for Markdown files under 128 KB, but the UTF-8 general purpose flag and a fixed DOS timestamp both matter: without the flag, non-ASCII file contents or names can be misread by some extractors, and without a fixed timestamp the same input produces different bytes on every build. The tests extract the archive with a tiny reader and compare every file and CRC32, and the standard `123456789` CRC check value pins the checksum implementation.
+
+## Verification
+
+The tool passed Biome, `pnpm typecheck`, Vitest logic and MCP tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the generated output was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guide: [GitHub Copilot Cloud Dotfiles: Scaffold a Valid .copilot Folder and Avoid the 4 Setup Gotchas](/blog/github-copilot-cloud-dotfiles-folder-structure/).
