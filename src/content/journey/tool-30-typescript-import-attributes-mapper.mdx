@@ -1,0 +1,38 @@
+---
+title: "Tool #30 / 100: TypeScript Import Attributes Generator"
+description: "Ship log for Tool #30: a browser generator for TypeScript 7.1 import-attribute .d.ts declarations, tsconfig contentMappers, and tsc --runExternalCode commands."
+pubDate: 2026-12-19
+author: kabir-nair
+toolNumber: 30
+relatedTools: ["typescript-import-attributes-mapper", "json-schema-to-ts", "web-install-snippet-gen"]
+---
+
+Tool #30 is live: [TypeScript Import Attributes Generator](/tools/typescript-import-attributes-mapper/).
+
+TypeScript 7.1 shipped on December 17, 2026 with three changes that affect asset imports: ambient module declarations can match import attributes such as `with { type: "css" }`, `tsconfig.json` accepts top-level `contentMappers` for formats such as `.vue` and `.astro`, and Wasm source-phase imports use `import source`. The migration is mostly configuration, but the rules are spread across the announcement, two handbook pages, and a handful of new error codes. The tool generates the global `.d.ts` file, the `tsconfig.json`, and the `tsc` commands from Browser, Vue, and Wasm presets, and reports exact line and column errors for the content mapper list.
+
+## What shipped
+
+- **Pure generator module in `logic.ts`.** Presets for Browser, Vue, and Wasm; ambient declarations for `declare module "*" with { type: "css" | "text" | "bytes" }`; top-level `contentMappers` output; module, target, DOM lib, and `esnext.modulesource` handling; automatic `rewriteRelativeImportExtensions` for `ember-content-mapper`. No new dependencies.
+- **Line and column parser for content mappers.** One mapper per line as `package [extensions...] [options JSON]`. A small hand-written JSON parser tracks offsets, so errors such as a missing value, a trailing comma, a bad escape, or deeply nested options point to the exact line and column. It also catches duplicate packages and duplicate extensions.
+- **Checks tied to real TypeScript 7.1 behavior.** Library-package warning, disk validation limit, CSS Modules versus `type: "css"`, `--runExternalCode` requirement, mapper child-process security, pre-1.0 mapper packages, TS2318 for Wasm source imports, and TS18075 for a missing mapper package.
+- **Copyable sections and share links.** Separate copy buttons for the `.d.ts`, `tsconfig.json`, and `tsc` commands, a full bundle in `#tool-output`, and a URL hash that keeps only the generator settings.
+- **MCP adapter.** `typescript_import_attributes_mapper` exposes the same generator with a 16 KB input cap and returns the declarations, parsed tsconfig, commands, warnings, and report as structured data.
+
+## The lesson: do not generate a `*.wasm` declaration for source imports
+
+The first draft treated the Wasm preset like the Browser preset: add `declare module "*.wasm"` with a default export typed as `WebAssembly.Module`. That looked harmless because the runtime object for a Wasm source import is a `WebAssembly.Module`. The TypeScript team's implementation notes say the opposite: source-phase imports are deliberately unchecked, like side-effect imports, every binding gets the global type `AbstractModuleSource` from `lib.esnext.d.ts`, and forcing a `*.wasm` wildcard declaration is unnecessary. A wildcard declaration would also override the type for every `.wasm` import in the program, including bundler-specific ones.
+
+So the Wasm preset now emits only what the compiler actually needs: the `bytes` import-attribute declaration, `target: "esnext"`, `lib: ["esnext"]`, `module: "esnext"`, and an `esnext.modulesource` entry when the target is `es2022` or `es2026`. It explains TS2318 and the `import source` rules instead of inventing a declaration. The same review corrected another assumption: the default target in 7.1 is `es2026`, which does not include `AbstractModuleSource`, so a project that changes only `module` still fails.
+
+A second trap was `@vue/content-mapper`. The beta and RC posts used it in examples before it was on npm, and at release it is still an alpha pre-1.0 package. The generator prints a warning for pre-1.0 mappers, plus a separate warning that `--runExternalCode` spawns arbitrary child processes and should not run in CI for pull requests you do not control. Both warnings are copy in the report, not hidden documentation.
+
+## Verification
+
+I checked the change with Biome, `pnpm typecheck`, Vitest logic and MCP tests (including parser line and column cases), the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and the filtered Playwright smoke test for `/tools/typescript-import-attributes-mapper/`. I did not visually inspect the rendered page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane with scrollable code panels.
+
+## Progress
+
+Build log 30 of the 100-tool series.
+
+Companion guide: [TypeScript 7.1 Import Attributes & contentMappers: Generate Ambient .d.ts Declarations and tsconfig Safely](/blog/typescript-import-attributes-content-mappers/).
