@@ -1,0 +1,37 @@
+---
+title: "Tool #35 / 100: Google Shopping Image Metadata Auditor"
+description: "Ship log for Tool #35: a zero-upload browser auditor for product image EXIF GPS, C2PA and IPTC AI tags, the 500x500 px minimum, and exiftool fixes."
+pubDate: 2026-12-21
+author: kabir-nair
+toolNumber: 35
+relatedTools: ["shopping-image-metadata-auditor", "pan-pii-redactor", "llm-image-token-calculator"]
+---
+
+Tool #35 is live: [Google Shopping Image Metadata Auditor](/tools/shopping-image-metadata-auditor/).
+
+On December 15, 2026, Google added a section to Merchant Center Help saying users across Shopping experiences may download original product image files with their embedded metadata. Two days of posts covered the policy change, but merchants still had no fast way to see which files carry GPS coordinates, device serials, creator names, or C2PA manifests, and which ones would fail the 500 x 500 px minimum on January 31, 2027.
+
+## What shipped
+
+The auditor is a dropzone with a local metadata parser, a rules engine, and an exiftool command generator. Everything runs in the browser tab.
+
+- **Six container parsers.** JPEG APP1 EXIF and XMP, APP13 Photoshop IRB and IPTC IIM, APP11 JUMBF/C2PA, PNG chunks including eXIf, iTXt, tEXt, zTXt, caBX and tIME, WebP chunks including VP8X dimensions and EXIF/XMP/JUMBF, plus GIF, BMP, and TIFF headers. No decoding library is added.
+- **Google Shopping rules.** Checks format, the 500 x 500 px minimum enforced on January 31, 2027, the 1500 x 1500 px recommendation, the 64 megapixel and 16 MB caps, GPS leaks, device details, creator and contact fields, embedded thumbnails, and AI provenance.
+- **AI provenance handling.** Reads IPTC DigitalSourceType from XMP attributes or elements, detects C2PA/JUMBF manifests, and requires provenance on images flagged as AI-generated. Missing tags get a ready command with the chosen NewsCode URL.
+- **Selective exiftool commands.** Non-AI images get a full strip that keeps rotation and the ICC profile. AI images get targeted commands that remove GPS, EXIF, IPTC, and creator XMP while leaving DigitalSourceType and C2PA untouched, plus a verification command.
+- **Batch report and share state.** Per-file findings, a batch summary, and a text report. Share links carry the AI source type and per-file AI flags through the URL hash.
+- **Real sample fixtures.** Load Example generates a small JPEG with GPS, device serials, and AI provenance, and a PNG with creator fields, so the parser itself is exercised by the smoke test.
+
+## The lesson: never trust a length field in a binary file
+
+Metadata blocks are offset arithmetic, and every offset in a JPEG, PNG, or TIFF comes from the file itself. The first parser draft trusted segment lengths and TIFF counts. A crafted PNG with a 2 GB chunk length, or a JPEG whose APP1 length runs past the end of the file, would have walked out of bounds or looped. The fix was to bound every step before it runs: cap chunk loops, cap IFD entry counts, reject any offset outside the metadata segment, and mark the file as truncated instead of throwing. The test suite includes a PNG with a 2,147,483,647-byte chunk header and a truncated JPEG EXIF segment to lock that behavior in.
+
+The second lesson was in the cleanup commands. Google says to remove metadata you do not want exposed, and also says never remove AI provenance metadata from AI-generated images. A `-all=` command does both at once, which is exactly the wrong default for an AI image. The generator now has two modes: a full strip for non-AI images, and a selective cleanup for AI images that never emits `-jumbf:all=` or `-xmp:all=`. Another test checks that GPS cleanup includes `-xmp:gps*=` and `-xmp-exif:all=`, because `-gps:all=` alone leaves XMP coordinates behind.
+
+I have not run ExifTool against the generated sample files themselves; the sample bytes are built only to exercise this parser, and the commands follow ExifTool's documented tag names and the group-deletion patterns from its FAQ. Run every command on copies and re-audit the output.
+
+## Progress
+
+35 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [Google Shopping Image Metadata Audit: EXIF GPS, IPTC DigitalSourceType, C2PA, and the 500x500 px Minimum](/blog/google-shopping-image-metadata-exif-c2pa-500px/).
