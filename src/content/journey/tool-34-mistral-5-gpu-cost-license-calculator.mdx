@@ -1,0 +1,37 @@
+---
+title: "Tool #34 / 100: Mistral 5 GPU Sizing & Cost Calculator"
+description: "Ship log for Tool #34: a local calculator for Mistral 5 Nano and Flash GPU sizing, vLLM serve commands, 1M-context API costs, and license limits."
+pubDate: 2026-12-21
+author: kabir-nair
+toolNumber: 34
+relatedTools: ["mistral-5-gpu-cost-license-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+---
+
+Tool #34 is live: [Mistral 5 GPU Sizing & Cost Calculator](/tools/mistral-5-gpu-cost-license-calculator/).
+
+Mistral released Mistral 5 Nano and Flash as open-weight previews on December 17, 2026. Both have a 1M-token context window, MXFP4 checkpoints, and a modified MIT license with terms that are easy to misread. The launch posts covered the specs; a single page that turns the numbers into a deployment plan, a vLLM command, and a license verdict did not exist yet.
+
+## What shipped
+
+The calculator is one local page with two input columns and a report output. Everything runs in the browser tab.
+
+- **GPU sizing for seven layouts.** Nano on 1x H100, 1x H200, or 1x B200, and Flash on 8x H100, 4x H200, 2x B200, or 4x B200. Each layout shows total VRAM, weights per GPU, a 10% runtime reserve, and KV cache headroom, with warnings for tight H100 headroom and the 2x B200 minimum.
+- **Generated vLLM serve command.** Follows Mistral's preview README flags, adds `--max-model-len` and `--tensor-parallel-size`, and omits `--quantization` because the fork auto-detects the MXFP4 layout. It reminds you to pass `reasoning_effort` explicitly.
+- **1M-context API cost math.** Prices requests from the preview rates with uncached input, cached input, and output split out. It reports per-request, daily, monthly, and annual cost, cache savings, blended input price, and the self-host break-even volume for your GPU hourly rate.
+- **License check with a live verdict.** Takes trailing 12-month revenue, a Model-as-a-Service flag, and an evaluation-only flag, then returns one of three verdicts with reasons. Tests cover the exact $1 billion boundary.
+- **Shareable state and a full text report.** Every input goes into the URL hash, and the report includes every number plus the license notes.
+- **MCP and API ready.** The same `logic.ts` powers a `mistral_5_gpu_cost_license_calculator` adapter with a 16 KB cap.
+
+## The lesson: a boundary test must match the exact word in the license
+
+The first license implementation used `revenue >= 1_000_000_000`. The license text says "exceeds 1 billion US dollars", so exactly $1 billion does not trigger the commercial license. The difference is one dollar, and it matters for a company sitting on the line. I moved the threshold into a named constant, changed the comparison to `>`, and added a test pair: exactly $1B returns the open-license verdict, and $1,000,000,001 returns "commercial license required".
+
+The same pass found a second ordering issue. The evaluation exemption and the Model-as-a-Service trigger can both be true for the same company. Section 3 exempts temporary internal testing, evaluation, and benchmarking, so the exemption is checked first, and the report explains that the exemption applies to internal evaluation only. Both Section 2 triggers are still listed when the exemption does not apply, so a reader can see every reason for the verdict.
+
+The hardware numbers needed the same care. Mistral's repository does not publish KV cache per token for these models, so the tool does not invent it. It computes weights plus a stated 10% runtime reserve and labels the remaining memory as KV cache headroom. When headroom is under 20% of total VRAM, the tool tells you to lower `--max-model-len` instead of promising a concurrency number.
+
+## Progress
+
+34 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [Mistral 5 Flash & Nano Self-Hosting: GPU Sizing, 1M-Context API Costs, and the Modified MIT $1B Limits](/blog/mistral-5-flash-nano-gpu-sizing-api-cost-modified-mit-license/).
