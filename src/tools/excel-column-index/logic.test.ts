@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  convertColumns,
+  lettersToNumber,
   MAX_EXCEL_COLUMNS,
   MAX_LETTER_COLUMNS,
   MAX_REFERENCES,
-  SAMPLE_INPUT,
-  convertColumns,
-  lettersToNumber,
   numberToLetters,
   renderTable,
+  SAMPLE_INPUT,
 } from "./logic";
 
 describe("excel-column-index logic", () => {

@@ -1,13 +1,13 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { AlertTriangle, Braces, CheckCircle2, Columns3, Info, type Rows3 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ColumnRow,
+  convertColumns,
   MAX_EXCEL_COLUMNS,
   type OutputFormat,
   SAMPLE_INPUT,
-  convertColumns,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -47,7 +47,23 @@ export default function Tool() {
 
   const result = useMemo(() => convertColumns(input), [input]);
   const outputText = result.ok ? (format === "json" ? result.json : result.table) : "";
-  const previewRows = result.rows.slice(0, PREVIEW_ROWS);
+  const previewRows = useMemo(() => {
+    const seen = new Map<string, number>();
+    return result.rows.slice(0, PREVIEW_ROWS).map((row) => {
+      const base = [
+        row.input,
+        row.kind,
+        row.number,
+        row.endNumber ?? "",
+        row.row ?? "",
+        row.absolute ? "abs" : "rel",
+        row.count,
+      ].join("\u0000");
+      const occurrence = (seen.get(base) ?? 0) + 1;
+      seen.set(base, occurrence);
+      return { row, key: `${base}\u0000${occurrence}` };
+    });
+  }, [result]);
 
   const summary = useMemo(() => {
     if (!input.trim()) {
@@ -184,9 +200,9 @@ export default function Tool() {
 
         {result.issues.length > 0 && (
           <div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
-            {result.issues.map((issue, index) => (
+            {result.issues.map((issue) => (
               <div
-                key={`${issue.line}-${issue.column}-${index}`}
+                key={`${issue.line}-${issue.column}-${issue.token}`}
                 className="flex items-start gap-1.5 rounded-md border border-danger/30 bg-danger/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-danger"
               >
                 <span className="shrink-0 font-mono tabular-nums">
@@ -232,8 +248,8 @@ export default function Tool() {
                   </tr>
                 </thead>
                 <tbody>
-                  {previewRows.map((row, index) => (
-                    <tr key={`${row.input}-${index}`} className="border-t border-border-default">
+                  {previewRows.map(({ row, key }) => (
+                    <tr key={key} className="border-t border-border-default">
                       <td className="max-w-0 truncate px-2.5 py-1 font-mono text-ink">
                         {row.input}
                       </td>
