@@ -1,0 +1,228 @@
+---
+title: "Migrating Self-Hosted Side Projects from Raw Docker CLI to Compose"
+description: "Move side projects from long docker run commands to docker-compose.yml on a VPS: cutover checklist, env files, volume backups, health checks, and rollback."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["docker-run-to-compose", "curl-to-javascript-fetch", "yaml-frontmatter-to-json"]
+tags: ["docker-compose", "vps", "self-hosting", "devops", "migration"]
+howToSteps:
+  - "Inventory every running container with docker inspect so you have its image, ports, mounts, env file paths, and restart policy before changing anything."
+  - "Back up named volumes and the .env files, then convert each docker run command into a service with the Docker Run to Compose Converter."
+  - "Move literal secrets into env_file files with chmod 600, pin image tags, bind published ports to 127.0.0.1, and validate with docker compose config."
+  - "Cut over on the VPS by pulling the pinned image and starting the stack with docker compose up -d, accepting a short restart unless a reverse proxy is in front."
+  - "Verify with docker compose ps, docker compose logs, and a local curl health check, then keep the previous compose file and image tag ready for rollback."
+faqs:
+  - question: "How do I migrate a running docker run container to docker compose without losing data?"
+    answer: "Named volumes live outside the container, so Compose can reuse them as long as the volume name matches. List mounts with docker inspect, back up important volumes with a temporary tar container, convert the command, and keep the same named volumes in the top-level volumes block. Bind mounts keep their host path. Take a backup before cutover because recreating a container never deletes named volumes, but a wrong path in the new YAML can point the app at an empty directory."
+  - question: "Does docker compose up -d cause downtime on a single VPS?"
+    answer: "Yes, briefly, when Compose recreates a changed container on the same host port. The old container stops before the new one binds the port, so expect a few seconds of connection errors. For zero-downtime cutover, put a reverse proxy such as Caddy or nginx in front and switch upstream traffic between an old and a new container, or run two replicas behind the proxy. A single-container side project usually accepts the short restart window."
+  - question: "Why does docker compose up fail with a container name conflict after migrating?"
+    answer: "The old docker run container still exists with the same --name value, and Compose tries to create a container with container_name set to that name. Remove container_name from the Compose service, or stop and remove the old container at cutover. Compose names containers <project>-<service>-1 by default, which avoids the collision and lets you scale the service later."
+  - question: "Where should secrets go after moving from docker run -e flags to Compose?"
+    answer: "Move literal secrets out of the YAML into an env_file such as .env.production with chmod 600, and reference it with env_file:. Do not commit that file. Keep non-secret settings in the Compose file or a committed .env.example. Compose also has a top-level secrets key for file-based secrets, which mounts them under /run/secrets, but env_file is the smallest change for most side projects."
+  - question: "What should I run to check the migration before switching traffic?"
+    answer: "Run docker compose config to confirm the merged file is valid and paths resolve, docker compose pull to fetch pinned images, then docker compose up -d and check docker compose ps for healthy state. Read docker compose logs for the first start, curl the health endpoint locally, and confirm restart policy and log rotation with docker inspect on the new container."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A side project that started as one `docker run` command on a VPS tends to grow a second container, a database volume, and a shell script that remembers the flags. Moving to Compose is mostly mechanical, but the cutover has a few sharp edges: volume names, container name conflicts, secrets in YAML, and the restart window on a single host.
+
+> To migrate from `docker run` to Compose in production, capture each running container's flags, convert them to a service in `docker-compose.yml`, move secrets into `.env` or `env_file`, pin image versions, validate with `docker compose config`, and cut over with `docker compose up -d`. Keep the old command and a volume backup until the health checks pass.
+
+<ToolCallout slug="docker-run-to-compose" />
+
+## Step 1: inventory what is running before you touch it
+
+Do not reconstruct flags from memory. Ask Docker for the live configuration of each container:
+
+```bash
+docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}"
+docker inspect --format '{{json .Config.Image}} {{json .Config.Env}} {{json .Mounts}} {{json .HostConfig.RestartPolicy}}' inventory-api
+```
+
+That command prints environment values, so run it on your own machine or a private terminal and avoid pasting the output into tickets. For each container, write down:
+
+- the exact image tag or digest;
+- published ports and whether they bind `127.0.0.1` or `0.0.0.0`;
+- bind mounts versus named volumes, and their container paths;
+- restart policy, memory or CPU limits, and healthcheck flags;
+- log driver and rotation options.
+
+The `docker run` command that started the container is usually still in your shell history or a deploy note. The [Docker Run to Compose Converter](/tools/docker-run-to-compose/) turns that command into the service block and lists anything it could not map, such as `--rm`, `--link`, or custom networks.
+
+## Step 2: back up volumes and env files first
+
+Named volumes survive container removal, but they do not survive a mistaken `docker compose down -v` or a wrong source path. Archive the important ones before cutover:
+
+```bash
+docker run --rm \
+  -v inventory-db:/data:ro \
+  -v "$PWD/backups":/backup \
+  alpine:3.20 \
+  tar czf /backup/inventory-db-$(date +%F).tar.gz -C /data .
+```
+
+Copy `.env` files with `cp -p` and keep them outside version control. A backup you have not restored once is a hope, so test the archive listing with `tar tzf backups/inventory-db-<date>.tar.gz | head` at minimum. For bind mounts such as `./uploads`, back up the host directory directly.
+
+## Step 3: convert and harden the Compose file
+
+Convert each command, then review the result like production config instead of a local demo. A hardened single-VPS stack for an app and its database looks like this:
+
+```yaml
+name: inventory
+
+services:
+  api:
+    image: "inventory-api:2.4.1"
+    restart: "unless-stopped"
+    ports:
+      - "127.0.0.1:8080:3000"
+    env_file:
+      - ".env.production"
+    volumes:
+      - "./uploads:/app/uploads"
+      - "inventory-cache:/app/.cache"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "curl -fsS http://localhost:3000/health || exit 1"
+      interval: "30s"
+      timeout: "5s"
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    mem_limit: "512m"
+    cpus: 1.5
+
+  db:
+    image: "postgres:16-alpine"
+    restart: "unless-stopped"
+    env_file:
+      - ".env.db"
+    volumes:
+      - "inventory-db:/var/lib/postgresql/data"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+      interval: "10s"
+      timeout: "5s"
+      retries: 5
+
+volumes:
+  inventory-cache: {}
+  inventory-db: {}
+```
+
+The changes from a straight one-to-one conversion are deliberate:
+
+| Setting | Straight conversion | Production adjustment |
+| --- | --- | --- |
+| `container_name` | Copied from `--name` | Remove it so Compose names containers and can scale the service; avoids collisions with the old container |
+| Published port | `0.0.0.0:8080:3000` | Bind `127.0.0.1` and put Caddy or nginx in front for TLS |
+| Secrets | Literal values under `environment` | Move to `env_file` files with `chmod 600`, never committed |
+| Image tag | Whatever was running | Pin an exact tag or digest; avoid `latest` on a server |
+| Restart policy | `always` | `unless-stopped` so manual stops survive a reboot |
+| Logging | Docker default | Rotate with `max-size` and `max-file`; otherwise json-file logs fill the disk |
+| Database port | `-p 5432:5432` | Remove the published port; `api` reaches `db:5432` on the Compose network |
+
+If the app used `--network host`, Compose keeps `network_mode: "host"`, but then service-name DNS and port isolation do not apply. Prefer publishing a port and letting Compose create a network unless the app truly needs host networking. Keep the compose file in Git, keep the env files on the server only, and validate on the VPS:
+
+```bash
+docker compose config
+```
+
+## Step 4: zero-downtime local-to-VPS cutover checklist
+
+"Zero downtime" on one VPS needs a reverse proxy and two upstream candidates. Without a proxy, a single-container Compose replacement has a short restart window. Pick the path that matches the project.
+
+| Check | Command or action | Pass condition |
+| --- | --- | --- |
+| 1. File validates on the server | `docker compose config` | No errors, expected project name and paths |
+| 2. Secrets are locked down | `chmod 600 .env.production .env.db` | Files owned by the deploy user, not world-readable |
+| 3. Old container name will not collide | Remove `container_name`, or plan `docker rm -f` of the old container | `docker compose up` does not fail with a name conflict |
+| 4. Port is free or the old container is mapped | `ss -ltnp \| grep ':8080'` | Only the old container holds the port before the switch |
+| 5. Image is pulled before stopping anything | `docker compose pull` | Pinned image exists locally; pull failure stops the rollout |
+| 6. Volume names match the old data | Compare `docker volume ls` with top-level `volumes` | Backend starts with existing data, not an empty volume |
+| 7. Backup exists and lists cleanly | `tar tzf backups/...` | Archive opens and contains expected files |
+| 8. Start or switch traffic | `docker compose up -d`, or switch the proxy upstream from the old port to the new one | New container is `healthy`; proxy returns 200 |
+| 9. Verify from outside and inside | `curl -fsS http://127.0.0.1:8080/health`, `docker compose ps`, `docker compose logs --tail=100` | Health 200, no crash loop, no config errors in logs |
+| 10. Keep a rollback path | Previous compose file and image tag, plus the old command | Rollback is one known command away |
+
+Two cutover patterns work in practice:
+
+1. **Simple maintenance window (most side projects).** Remove the old container (`docker rm -f inventory-api`), then run `docker compose up -d`. The app is unavailable for the seconds it takes to start, so do it when traffic is low. Named volumes keep the data.
+2. **Proxy-switched handoff.** Start the new Compose stack on a different loopback port, wait for its healthcheck, then reload Caddy or nginx to point at the new port. Keep the old container stopped for a few minutes, and remove it only after the new stack has served real traffic. This avoids connection errors but needs a reverse proxy in front of the app.
+
+Do not run `docker compose down -v` during cutover. The `-v` flag deletes named volumes declared in the Compose file, which is the fastest way to lose the database you just migrated.
+
+## Step 5: what "zero downtime" really means for Compose upgrades
+
+Every later `docker compose up -d` that changes a service recreates that container. On a shared network namespace or host port, the old container stops before the new one starts, so requests fail for a moment. That is normal Compose behavior, not a migration bug. Ways to reduce or remove the gap:
+
+- Put a reverse proxy in front and run two replicas behind it; Compose's default DNS round-robin can route to the healthy replica while the other restarts.
+- Use a blue-green pair of service names (`api-blue` and `api-green`) and switch the proxy upstream after the new color is healthy.
+- Schedule deploys for low-traffic minutes and accept a few seconds of errors for a single-container project.
+- Pre-pull images so the restart is not extended by a slow registry download.
+
+For database migrations, run them as a one-off before the new app container takes traffic, for example `docker compose run --rm api ./migrate`, and keep the migration backward compatible with the previous app version so rollback stays possible.
+
+## Step 6: verify, then clean up
+
+After the stack is running, confirm the three things that used to be visible in the long `docker run` command:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 api
+docker inspect --format '{{json .HostConfig.RestartPolicy}} {{json .HostConfig.LogConfig}}' inventory-api-1
+curl -fsS http://127.0.0.1:8080/health
+```
+
+Then remove leftovers: the old raw container if it is still stopped, orphan images from old tags with `docker image prune`, and any one-off shell scripts that duplicate the Compose config. Save the rollback commands in your notes until the next deploy succeeds.
+
+## Raw docker run vs. Compose on a VPS
+
+| Concern | Raw `docker run` | Docker Compose |
+| --- | --- | --- |
+| Restart after reboot | Depends on `--restart` typed correctly every time | Stored in `docker-compose.yml` under version control |
+| Two containers talking | Manual networks, `--link`, or host networking | Project network with DNS by service name |
+| Configuration review | Shell history or a private README | Diffable YAML in a pull request |
+| Secrets | Easy to leak in shell history and process lists | `env_file` with file permissions, or Compose secrets |
+| Update flow | Stop, remove, retype the long command | `docker compose pull && docker compose up -d` |
+| One-off jobs | Another long command | `docker compose run --rm <service> <cmd>` |
+| Portability | Tied to the shell that ran it | Copy the file and env files to another host |
+
+The one advantage of raw `docker run` is that nothing else is needed on the box. Compose v2 ships with Docker Engine through the `docker-compose-plugin` package, so on a current VPS that advantage has mostly disappeared.
+
+## Frequently asked questions
+
+### How do I migrate a running docker run container to docker compose without losing data?
+
+Named volumes live outside the container, so Compose reuses them when the volume name matches. Inspect mounts, back up important volumes with a temporary tar container, convert the command, and keep the same named volumes in the top-level `volumes:` block. Take the backup first, because a wrong path in the new YAML can start the app against an empty directory.
+
+### Does docker compose up -d cause downtime on a single VPS?
+
+Yes, briefly, when Compose recreates a changed container on the same host port. The old container stops before the new one binds the port. For zero-downtime cutover, put Caddy or nginx in front and switch upstream traffic between an old and a new container, or run two replicas behind the proxy. Single-container side projects usually accept the short restart window.
+
+### Why does docker compose up fail with a container name conflict after migrating?
+
+The old `docker run` container still exists with the same `--name` value, and Compose tries to create a container with `container_name` set to that name. Remove `container_name` so Compose names containers `<project>-<service>-1`, or stop and remove the old container at cutover. Removing `container_name` also lets you scale the service later.
+
+### Where should secrets go after moving from docker run -e flags to Compose?
+
+Move literal secrets into an `env_file` such as `.env.production` with `chmod 600`, and reference it with `env_file:`. Keep that file out of Git and commit a `.env.example` instead. Compose also supports a top-level `secrets` key that mounts file-based secrets under `/run/secrets`, but `env_file` is the smallest change for most side projects.
+
+### What should I run to check the migration before switching traffic?
+
+Run `docker compose config` to validate the merged file, `docker compose pull` to fetch pinned images, then `docker compose up -d` and check `docker compose ps` for healthy state. Read `docker compose logs` for the first start, curl the health endpoint locally, and inspect the new container's restart policy and log configuration.
+
+## Sources
+
+- [Docker Docs: docker container run reference](https://docs.docker.com/reference/cli/docker/container/run/)
+- [Docker Docs: Compose volumes reference](https://docs.docker.com/reference/compose-file/volumes/)
+- [Docker Docs: Compose services reference](https://docs.docker.com/reference/compose-file/services/)
+- [Docker Docs: Environment variables in Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+- [Docker Docs: docker compose up reference](https://docs.docker.com/reference/cli/docker/compose/up/)

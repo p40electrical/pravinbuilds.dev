@@ -1,0 +1,177 @@
+---
+title: "Docker Compose v2 Best Practices: Why the version Key Is Now Obsolete"
+description: "Why Docker Compose v2 ignores and warns about the top-level version key, plus a minimal Compose Spec template and modern v2 defaults for secrets."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["docker-run-to-compose", "yaml-frontmatter-to-json", "json-formatter"]
+tags: ["docker-compose", "compose-spec", "docker", "devops", "yaml"]
+howToSteps:
+  - "Open docker-compose.yml and delete the top-level version line."
+  - "Confirm that services starts at the top level and every named volume or network is declared beside it."
+  - "Add a top-level name key when you want a stable project name instead of the folder name."
+  - "Run docker compose config to validate the file and inspect the merged result."
+  - "Run docker compose up -d and check that no obsolete version warning is printed."
+faqs:
+  - question: "Is the version key still required in docker-compose.yml?"
+    answer: "No. Docker Compose v2 implements the Compose Specification and does not need a version key. Older Compose v1 files used version: \"2\" or \"3\" to select a schema, and newer Compose v2 releases warn that the attribute is obsolete because the value is ignored. Keep version only for legacy Compose v1 or a tool that still requires it, such as some Swarm stack deployments."
+  - question: "What warning does Docker Compose print when version is present?"
+    answer: "Newer Compose v2 releases print a warning on commands such as docker compose up and docker compose config stating that the version attribute is obsolete and is ignored. The file still runs, but the warning adds noise to logs and CI output. Removing the line clears it."
+  - question: "What replaces version in a modern Compose file?"
+    answer: "Nothing replaces it for schema selection because the Compose Specification is now the single schema. If you used version only to organize the file, keep services, volumes, networks, configs, and secrets as top-level keys. Use the top-level name key to set the project name that prefixes container, network, and volume names."
+  - question: "Does removing version break healthchecks, deploy resources, or named volumes?"
+    answer: "No. In Compose v2, healthcheck, volumes, networks, restart, and resource limits such as mem_limit and cpus work at the service level without a version line. Swarm-only settings under deploy still parse, but single-host Compose ignores replicas and placement. Validate the merged file with docker compose config after removing version to confirm every key is still accepted."
+  - question: "When is it still okay to keep the version key?"
+    answer: "Keep version: \"3.8\" or the version your file was written for when the file is consumed by the legacy Python docker-compose v1 binary or by a Swarm stack deployment that expects a 3.x file. For local development, CI, and single-server deployments with Compose v2, omit it."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Many `docker-compose.yml` files still start with `version: "3.8"` because a tutorial or generator added it years ago. That line no longer selects a schema in Docker Compose v2, and recent releases tell you so with a warning on every command.
+
+> The top-level `version` key is obsolete in Docker Compose v2. Compose v2 implements the Compose Specification, ignores `version`, and newer releases warn when it is present because the value no longer selects a schema. Remove the key, keep `services` at the top level, and use the top-level `name` key when you need a stable project name.
+
+## Why the version key existed, and why it stopped mattering
+
+Docker Compose v1 shipped several incompatible file formats. `version: "2"` enabled one set of keys, and `version: "3"` enabled another aimed at Swarm. The Compose v1 Python binary chose its parser and validation rules from that single line.
+
+Compose v2 is a Go binary that implements the [Compose Specification](https://docs.docker.com/reference/compose-file/), a single schema shared by Compose, Docker Desktop, and other tools. The [version and name reference](https://docs.docker.com/reference/compose-file/version-and-name/) states that `version` is obsolete. Newer Compose v2 releases print a warning when the key is present, along these lines:
+
+```text
+WARN[0000] docker-compose.yml: the attribute `version` is obsolete, it will be ignored,
+please remove it to avoid potential confusion
+```
+
+The file still runs. The problem is trust: a warning on every `up`, `config`, or CI step hides real warnings, and older tutorials keep copying the obsolete line into new projects.
+
+## Minimal Compose Spec template
+
+This is a complete, valid Compose file with no version line:
+
+```yaml
+name: inventory
+
+services:
+  api:
+    image: "inventory-api:2.4.1"
+    restart: "unless-stopped"
+    ports:
+      - "127.0.0.1:8080:3000"
+    environment:
+      - "NODE_ENV=production"
+    env_file:
+      - ".env"
+    volumes:
+      - "./uploads:/app/uploads"
+      - "cache:/app/.cache"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "curl -fsS http://localhost:3000/health || exit 1"
+      interval: "30s"
+      timeout: "5s"
+      retries: 3
+
+  db:
+    image: "postgres:16-alpine"
+    restart: "unless-stopped"
+    environment:
+      - "POSTGRES_DB=inventory"
+      - "POSTGRES_USER=inventory"
+    env_file:
+      - ".env.db"
+    volumes:
+      - "db-data:/var/lib/postgresql/data"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"
+      interval: "10s"
+      timeout: "5s"
+      retries: 5
+
+volumes:
+  cache: {}
+  db-data: {}
+```
+
+Three details in that template matter more than the missing version line:
+
+- **Project name.** `name: inventory` fixes the project name. Without it, Compose uses the folder name or the `-p` flag, so container and volume names change if you rename the directory.
+- **Shell versus Compose variables.** The healthcheck uses `$$POSTGRES_USER` so the shell inside the container expands it. A single `$` is interpolated by Compose from your shell or `.env` before the container starts.
+- **Quoted scalars.** `restart: "unless-stopped"` and `"127.0.0.1:8080:3000"` are quoted on purpose. Quoting `"no"` matters because YAML 1.1 reads the unquoted word `no` as a boolean.
+
+If you are starting from `docker run` commands instead of a Compose file, the [Docker Run to Compose Converter](/tools/docker-run-to-compose/) generates this modern layout by default and keeps the legacy `version` key behind an optional checkbox.
+
+<ToolCallout slug="docker-run-to-compose" />
+
+## Obsolete patterns vs. modern Compose v2 practices
+
+| Pattern from Compose v1 tutorials | Modern Compose v2 practice | Why it changed |
+| --- | --- | --- |
+| `version: "3.8"` at the top | Omit it; optionally set `name:` | The version line is ignored and warns in newer releases |
+| `container_name:` on every service | Let Compose name containers `<project>-<service>-1` | Fixed container names block scaling and collide across projects |
+| `links:` between services | Call the other service by its service name on a shared network | Compose provides DNS on user-defined networks by default |
+| `network_mode: bridge` for isolation | Omit it and use Compose's project network or a custom network | The default Compose network isolates the stack and resolves service names |
+| `restart: always` everywhere | `restart: "unless-stopped"` | A manually stopped container does not come back after a host reboot |
+| `depends_on: [db]` only | Add `condition: service_healthy` when startup order matters | A bare list waits for start, not for readiness |
+| Secrets hardcoded in `environment:` | `env_file` with chmod 600, or Compose `secrets` | Environment lists end up committed in Git |
+| `--rm` equivalent guessed as `restart: no` | `docker compose run --rm <service>` for one-offs | Long-running services should keep their containers |
+| Swarm `deploy.replicas` on a single host | Scale with `docker compose up -d --scale api=2` | Single-host Compose ignores Swarm scheduling keys |
+
+## Three edge cases to check before you delete version
+
+### 1. A legacy Compose v1 binary is still installed
+
+Some older servers and CI images still ship the Python `docker-compose` v1 binary, which is end-of-life and expects a `version` line. Run both checks on the target machine:
+
+```bash
+docker compose version    # Compose v2 plugin, no version key needed
+docker-compose version    # legacy v1 binary, may require version: "3.8"
+```
+
+If a tool still invokes `docker-compose` v1, upgrade it to the `docker compose` plugin instead of keeping the obsolete key. If you cannot upgrade yet, keep the key only in that file and do not apply it to new projects.
+
+### 2. Swarm stack deployments still expect a 3.x file
+
+`docker stack deploy` reads a Compose file for Swarm services and has historically expected a `version: "3.x"` line. If the same repository feeds both `docker compose up` locally and `docker stack deploy` in a Swarm cluster, you may need a separate stack file or an override that adds `version: "3.8"`. Do not make local development carry the key just for Swarm.
+
+### 3. Version mismatch errors look like syntax errors
+
+If you open a file with newer keys in the legacy v1 binary, the error is usually `Unsupported config option for services` or `Unsupported config option for volumes`, not "bad version". Removing the version key in Compose v2 fixes the warning, but it cannot make a v1 parser understand newer keys. The reliable check is always the merged config printed by Compose v2:
+
+```bash
+docker compose config
+```
+
+The merged output shows the final service definitions, resolved environment variables, and the project name. It also prints the obsolete version warning when the key is still there, which makes it a quick test for old files.
+
+Checklist for cleaning up an existing file: delete `version:`; confirm `services:`, `volumes:`, and `networks:` are top-level; add `name:` if the project name matters; quote `"no"` and port strings; run `docker compose config`; then `docker compose up -d`. If the file came from a long `docker run` command, convert it first and edit from a clean baseline.
+
+## Frequently asked questions
+
+### Is the version key still required in docker-compose.yml?
+
+No. Compose v2 implements the Compose Specification and does not need a version key. Compose v1 used it to choose a schema, and newer v2 releases warn that the attribute is obsolete and ignored. Keep it only for legacy Compose v1 or a tool that still requires it, such as some Swarm stack deployments.
+
+### What warning does Docker Compose print when version is present?
+
+Newer Compose v2 releases warn on `docker compose up` and `docker compose config` that the `version` attribute is obsolete and ignored. The file still runs, but the warning adds noise to logs and CI output. Removing the line clears it.
+
+### What replaces version in a modern Compose file?
+
+Nothing replaces it for schema selection, because the Compose Specification is the single schema. Keep `services`, `volumes`, `networks`, `configs`, and `secrets` as top-level keys. Use the top-level `name` key to set the project name that prefixes container, network, and volume names.
+
+### Does removing version break healthchecks, deploy resources, or named volumes?
+
+No. In Compose v2, `healthcheck`, `volumes`, `networks`, `restart`, and service-level limits such as `mem_limit` and `cpus` work without a version line. Swarm-only settings under `deploy` still parse, but single-host Compose ignores `replicas` and placement. Run `docker compose config` after removing the line to confirm every key is accepted.
+
+### When is it still okay to keep the version key?
+
+Keep `version: "3.8"` or the matching 3.x value when the file is consumed by the legacy Python `docker-compose` v1 binary or by a Swarm stack deployment that expects it. For local development, CI, and single-server deployments on Compose v2, omit it.
+
+## Sources
+
+- [Docker Docs: Version and name top-level elements](https://docs.docker.com/reference/compose-file/version-and-name/)
+- [Docker Docs: Compose Specification](https://docs.docker.com/reference/compose-file/)
+- [Docker Docs: Compose services reference](https://docs.docker.com/reference/compose-file/services/)
+- [Docker Docs: Environment variables in Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+- [Docker Docs: docker compose config](https://docs.docker.com/reference/cli/docker/compose/config/)
