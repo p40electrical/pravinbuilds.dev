@@ -1,0 +1,37 @@
+---
+title: "Keyboard Shortcut & IME Layout Tester"
+description: "Ship log: a browser keyboard event inspector and layout auditor that generates aria-keyshortcuts and TanStack Hotkeys v1 snippets."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["keyboard-shortcut-ime-tester", "web-install-snippet-gen", "cors-preflight-tester"]
+---
+
+The Keyboard Shortcut & IME Layout Tester is live: [Keyboard Shortcut & IME Layout Tester](/tools/keyboard-shortcut-ime-tester/).
+
+The seed came from TanStack Hotkeys v1: inspect keyboard shortcuts across international layouts and IME conflicts, then generate `aria-keyshortcuts` and TanStack Hotkeys v1 snippets. A web shortcut that works in a US QWERTY browser can fail on AZERTY, QWERTZ, Dvorak, Cyrillic, or Korean IME, or collide with Windows AltGr and macOS Option characters. The tool turns that audit into a live keydown inspector, a six-layout matrix, deterministic line and column errors, and copyable snippets.
+
+## What shipped
+
+- **Pure audit module in `logic.ts`.** Six layout maps (US QWERTY, AZERTY, QWERTZ, Dvorak, Cyrillic, Korean 2-set), a strict shortcut parser with line and column errors, logical and physical key resolution, pair-wise cross-layout collision detection, and platform-aware reserved-chord checks. No new dependencies.
+- **Live keydown inspector.** A focusable recorder reads the native event and shows `event.key`, `event.code`, legacy `keyCode`, `isComposing`, `repeat`, modifier flags, six layout readings for the physical code, and warnings for IME 229, Process keys, AltGr Ctrl+Alt, WCAG 2.1.4 single characters, and browser-reserved chords. Captured logical or physical shortcuts can be appended to the audit list.
+- **Cross-layout conflict findings.** The report flags logical keys that move physical position or cannot fire on Cyrillic/Korean layouts, physical keys whose typed character changes, duplicate shortcuts, and collisions such as `Mod+Z` versus `Mod+[KeyW]` on AZERTY only. It also flags `Mod` replaying Meta or Control, WCAG 2.1.4 single-character shortcuts, unmodified Enter/Escape/arrow IME clashes, AltGr printable-key collisions, macOS Option dead keys, and hard-coded browser or OS chords.
+- **Snippet generators.** `aria-keyshortcuts` markup is generated per concrete platform (Alt, Control, Shift, Meta, AltGraph with UI Events key values) and escaped for HTML attributes and text. The TanStack Hotkeys v1 `useHotkeys` React snippet keeps valid modifier order, uses `Mod`, `?`, and `[KeyZ]` physical tokens, rewrites `Shift+/` to `?` with a warning, skips `Mod+Meta` with a comment, and produces unique callback identifiers from action names.
+- **MCP adapter.** The same audit runs through `keyboard_shortcut_ime_tester` with a 64 KB input limit and returns findings, layout matrix, snippets, and report as structured data.
+
+## The lesson: layout "unreachable" depends on who matches the key
+
+The first draft treated a logical shortcut like `Mod+K` as reachable everywhere because every keyboard has a K keycap. That is wrong for raw listeners: on a Russian layout `KeyK` produces `л`, so `event.key === "k"` never matches, and during Korean composition `event.key` can be `Process`. The matrix now marks those cells unreachable for `event.key` matching and recommends `event.code` or a physical token.
+
+But TanStack Hotkeys v1 is not a naive `event.key` listener. Its documentation says logical bindings match `event.key` first and fall back to the conventional physical key position when `event.key` cannot name the shortcut, including non-Latin keys, dead keys, and shifted symbols. It also pauses hotkeys during composition, ignores AltGr input, and handles macOS Option where `keyCode` is available. So the finding text separates the two: the layout matrix shows what a raw `event.key` check sees, while `aria-keyshortcuts` and the TanStack snippet follow each library's own documented rules. Overstating the break for TanStack would have sent users to physical bindings they did not need.
+
+A second small trap was Shift+symbol notation. `Shift+/` is how many codebases describe help, but on AZERTY `Shift+/` types `.`, and TanStack's types reject the chord. The generator normalizes shifted US symbols to the typed character (`Shift+/` becomes `?`, `Shift+1` becomes `!`) and logs a warning that explains the rewrite instead of emitting a chord that cannot compile.
+
+## Verification
+
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP adapter tests, the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and Playwright route and tool smoke tests at desktop and 375px widths. I did not visually inspect the rendered page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane and a horizontally scrollable matrix table.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guide: [International Keyboard Shortcut Tester: Fixing AZERTY, IME, and WCAG 2.1.4 Key Conflicts on the Web](/blog/fix-keyboard-shortcut-conflicts-azerty-ime-wcag/).

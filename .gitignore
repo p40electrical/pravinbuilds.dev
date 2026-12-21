@@ -7,6 +7,7 @@ dist/
 .astro/
 public/pagefind/
 .wrangler/
+workers/mcp-api/src/registry.generated.ts
 
 # Tests & Reports
 .preview/

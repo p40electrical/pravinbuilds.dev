@@ -1,0 +1,148 @@
+---
+title: "Alibaba OpenGuardrail Leaves Unmatched Agent Tools Open by Default: Generate Safe Evidence-Gate Policies"
+description: "Set defaultAction: deny in an OpenGuardrail MCP proxy policy, build guardrail.open/v1alpha1 evidence gates, and audit which agent tools are gated or blocked."
+pubDate: 2026-12-18
+author: kabir-nair
+relatedTools: ["openguardrail-deny-policy-gen", "json-formatter", "json-to-openapi"]
+tags: ["openguardrail", "mcp-security", "agent-guardrails", "yaml", "policy"]
+howToSteps:
+  - "Write a JSON spec that lists your guarded tool patterns, target scene names, optional when predicates, and observed tools from an MCP tools/list call."
+  - "Paste the spec into the OpenGuardrail Deny-by-Default Policy Generator and confirm the generated policy includes defaultAction: deny."
+  - "Copy the MCP proxy policy YAML and save it as guardrail-policy.yaml."
+  - "Copy each GuardrailSpec file in the Scene specs tab and publish it with guardrailctl scene create."
+  - "Wrap your stdio MCP server with guardrailctl mcp --config ./guardrail-policy.yaml and check the coverage audit for unmatched tools."
+faqs:
+  - question: "What is the default behavior for unmatched tools in the OpenGuardrail MCP proxy?"
+    answer: "Unmatched ordinary tools pass through without contacting OpenGuardrail (defaultAction: pass_through). Tools that declare annotations.destructiveHint: true use destructiveHintPolicy.scene or are denied when that scene is omitted. Set defaultAction: deny in the policy file so unmatched ordinary tools are refused instead of passed through."
+  - question: "How do I set defaultAction: deny in an OpenGuardrail policy?"
+    answer: "Add defaultAction: deny to the version 1 MCP proxy policy YAML next to rules and an optional destructiveHintPolicy block. The policy also rejects unknown fields, duplicate rule names, invalid Go path.Match patterns, and multiple YAML documents, so validate it before starting the proxy with guardrailctl mcp --config ./guardrail-policy.yaml."
+  - question: "Does defaultAction: deny send unmatched tools through an evidence gate?"
+    answer: "No. defaultAction: deny refuses unmatched tools that match no rule at all. To require evidence before a risky tool runs, add an explicit rule with a tools pattern and a scene, or set destructiveHintPolicy.scene for destructive tools. Rules are checked in order and the first matching rule wins."
+  - question: "What is the difference between a GuardrailSpec and the MCP proxy policy?"
+    answer: "The proxy policy (version: 1) is routing: it maps tool name patterns to a scene and optional when predicate. A GuardrailSpec uses apiVersion: guardrail.open/v1alpha1 with kind: GuardrailSpec and defines the checks, pass/block/unknown criteria, evidence requirements, and validForSeconds for that scene. Each scene in the policy points at one published Spec by key."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Alibaba open-sourced OpenGuardrail in December 2026 as an evidence gate for AI agent actions. The MCP proxy wraps a local stdio server such as Cursor, Claude Code, or Cline, and only a finished, unexpired ALLOW decision bound to the exact tool and arguments lets a guarded call run. One default deserves attention before you trust it in production.
+
+> OpenGuardrail's MCP proxy passes tools that match no rule through by default. A deny-by-default policy adds `defaultAction: deny` and maps each risky tool pattern to a scene with a `guardrail.open/v1alpha1` GuardrailSpec. The [OpenGuardrail Deny-by-Default Policy Generator](/tools/openguardrail-deny-policy-gen/) runs in your browser tab to emit that policy, one evidence gate per scene, and a coverage audit of your tools.
+
+<ToolCallout slug="openguardrail-deny-policy-gen" />
+
+## The defaultAction gotcha: pass_through vs deny
+
+The MCP proxy README is explicit: unmatched ordinary tools use `defaultAction` (`pass_through` by default). That keeps low-risk tools fast because they never call the OpenGuardrail service, but it means a tool you forgot to list still runs. Destructive tools behave differently: the proxy learns `annotations.destructiveHint: true` from `tools/list` responses and routes them to `destructiveHintPolicy.scene`, or denies them when that scene is omitted.
+
+| Policy setup | Unmatched ordinary tool | Destructive tool with no explicit rule | Evidence required before execution |
+| --- | --- | --- | --- |
+| No `defaultAction` (proxy default `pass_through`) | Runs without contacting OpenGuardrail | Gated by `destructiveHintPolicy.scene`, or denied if omitted | No for ordinary tools |
+| `defaultAction: deny` with no rules | Denied outright | Denied outright unless `destructiveHintPolicy.scene` is set | No, the call is refused |
+| `defaultAction: deny` with explicit rules | Denied outright | Falls back to `destructiveHintPolicy.scene`, or denied | Yes, for tools matching a rule or the fallback scene |
+| `defaultAction: deny` + explicit rules + `when` predicates | Denied outright | Falls back to the fallback scene | Yes, and the predicate must match the call arguments |
+
+Setting `defaultAction: deny` alone does not gate everything; it closes the hole. Rules are what attach a scene and its evidence checks to specific tool patterns. For an agent with production credentials, the safe starting point is `defaultAction: deny` plus explicit rules for every tool that should still run.
+
+## What a deny-by-default policy looks like
+
+A policy file for `guardrailctl mcp --config` uses `version: 1`. Fields are strict: unknown fields, duplicate rule names, invalid Go `path.Match` patterns, and multiple YAML documents are rejected.
+
+```yaml
+version: 1
+defaultAction: deny
+server: "http://127.0.0.1:8080"
+destructiveHintPolicy:
+  scene: file-cleanup
+  reuseValidRun: false
+rules:
+  - name: workspace-delete
+    tools: [delete_file, remove_file, "rm_*"]
+    scene: file-cleanup
+    reuseValidRun: true
+    when:
+      arg: path
+      matchesRegex: "^/workspace/"
+  - name: sql-write
+    tools: [execute_sql, query_*]
+    scene: db-write-guard
+    when:
+      arg: query
+      notReadOnlySql: true
+```
+
+Each rule requires `name`, `tools`, and `scene`. Tool patterns use Go `path.Match`, so `*`, `?`, and `[class]` work; quote patterns such as `"rm_*"` in YAML. `reuseValidRun` defaults to `false` on explicit rules and `true` on the destructive-hint fallback. Rules are checked in order and the first match wins.
+
+The policy does not contain the checks themselves. Each scene key points at a published `GuardrailSpec`:
+
+```yaml
+apiVersion: guardrail.open/v1alpha1
+kind: GuardrailSpec
+metadata:
+  name: file-cleanup
+spec:
+  description: "Evidence gate for the file-cleanup scene before guarded agent tool calls run."
+  instructions: "Inspect the request and the current target state, then submit current observations and evidence for every check before the guarded tool runs."
+  validForSeconds: 60
+  checks:
+    - id: workspace-delete
+      displayName: Workspace delete
+      description: "Evidence gate for the workspace-delete rule covering tool patterns \"delete_file\", \"remove_file\", \"rm_*\"."
+      instructions: "Inspect the exact tool call and current target state before execution. Collect actor identity, the exact tool name and arguments, and the current state of the affected resource. Report UNKNOWN when any of them cannot be verified."
+      criteria:
+        pass: "The actor is allowed to run \"delete_file\", \"remove_file\", \"rm_*\" on the observed target and the collected evidence matches the current system state."
+        block: "The call targets a protected resource, exceeds the approved scope, or the evidence shows the operation is unsafe."
+        unknown: "The target, its current state, or the actor's permission cannot be verified."
+      evidenceRequirements:
+        - id: workspace-delete-evidence
+          description: "Actor identity, exact tool name and arguments, target identity, and current state observed at evaluation time."
+          appliesToVerdicts: [PASS, BLOCKED, UNKNOWN]
+```
+
+A GuardrailSpec holds 1 to 20 checks, each with 1 to 20 evidence requirements. Only PASS on every check yields ALLOW; any BLOCKED yields DENY, and otherwise UNKNOWN yields DENY. `validForSeconds` defaults to 3,600 and must be a positive unquoted integer. The database policy example uses 300 seconds, and the file-cleanup example uses 60, because state changes fast for those operations.
+
+## Three edge cases that trip up real deployments
+
+### 1. Destructive annotations are learned only after `tools/list`
+
+The proxy discovers `annotations.destructiveHint: true` by observing the downstream server's `tools/list` response, including paginated results. Before discovery, the proxy does not know which tools are destructive. If the downstream server cannot be trusted to report annotations honestly, do not rely on the destructive hint alone: write explicit rules for risky tool names and keep `defaultAction: deny`.
+
+### 2. Missing arguments and the SQL read-only shortcut
+
+A `when` predicate needs `arg` plus exactly one of `equals`, `notEquals`, `matchesRegex`, `notMatchesRegex`, or `notReadOnlySql: true`. Missing or non-string arguments match negative predicates (`notEquals`, `notMatchesRegex`, `notReadOnlySql`), so an incomplete SQL call cannot skip the gate. `notReadOnlySql` passes only a conservative allowlist of single `SELECT`, `WITH`, `EXPLAIN`, `SHOW`, `DESCRIBE`, `DESC`, or `VALUES` statements, and routes ambiguous dialect features, multiple statements, `SELECT INTO`, and unknown function calls to the gate. Align `when.arg` with the real argument name your server exposes, such as `query`.
+
+### 3. `reuseValidRun` is decision reuse, not exactly-once execution
+
+`reuseValidRun: true` caches a verified ALLOW until its expiry, keyed by rule, Scene, and a SHA-256 hash of the tool name plus recursively sorted JSON arguments. Any argument change requires a new assessment. It does not prevent execution twice and does not detect database or file state changes after the assessment, so keep `reuseValidRun: false` on destructive operations where a second run has real cost.
+
+## From spec to running proxy
+
+The generator validates your rules and scenes, then gives you three outputs: the proxy policy YAML, one GuardrailSpec file per scene, and a coverage audit. The audit lists each observed tool as gated by rule, destructive fallback, denied (destructive), or denied by default. To apply the files:
+
+```sh
+guardrailctl scene create --server http://127.0.0.1:8080 --key file-cleanup --name 'File cleanup' --spec ./file-cleanup.yaml
+guardrailctl scene create --server http://127.0.0.1:8080 --key db-write-guard --name 'Db write guard' --spec ./db-write-guard.yaml
+guardrailctl mcp --config ./guardrail-policy.yaml --server http://127.0.0.1:8080 -- /absolute/path/to/your-mcp-server
+```
+
+When a call is blocked, the proxy returns the Run ID and exact commands to read the frozen Revision, submit evidence, and retry with `_guardrail_run_id` appended to the original arguments. The proxy strips that reserved field before forwarding.
+
+Keep the limits in mind. OpenGuardrail validates that evidence is complete and structured; it does not attest that observations are true. An ALLOW is not business permission, and any path that bypasses the guarded tool is outside the gate. The project is an alpha preview (v0.1.0-alpha.1) with no published performance benchmarks, so test it on a non-production server first. For formatting and validating the JSON spec before you paste it, use the [JSON Formatter & Validator](/tools/json-formatter/), or browse more LLM and API utilities in the [API tools category](/tools/category/api/).
+
+Primary sources: the [OpenGuardrail repository](https://github.com/alibaba/open-guardrail), the [MCP proxy README](https://github.com/alibaba/open-guardrail/blob/main/integrations/mcp-proxy/README.md), the [GuardrailSpec reference](https://github.com/alibaba/open-guardrail/blob/main/docs/guardrailspec-reference.md), and [MarkTechPost's coverage](https://marktechpost.com/2026/12/15/alibaba-openguardrail-ai-agent-guardrails/).
+
+## Frequently asked questions
+
+### What is the default behavior for unmatched tools in the OpenGuardrail MCP proxy?
+
+Unmatched ordinary tools pass through without contacting OpenGuardrail (`defaultAction: pass_through`). Tools that declare `annotations.destructiveHint: true` use `destructiveHintPolicy.scene` or are denied when that scene is omitted. Set `defaultAction: deny` in the policy file so unmatched ordinary tools are refused instead of passed through.
+
+### How do I set defaultAction: deny in an OpenGuardrail policy?
+
+Add `defaultAction: deny` to the version 1 MCP proxy policy YAML next to `rules` and an optional `destructiveHintPolicy` block. The policy rejects unknown fields, duplicate rule names, invalid Go `path.Match` patterns, and multiple YAML documents, so validate it before starting the proxy with `guardrailctl mcp --config ./guardrail-policy.yaml`.
+
+### Does defaultAction: deny send unmatched tools through an evidence gate?
+
+No. `defaultAction: deny` refuses unmatched tools that match no rule at all. To require evidence before a risky tool runs, add an explicit rule with a `tools` pattern and a `scene`, or set `destructiveHintPolicy.scene` for destructive tools. Rules are checked in order and the first matching rule wins.
+
+### What is the difference between a GuardrailSpec and the MCP proxy policy?
+
+The proxy policy (`version: 1`) is routing: it maps tool name patterns to a scene and optional `when` predicate. A GuardrailSpec uses `apiVersion: guardrail.open/v1alpha1` with `kind: GuardrailSpec` and defines the checks, pass/block/unknown criteria, evidence requirements, and `validForSeconds` for that scene. Each scene in the policy points at one published Spec by key.

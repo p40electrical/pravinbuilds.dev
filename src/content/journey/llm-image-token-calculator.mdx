@@ -1,0 +1,40 @@
+---
+title: "LLM Image Token Calculator"
+description: "Ship log: exact image token math for Claude, GPT, and Gemini, a screenshot vs. text comparison, and a local 1,568px PNG downsampler."
+pubDate: 2026-12-18
+author: aarav-mehta
+relatedTools: ["llm-image-token-calculator", "prompt-bloat-checker", "prompt-injection-highlighter"]
+---
+
+The LLM Image Token Calculator is live: [LLM Image Token Calculator](/tools/llm-image-token-calculator/).
+
+The seed came from Jon Udell's December 16 post about screenshots and token budgets. The post argued that screenshots are cheap and that base64 does not inflate their token cost. Both claims are right, but "cheap" is not one number. The same 1920 × 1080 screenshot costs 1,560 tokens on Claude standard, 2,691 on Claude 4.7+, 2,448 on GPT-6 Astra, 1,105 on GPT-4o, and 1,120 on Gemini 3. So the tool shows every model at once, compares the image with pasted text, and exports a 1,568 px PNG to show what resizing actually saves.
+
+## What shipped
+
+The tool is a pure calculation module in `logic.ts` with a React workspace and a canvas-based PNG export. No new dependencies.
+
+- **Exact Claude patch math.** The resize helper follows Anthropic's reference implementation: binary search on the long edge, round half to even for the short edge, and both the edge limit and the visual-token cap. Standard tier uses 1,568 px and 1,568 tokens; Claude 4.7+ uses 2,576 px and 4,784 tokens. Output shows resized dimensions and the padded multiple of 28.
+- **OpenAI patch and tile models.** GPT-6 Astra and GPT-5.4 use 32 px patches with per-model pixel limits and patch budgets, then a 1.2 multiplier; images above 30,000 patches are reported as rejected. GPT-5.1 and GPT-4o use base tokens plus 512 px tiles, with flat base tokens for low detail.
+- **Gemini fixed budgets.** Gemini 3 and 4 ignore image dimensions. Each image costs 280, 560, 1,120, or 2,240 tokens depending on `media_resolution`. Dimensions still matter for the PNG export, just not for the Gemini count.
+- **Screenshot vs. text comparison.** Paste text to compare it with the selected image budget. The tool shows estimated text tokens, which side is cheaper, and the break-even character count. Text tokens use a documented local heuristic, not a model tokenizer, and the UI says so.
+- **Local PNG downsampler.** Drop an image, set a long edge (default 1,568 px), and the browser draws it to a canvas and exports a PNG. The table updates with post-downsample counts and savings for every model, so you can see that Claude standard, GPT-4o's tile grid, and Gemini barely move.
+- **Drag and drop, URL-hash sharing, embedding, and MCP.** Uploads accept PNG, JPEG, WebP, and GIF up to 30 MB. The share link stores dimensions, text, and model settings, never the image. An isolated `mcp.ts` adapter exposes the same calculator with width and height inputs.
+
+## Lessons: the cap matters more than the edge
+
+My first plan for Claude was a single rule: if the long edge exceeds 1,568 px, scale it down. That is wrong. Anthropic's docs give a 1075 × 1520 scan that is under the edge limit but costs 2,145 tokens, so Claude resizes it to 924 × 1307. The 1920 × 1080 case is the same story: standard tier lands at 1456 × 819, not 1568 × 882. The token limit decides for most photos and screenshots; the edge limit only matters for panoramas and tall phone captures. Matching Anthropic's reference code also meant matching banker's rounding on the short edge, because `Math.round` rounds exact .5 ties up and produces different dimensions.
+
+The second lesson was to keep "exact" and "estimated" separate in the UI. Image counts come from vendor formulas and match the published examples to the token, so the tool calls them exact. Text tokenization differs by provider and model, and shipping a fake "exact" count for pasted text would be worse than no number. The text estimate is deterministic and transparent: about four characters per token for words, one token per CJK character, and one per punctuation mark. The report labels it as an estimate and uses it for relative comparisons and break-even math.
+
+One honest limit: I did not visually inspect the uploaded-image and canvas-export path in a browser. The logic tests cover the published token examples, validation, and downsample math, and the Playwright smoke test covers Load Example and the report output. The drag-and-drop path uses standard `File`, `Image`, and `canvas.toBlob` APIs, and the PNG stays local.
+
+## Verification
+
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests, the MCP registry tests, `pnpm build`, the SEO verifier, the cadence gate, and Playwright route and tool smoke tests at desktop and 375px widths. The route smoke test checks for zero horizontal overflow on the tool, guide, and journey pages.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guide: [Screenshot vs. Text Token Budget: Exact Image Token Math for Claude, GPT, and Gemini](/blog/screenshot-vs-text-token-budget-claude-gpt-gemini/).

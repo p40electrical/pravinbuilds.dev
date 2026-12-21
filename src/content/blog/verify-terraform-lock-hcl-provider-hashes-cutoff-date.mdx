@@ -1,0 +1,151 @@
+---
+title: "How to Verify Terraform .terraform.lock.hcl Provider Hashes and Unpinned Versions"
+description: "Audit .terraform.lock.hcl offline: verify h1 and zh provider hashes, flag unpinned constraints, and compare release dates against a cutoff."
+pubDate: 2026-12-17
+author: ananya-iyer
+relatedTools: ["terraform-lockfile-verifier"]
+tags: ["terraform", "devops", "supply-chain", "security", "lockfile"]
+howToSteps:
+  - "Copy .terraform.lock.hcl from the root module into the Terraform Lockfile Hash & Pin Verifier."
+  - "Set a cutoff date for the last release you trust, such as the day before a registry or CI incident."
+  - "Paste provider release dates from your registry export or incident notes in source@version YYYY-MM-DD format."
+  - "Fix every high-severity finding: unpinned constraints, missing h1 hashes, malformed hashes, or post-cutoff releases."
+  - "Regenerate hashes with terraform providers lock for every platform your pipeline uses, then commit the lockfile."
+faqs:
+  - question: "How do I check if a Terraform provider is unpinned in .terraform.lock.hcl?"
+    answer: "Open the provider block and read constraints. An absent or empty constraints value means the configuration sets no version range. A lower-bound-only value like \">= 3.0\" has no ceiling. Pinned constraints use \"= 5.84.0\" or \"~> 5.0\" so terraform init cannot jump to a newer major or minor release."
+  - question: "Does .terraform.lock.hcl store provider release dates?"
+    answer: "No. The lockfile records the selected version, the configuration constraints, and the package hashes, but no publish date. To compare releases against a cutoff, supply dates from the Terraform Registry API, a registry mirror, or your dependency bot logs."
+  - question: "Why does terraform init fail with checksums previously recorded in the dependency lock file?"
+    answer: "Terraform found a package whose hash is not in the lockfile. That happens when the lockfile only has zh: hashes for a different platform, when the registry serves a changed package, or when a manual edit removed an h1: hash. Run terraform providers lock with every target platform and review the diff before committing."
+  - question: "Should I delete .terraform.lock.hcl after a registry security incident?"
+    answer: "Do not delete it first. Keep the old file so you can diff versions and h1 hashes. Then re-run terraform providers lock for your platforms to refresh hashes and review every changed version and hash line. Deleting the lockfile silently accepts whatever version the registry serves next."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+After reports of the December 2026 HashiCorp HCP and CI incident circulated in DevOps newsletters such as TLDR DevOps (2026-12-14), the first question for platform teams was simple: which provider versions are actually installed in our repositories? A `.terraform.lock.hcl` file records the versions and package hashes Terraform trusts. It does not record publish dates, and it can quietly contain unpinned providers. The [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/) audits the file in your browser.
+
+> Verify a `.terraform.lock.hcl` file by parsing each provider block and checking four things: a valid version, an upper-bounded `constraints` value, well-formed `h1:` and `zh:` package hashes, and a release date on or before your cutoff. The lockfile stores no publish dates, so supply them from the registry or your own incident notes. The verifier runs locally in your browser; it makes no network requests.
+
+<ToolCallout slug="terraform-lockfile-verifier" />
+
+## What a .terraform.lock.hcl provider block contains
+
+A provider block has three meaningful attributes:
+
+```hcl
+provider "registry.terraform.io/hashicorp/aws" {
+  version     = "5.84.0"
+  constraints = "~> 5.0"
+  hashes = [
+    "h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "zh:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  ]
+}
+```
+
+| Attribute | What it records | Why an audit cares |
+| --- | --- | --- |
+| `version` | The exact version selected by `terraform init` | This is what Terraform installs when the lockfile is current |
+| `constraints` | The version constraint copied from your configuration | Missing or lower-bound-only values let a later `init` select a newer release |
+| `hashes` | `h1:` content hashes and legacy `zh:` zip hashes | Terraform refuses packages that match none of these hashes |
+
+The lockfile format is maintained by Terraform and documented in the dependency lock file docs. It has no timestamp field, which is why a cutoff check needs an external date source.
+
+## The 1-command audit script
+
+When you only need a quick terminal summary, one `awk` command prints each provider, its version, whether `constraints` is present, and the count of `h1:` hashes:
+
+```bash
+awk '
+/^provider "/ { gsub(/^provider "/, ""); gsub(/" *\{$/, ""); src = $0; ver = ""; pin = "UNPINNED"; h1 = 0 }
+/^[[:space:]]*version[[:space:]]*=/ { sub(/.*= */, ""); gsub(/"/, ""); ver = $0 }
+/^[[:space:]]*constraints[[:space:]]*=/ { pin = "pinned" }
+/^[[:space:]]*"h1:/ { h1++ }
+/^}/ { printf "%-52s %-10s %-9s h1=%d\n", src, ver, pin, h1; src = ""; ver = ""; pin = "UNPINNED"; h1 = 0 }
+' .terraform.lock.hcl
+```
+
+Sample output for the example lockfile used in the tool:
+
+```text
+registry.terraform.io/hashicorp/aws      5.84.0     pinned    h1=1
+registry.terraform.io/hashicorp/null     3.2.4      UNPINNED  h1=0
+registry.terraform.io/hashicorp/random   3.7.2      pinned    h1=1
+```
+
+The script flags whether `constraints` exists, but it does not parse the range. A value of `>= 3.0` still prints `pinned` even though it has no upper bound. The script also does not validate hash lengths or compare release dates. Use the browser verifier when you need a verdict with those checks, and keep the script for fast triage across many repositories.
+
+## How the verifier evaluates each provider
+
+The verifier parses the lockfile with a small tokenizer rather than loose regular expressions, so comments, multi-line hash lists, and escaped strings do not confuse it. It checks:
+
+1. **Provider source** — short addresses like `hashicorp/aws` are normalized to `registry.terraform.io/hashicorp/aws`; duplicate blocks are flagged.
+2. **Version** — missing or non-semver versions are high-severity findings.
+3. **Pin strength** — `constraints` must exist and include an upper bound (`=`, `~>`, `<`, or `<=`). Lower-bound-only ranges produce an `UNBOUNDED_CONSTRAINT` warning.
+4. **Hashes** — `h1:` values must be 43 base64 characters plus `=`, `zh:` values must be 64 hex characters, and a provider with no `h1:` hash gets `MISSING_H1_HASH`.
+5. **Release cutoff** — when a supplied release date is later than the cutoff date, the tool emits `POST_CUTOFF_RELEASE`. Missing dates are reported as `RELEASE_DATE_UNKNOWN`, never silently passed.
+
+| Audit method | Parses blocks and comments | Validates hash format | Checks constraint ceiling | Cutoff date check | Shareable URL |
+| --- | --- | --- | --- | --- | --- |
+| `grep` or `awk` one-liner | Partial | No | No | No | No |
+| `terraform providers lock -platform=...` | Yes, rewrites file | Adds hashes, does not judge cutoff | No | No | No |
+| `terraform providers schema -json` | Parses config, needs provider downloads | No | No | No | No |
+| Lockfile Hash & Pin Verifier | Yes, with line and column errors | Yes | Yes | With supplied dates | URL hash state |
+
+## Edge cases that break naive checks
+
+### 1. A lockfile with only zh: hashes
+
+A repository initialized on one platform can end up with zip hashes (`zh:`) only. On a different CI runner, `terraform init` fails because no recorded checksum matches the unpacked package. Add platform-independent hashes explicitly:
+
+```bash
+terraform providers lock \
+  -platform=linux_amd64 \
+  -platform=darwin_arm64 \
+  -platform=windows_amd64
+```
+
+The verifier reports `MISSING_H1_HASH` for this case before CI does.
+
+### 2. A lower-bound constraint that looks pinned
+
+`constraints = ">= 4.0"` accepts every future release, including one published during a compromised window. `~> 4.0` caps the range below 5.0, and `= 4.67.0` pins exactly. The verifier separates `UNPINNED` (no constraints at all) from `UNBOUNDED_CONSTRAINT` (range with no ceiling).
+
+### 3. A release after the cutoff date
+
+Suppose your incident cutoff is 2026-12-07. You paste release dates:
+
+```text
+registry.terraform.io/hashicorp/aws@5.84.0 2026-11-18
+registry.terraform.io/hashicorp/null@3.2.4 2026-12-10
+```
+
+The aws block passes the date check. The null block is flagged `POST_CUTOFF_RELEASE` even if its hash format is valid, so you can review whether that version was selected before or after the cutoff. Dates come only from what you paste; the tool does not query the registry.
+
+## Fix findings before you commit
+
+For each high-severity finding, decide whether to pin or refresh:
+
+- Tighten loose constraints in the root module, then run `terraform init` and commit the updated lockfile.
+- Regenerate hashes with `terraform providers lock` for all CI platforms, then confirm the `h1:` count is at least one per provider.
+- If a provider version was published after your cutoff, check the provider changelog, verify the provider signing keys you trust, and roll back to a pre-cutoff version only if your configuration allows it.
+- Paste the lockfile into the [JSON Formatter & Validator](/tools/json-formatter/) if you need to diff the exported JSON report, or use the [YAML Frontmatter to JSON](/tools/yaml-frontmatter-to-json/) converter for CI config files.
+
+## Frequently asked questions
+
+### How do I check if a Terraform provider is unpinned in .terraform.lock.hcl?
+
+Read the provider's `constraints` attribute. If it is absent or empty, the configuration sets no range. If it only uses `>` or `>=`, there is no upper bound. Use `= 5.84.0` or `~> 5.0` to cap the range, then re-run `terraform init`.
+
+### Does .terraform.lock.hcl store provider release dates?
+
+No. The file records version, constraints, and hashes only. Supply dates from the Terraform Registry API, a mirror, or dependency bot logs. The verifier compares those dates against your cutoff and marks missing dates as unknown.
+
+### Why does terraform init fail with checksums previously recorded in the dependency lock file?
+
+The downloaded package has a hash that is not in the lockfile. Common causes are a lockfile with only `zh:` hashes for another platform, a changed registry package, or a manual edit that removed an `h1:` entry. Run `terraform providers lock` for every target platform and review the diff.
+
+### Should I delete .terraform.lock.hcl after a registry security incident?
+
+No. Keep it so you can diff the old versions and hashes. Re-run `terraform providers lock` for your platforms, review every changed version and hash line, and commit the refreshed file only after the cutoff check passes.

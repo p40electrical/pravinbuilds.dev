@@ -1,0 +1,169 @@
+---
+title: "What Is Warp's Open Factory Spec? A Quick Guide to Writing Your First factory.yaml"
+description: "Learn Warp's Open Factory Spec and write a valid factory.yaml with repositories, worker defaults, blueprint stages, transitions, and approval gates."
+pubDate: 2026-12-16
+author: ananya-iyer
+relatedTools: ["factory-yaml-builder", "yaml-frontmatter-to-json", "json-formatter"]
+tags: ["warp", "open-factory-spec", "factory-yaml", "yaml", "ai-agents"]
+howToSteps:
+  - "Create a factory.yaml at the root of the factory directory and set schemaVersion to 0.2.0 or v1alpha1."
+  - "Declare name, repositories, and workerDefaults with exactly one of model or harness."
+  - "Add a blueprint with worker, start, and stages; give every stage a worker and a to transition."
+  - "Add a gates mapping to any stage that needs human approval, with prompt and outputs fields."
+  - "Validate the document, add the listed worker and runner files, and confirm one worker declares workerRole: FOREMAN."
+faqs:
+  - question: "What is Warp's Open Factory Spec and what goes in factory.yaml?"
+    answer: "The Open Factory Spec is a declarative file format for a software factory. Its root file, factory.yaml, declares schemaVersion, name, repositories, and workerDefaults, plus optional secrets, MCP servers, hooks, networkPolicy, integrations, and a blueprint workflow. Supporting files under workers/, stages/, runners/, and automations/ hold the prompts and runtime settings."
+  - question: "How do approval gates work in a factory.yaml blueprint?"
+    answer: "Add a gates mapping to a stage. Each gate needs a prompt and an outputs string that names the accepted answers, and it can include an optional when condition. The stage pauses until a person replies in that vocabulary, and the stage's outgoing transitions can reference the gate answer in their when conditions."
+  - question: "Why does validation say end must be reachable from start?"
+    answer: "Every blueprint scope must be able to finish. The validator follows start.to and each stage's to edges inside the scope and fails when no path reaches end. Add a transition to end, fix a misspelled stage name, or connect a disconnected stage. Cycles are allowed because review loops are normal; unreachable end is not."
+  - question: "What is the difference between schemaVersion 0.2.0 and v1alpha1?"
+    answer: "0.2.0 is the Open Factory Spec repository revision. It requires workerDefaults and uses lowercase code forge examples such as github. v1alpha1 is the Warp Factories runtime schema. It requires workerDefaults or the legacy agentDefaults and uses uppercase codeForges values such as GITHUB."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Warp's Open Factory Spec defines a software factory as version-controlled files rather than dashboard settings. The root `factory.yaml` is the entry point, and a blueprint inside it can pause for human approval before work moves to the next stage.
+
+> Warp's Open Factory Spec is a declarative file format for defining a software factory as version-controlled YAML and Markdown. The root `factory.yaml` declares `schemaVersion`, `name`, `repositories`, and `workerDefaults`, then optionally adds a `blueprint` with stages, transitions, and human approval gates. Supporting files under `workers/`, `stages/`, and `runners/` hold prompts and runtime settings.
+
+<ToolCallout slug="factory-yaml-builder" />
+
+## Two schema versions you will see
+
+The specification repository and the Warp Factories runtime both publish `factory.yaml` schemas. They share the same blueprint shape, but required fields and enum casing differ. Check the declared `schemaVersion` before you copy an example from another repository.
+
+| Field | Open Factory Spec 0.2.0 | Warp Factories v1alpha1 |
+| --- | --- | --- |
+| `schemaVersion` | `"0.2.0"` | `v1alpha1` (`v1alpha2` is a compatible alias) |
+| Required defaults | `workerDefaults` | `workerDefaults` or legacy `agentDefaults` |
+| `codeForges` values | lowercase examples such as `github`, `gitlab`, `azure-devops` | `GITHUB`, `GITLAB`, `AZURE_DEVOPS` |
+| `workerDefaults` | Exactly one of `model` or `harness` | Exactly one of `model` or `harness` |
+| Blueprint | Inline graph or `extends` | Inline graph or `extends` |
+| Extension keys | `x-` keys allowed on core objects | Strict keys; unknown fields are rejected |
+
+The [Open Factory Spec repository](https://github.com/warpdotdev/open-factory-spec) holds the 0.2.0 schemas and `SPEC.md`. The [Warp Factories documentation](https://docs.warp.dev/factories/factory-as-code/) documents the v1alpha1 runtime fields and validation service.
+
+## A minimal valid factory.yaml
+
+This document declares one repository, a default model, and a two-stage blueprint. The `plan` stage pauses at a `plan-review` gate. A request for changes loops back to `plan`; an approval moves to `implement`, which finishes at `end`.
+
+```yaml
+schemaVersion: "0.2.0"
+name: payments-factory
+description: Ships reviewed fixes for the payments service.
+codeForges:
+  - github
+repositories:
+  - owner: acme
+    name: payments-service
+workerDefaults:
+  model: claude-sonnet-4-6
+  runner: linux-standard
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      worker: foreman
+      prompt: Propose a short plan. Do not edit code.
+      gates:
+        plan-review:
+          when: Before implementation starts.
+          prompt: Approve this plan or request changes.
+          outputs: Approval, or requested changes to the plan.
+      to:
+        - stage: plan
+          when: The plan-review answer requests changes.
+        - stage: implement
+          when: The plan-review answer approves the plan.
+    implement:
+      worker: implementer
+      prompt: Implement the approved plan, run tests and linters, and open a pull request.
+      to: end
+```
+
+The root document is only part of the factory. It also needs `workers/foreman/worker.md` with `workerRole: FOREMAN`, `workers/implementer/worker.md`, and `runners/linux-standard.yaml` because `workerDefaults.runner` names that file.
+
+## How approval gates work
+
+A gate is a human-in-the-loop pause point attached to a stage. It is not a separate stage and it does not run a command. The stage's worker opens the gate when its `when` condition holds, or unconditionally when `when` is omitted. The stage does not finish until a person's reply satisfies `outputs`.
+
+```yaml
+stages:
+  plan:
+    worker: foreman
+    prompt: Propose a short plan. Do not edit code.
+    gates:
+      plan-review:
+        when: Before implementation starts.
+        prompt: Approve this plan or request changes.
+        outputs: Approval, or requested changes to the plan.
+    to:
+      - stage: plan
+        when: The plan-review answer requests changes.
+      - stage: implement
+        when: The plan-review answer approves the plan.
+```
+
+Three rules matter when you write a gate:
+
+1. `prompt` and `outputs` are required. A gate with only `when` fails validation.
+2. `outputs` is the vocabulary that outgoing `when` conditions reference. Keep the words consistent between the gate and the transitions.
+3. Gate names are keys in a mapping. They must be non-empty and cannot contain `/`.
+
+A gate can also sit on a nested scope. The scope's worker opens the gate when the scope finishes, and the wrapper stage's `to` edges decide where to go next.
+
+## Blueprint rules that fail validation
+
+The validator checks both the single-file schema and the graph rules that JSON Schema cannot express. These are the failures you are most likely to see.
+
+| Error | Cause | Fix |
+| --- | --- | --- |
+| `end must be reachable from start` | No path from `start.to` reaches `end` | Add a transition to `end` or fix a misspelled stage name |
+| `Transition targets "x", which is not a stage in this scope` | Target is a typo or belongs to another scope | Use a sibling stage name or `end` |
+| `Stage name "foreman" is reserved` | Stage uses `start`, `end`, or `foreman` | Rename the stage |
+| `Stage name "x" is already used elsewhere in the blueprint` | Duplicate name across nested scopes | Rename one stage; names are globally unique |
+| `Worker containment must be acyclic` | A nested scope is staffed by an ancestor worker | Use a different worker for the nested scope |
+| `workerDefaults must declare exactly one of model or harness` | Both fields are present, or neither is | Keep exactly one |
+| `codeForge is required when codeForges lists more than one forge` | Multiple forges are enabled and a repository omits `codeForge` | Add `codeForge` to each repository |
+| `Unknown field "x"` | Typo or unsupported key | Remove it, or use an `x-` extension key on 0.2.0 |
+
+Cycles are allowed. A review loop that returns to `plan` when changes are requested is a normal blueprint. The validator only requires that `end` is reachable from `start` and that every transition points to a sibling stage or `end`.
+
+## Companion files the root document cannot validate
+
+`factory.yaml` references files by path and name. A validator that sees only the root document cannot prove those files exist, so it lists them as companion files.
+
+- `workers/<name>/worker.md` for every worker named in the blueprint. Exactly one worker must declare `workerRole: FOREMAN`.
+- `stages/<name>.md` when a stage uses `prompt: { file: stages/<name>.md }`.
+- `runners/<name>.yaml` when `workerDefaults.runner` or a worker names a runner.
+- Secret names in `secrets` are references only. Secret values never belong in factory files.
+
+The builder's companion file list is a checklist, not a guarantee. Add the files, then run the runtime's own validation before applying the factory.
+
+## Build and validate in the browser
+
+The [Factory YAML Builder](/tools/factory-yaml-builder/) generates a `factory.yaml` from a form and validates pasted documents with exact error paths. It supports both 0.2.0 and v1alpha1, checks blueprint reachability and nested-scope containment, and lists the companion files to add. Everything runs in the tab; no spec, repository name, or prompt is uploaded.
+
+If you are editing YAML by hand, the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/) helps inspect frontmatter blocks in worker and automation Markdown files, and the [YAML frontmatter syntax traps guide](/blog/yaml-frontmatter-syntax-traps/) covers the indentation and quoting mistakes that break parsers. For JSON output from other tools, use the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### What is Warp's Open Factory Spec and what goes in factory.yaml?
+
+The Open Factory Spec is a declarative file format for a software factory. Its root file, `factory.yaml`, declares `schemaVersion`, `name`, `repositories`, and `workerDefaults`, plus optional `secrets`, `mcpServers`, `hooks`, `networkPolicy`, `integrations`, and a `blueprint` workflow. Supporting files under `workers/`, `stages/`, `runners/`, and `automations/` hold the prompts and runtime settings.
+
+### How do approval gates work in a factory.yaml blueprint?
+
+Add a `gates` mapping to a stage. Each gate needs a `prompt` and an `outputs` string that names the accepted answers, and it can include an optional `when` condition. The stage pauses until a person replies in that vocabulary, and the stage's outgoing transitions can reference the gate answer in their `when` conditions.
+
+### Why does validation say end must be reachable from start?
+
+Every blueprint scope must be able to finish. The validator follows `start.to` and each stage's `to` edges inside the scope and fails when no path reaches `end`. Add a transition to `end`, fix a misspelled stage name, or connect a disconnected stage. Cycles are allowed because review loops are normal; unreachable `end` is not.
+
+### What is the difference between schemaVersion 0.2.0 and v1alpha1?
+
+`0.2.0` is the Open Factory Spec repository revision. It requires `workerDefaults` and uses lowercase code forge examples such as `github`. `v1alpha1` is the Warp Factories runtime schema. It requires `workerDefaults` or the legacy `agentDefaults` and uses uppercase `codeForges` values such as `GITHUB`.

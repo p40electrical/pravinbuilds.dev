@@ -1,0 +1,91 @@
+---
+title: "Testing gRPC Services with Postman and grpcurl Using Generated JSON"
+description: "Step-by-step workflow to turn .proto definitions into valid JSON payloads and copy-paste grpcurl or Postman gRPC requests without server reflection."
+pubDate: 2026-12-12
+author: aarav-mehta
+relatedTools: ["proto-to-json-sample", "json-formatter", "curl-to-javascript-fetch"]
+tags: ["grpcurl", "postman", "grpc", "testing"]
+howToSteps:
+  - "Paste your .proto schema into the Protobuf .proto to Sample JSON Generator and choose the target service RPC."
+  - "Copy either the formatted JSON body for Postman gRPC or the ready-to-run grpcurl command."
+  - "Run the grpcurl command against your local plaintext or TLS gRPC endpoint and pass metadata headers with -H."
+  - "Verify int64 string quoting and single-branch oneof fields if the server returns InvalidArgument."
+faqs:
+  - question: "How do I pass a JSON payload to grpcurl from the command line?"
+    answer: "Use the -d flag with a single-quoted JSON string (or -d @ to read from stdin), followed by the host:port and package.Service/Method name, such as grpcurl -plaintext -d '{\"customerId\":\"cust_1001\"}' localhost:50051 acme.orders.v1.OrderService/CreateOrder."
+  - question: "Can I use generated Proto3 JSON in Postman's gRPC client?"
+    answer: "Yes. Postman's gRPC request editor expects canonical Proto3 JSON in the Message tab—including lowerCamelCase keys, RFC 3339 Timestamps, and quoted int64 strings."
+  - question: "What if gRPC server reflection is disabled in staging or production?"
+    answer: "Pass -proto path/to/service.proto (and -import-path if needed) to grpcurl so it reads the message descriptors locally without querying server reflection."
+  - question: "Are my gRPC payloads or .proto schemas sent anywhere when generating grpcurl commands?"
+    answer: "No. The Protobuf .proto to Sample JSON Generator builds both the JSON request body and the grpcurl command locally in your browser tab."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Testing a gRPC endpoint in `grpcurl` or Postman requires a Proto3-compliant JSON body, the fully qualified `package.Service/Method` name, and local `.proto` descriptors whenever server reflection is turned off.
+
+> Paste your `.proto` file into the Protobuf to Sample JSON Generator to extract the target RPC's `package.Service/Method` path, build a canonical JSON request body, and copy a ready-to-run `grpcurl` command—all locally in your browser without uploading internal service definitions.
+
+<ToolCallout slug="proto-to-json-sample" />
+
+## Copy-paste grpcurl command template
+
+For a `service OrderService` inside `package acme.orders.v1` with `rpc CreateOrder (CreateOrderRequest) returns (CreateOrderResponse)`, `grpcurl` expects the JSON payload via `-d` and the slash-separated service method:
+
+```bash
+grpcurl -plaintext \
+  -H "authorization: Bearer dev-token" \
+  -proto ./proto/orders/v1/orders.proto \
+  -d '{"customerId":"cust_1001","customerEmail":"dev@example.com","status":"ORDER_STATUS_PENDING","items":[{"sku":"SKU-1042","quantity":2,"unitPrice":{"currencyCode":"USD","units":"149","nanos":500000000}}],"requestedAt":"2026-12-12T10:30:00Z","timeout":"3.500s","warehouseCode":"sample_warehouse_code"}' \
+  localhost:50051 \
+  acme.orders.v1.OrderService/CreateOrder
+```
+
+Two flags save time in real microservices repositories:
+- **`-proto` + `-import-path`**: Required when gRPC server reflection is disabled in staging or production.
+- **`-d @`**: Reads the JSON body from `stdin` (for example `pbpaste | grpcurl -plaintext -d @ ...`), which avoids shell quote escaping issues on Windows PowerShell or long payloads.
+
+## grpcurl vs. Postman gRPC vs. Buf Studio
+
+| Workflow need | `grpcurl` CLI | Postman gRPC UI | Browser `.proto` generator |
+| --- | --- | --- | --- |
+| Quick terminal smoke test | Best (scriptable in CI) | Slower (GUI setup) | Generates the `-d` JSON + command |
+| Works without server reflection | Yes (`-proto` flag) | Yes (`.proto` import) | Yes (paste `.proto` directly) |
+| Enforces ProtoJSON `int64` strings | Yes | Yes (warns on mismatch) | Emits quoted `int64` strings by default |
+| Handles `oneof` mutual exclusion | Fails if 2 branches set | User must delete extra keys | Defaults to 1st valid branch |
+
+## Three common grpcurl and Postman errors (and fixes)
+
+### 1. `Error invoking method: invalid field name`
+
+By default, gRPC servers accept both `lowerCamelCase` (`customerId`) and `snake_case` (`customer_id`), **unless** the field defines `[json_name = "customKey"]` or a custom JSON gateway enforces strict `camelCase`. Check the exact `json_name` option in your `.proto` file.
+
+### 2. `proto: syntax error: oneof field already set`
+
+If you copy a schema preview that includes every `oneof` branch at once, `grpcurl` rejects the request before sending bytes over the wire. Keep only one active field per `oneof` group in your test payload.
+
+### 3. `server does not support the reflection API`
+
+Most production and staging microservices disable `grpc.reflection.v1alpha.ServerReflection` for security hardening. Keep `-proto` pointing at your local `.proto` file, and generate the JSON payload locally with our tool rather than waiting for reflection discovery.
+
+## Related tools and guides
+
+Review the full [Proto3 JSON mapping rules table](/blog/proto3-json-mapping-timestamps-enums-int64/), walk through the [tutorial on generating valid sample JSON from `.proto` files](/blog/generate-sample-json-from-proto-files/), or format captured response JSON in the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### How do I pass a JSON payload to `grpcurl` from the command line?
+
+Pass `-d '<json>'` for compact inline payloads or `-d @` to pipe JSON from standard input, followed by `host:port` and `package.Service/Method`.
+
+### Can I use generated Proto3 JSON in Postman's gRPC client?
+
+Yes. Postman's gRPC Message tab expects canonical Proto3 JSON with `lowerCamelCase` keys, RFC 3339 timestamps, and string-encoded 64-bit integers.
+
+### What if gRPC server reflection is disabled in staging or production?
+
+Pass `-proto your_service.proto` (and `-import-path` if your service imports shared `.proto` packages) so `grpcurl` resolves types from disk without server reflection.
+
+### Are my gRPC payloads or `.proto` schemas sent anywhere when generating `grpcurl` commands?
+
+No. Both the JSON request payload and the `grpcurl` command template are generated locally inside your browser tab.

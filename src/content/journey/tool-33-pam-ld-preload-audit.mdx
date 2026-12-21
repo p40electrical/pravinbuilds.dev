@@ -1,0 +1,40 @@
+---
+title: "Tool #33 / 100: Linux PAM & ld.so.preload Audit Script"
+description: "Ship log for Tool #33: a read-only POSIX PAM and ld.so.preload audit script generator with browser evidence triage and an F5 BIG-IP allowlist."
+pubDate: 2026-12-20
+author: kabir-nair
+toolNumber: 33
+relatedTools: ["pam-ld-preload-audit", "ci-log-exfil-auditor", "terraform-lockfile-verifier"]
+---
+
+Tool #33 is live: [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/).
+
+The seed was "audit Linux PAM configs, ld.so.preload, package integrity, and unowned .so files for backdoors with a read-only POSIX shell script." Eclypsium published its research on PAM tampering around network-edge targets on December 17, 2026, three days before this build. The research is specific about what an attacker changes on a jump host or Linux appliance: `pam_unix.so`, `pam_exec.so` with `expose_authtok`, `pam_permit.so`, absolute module paths in tmp or hidden directories, and `/etc/ld.so.preload`. A useful tool had to produce a script that checks all of those without becoming another thing that writes to a compromised host.
+
+## What shipped
+
+- **A single read-only POSIX script.** `pam-audit.sh` uses `sh`, `awk`, `grep`, `tr`, and `cut`, plus `rpm` or `dpkg` when available. It prints `[HIGH]`, `[WARN]`, and `[INFO]` findings with the file and line, then a summary. It never writes files, edits PAM, changes packages, or restarts services, and it exits `0` even when findings exist.
+- **PAM configuration checks.** The awk scanner reads each regular file in the configured PAM directory. It flags `expose_authtok` on `pam_exec.so` auth or password lines, `pam_permit.so` in auth, external program modules, tmp, shm, hidden, and parent-traversal paths, absolute module paths outside system directories, include targets outside the PAM directory, malformed lines, and the public lure filenames `libselinux.so.8` and `pam_linux.so`.
+- **Preload, package, and ownership checks.** Every `/etc/ld.so.preload` entry is flagged. `rpm -V pam` and `dpkg --verify libpam-modules` are parsed for digest mismatches, with config-file differences rated WARN and module differences rated HIGH. Module directories are scanned for `*.so` and `*.so.*` files that `rpm -qf` or `dpkg -S` does not recognize.
+- **Exact F5 BIG-IP allowlist.** The F5 profile allowlists only `password optional pam_exec.so quiet /usr/sbin/mcp_notify_passwdc`, the stock line Eclypsium showed from BIG-IP VE 17.5.1.5. A different path, an extra argument, another PAM type, or `expose_authtok` still produces a finding.
+- **Browser evidence triage.** Paste the script output or raw PAM, `ld.so.preload`, `rpm -V`, `dpkg --verify`, and unowned `.so` evidence with `###` section headers. The tool returns grouped findings with next steps and a JSON report, and it accepts pasted `[HIGH] ... :: ...` lines from the script.
+- **Option validation and sharing.** PAM paths and module directories are validated as absolute paths with no spaces or shell characters before they are placed in the script. Form state and evidence fit in a URL hash when small enough, and `ph-no-capture` covers every input and output container.
+- **MCP adapter.** `pam_ld_preload_audit` exposes the generator and triager through the same pure `logic.ts`, with a 128 KB combined input cap.
+
+## The lesson: package checks report through output, not exit status
+
+The first version treated `dpkg --verify` and `rpm -V` like normal commands: run them, check `$?`, and report only when the exit code was nonzero. That is wrong for `dpkg --verify`. Debian's manual page and real captures show that `dpkg --verify` exits `0` even when it prints `??5??????` for a modified file. A script that trusts the exit status would report a tampered PAM module as clean. The script now captures combined output, parses each line, and decides from the flags: `5` in the third character of `rpm -V` output or anywhere in the dpkg checksum field means the content changed.
+
+The second surprise was how much host data the shell must treat as hostile. PAM config lines and `/etc/ld.so.preload` entries can contain shell metacharacters. The script passes PAM files to awk through a newline list and reads them with `getline`, splits preload entries with globbing disabled, and never uses `eval` or an unquoted here-document for file content. Output is printed with fixed `printf '%s'` formats. Paths typed in the tool are restricted to letters, numbers, dots, dashes, underscores, and slashes, so they cannot inject shell syntax into the generated script.
+
+One smaller tradeoff: I originally rated any `rpm -V` or `dpkg --verify` digest mismatch as HIGH. But `/etc/pam.d/*` files are conffiles and change during normal administration. The parser now reads the `c` marker and rates config-file changes WARN, while changed modules such as `pam_unix.so` stay HIGH. That matches the script's purpose: find tampering leads, not scold administrators for editing a PAM config.
+
+## Verification
+
+The tool passed Biome, `pnpm typecheck`, 14 Vitest logic tests plus 5 MCP adapter tests, a production build, the SEO verifier, the cadence gate, and the filtered Playwright smoke test for `pam-ld-preload-audit`. The generated script passed `bash -n` and ran against fixture PAM, preload, RPM verify, and module-directory data with a fake `rpm`, producing the expected HIGH, WARN, and INFO lines and summary. A headless browser run verified tabs, Copy, Share hash restore, path validation, Clear, the theme toggle, and zero horizontal overflow at 1440px and 375px. I reviewed the desktop and mobile screenshots in light mode; dark mode was toggled but not visually inspected.
+
+## Progress
+
+33 of 100 tools shipped, each with a companion guide and a build log.
+
+Companion guide: [Linux PAM and ld.so.preload Backdoor Audit: A Read-Only Script for Jump Hosts (MITRE T1556.003)](/blog/linux-pam-ld-preload-backdoor-audit-jump-hosts/).

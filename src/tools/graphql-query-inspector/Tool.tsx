@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   AlertTriangle,
   Braces,
@@ -13,15 +11,17 @@ import {
   XCircle,
 } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type BindingStatus,
   type Diagnostic,
   type InspectorResult,
   type InspectorSuccess,
+  inspectGraphQL,
   type RequestMode,
   SAMPLE_REQUEST,
   type VariableBinding,
-  inspectGraphQL,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -305,7 +305,7 @@ function ChecksPanel({ result, onSelectOperation }: ChecksPanelProps) {
               <div className="flex flex-wrap gap-1.5">
                 {analysis.operations.map((operation, index) => (
                   <button
-                    key={`${operation.name ?? "anonymous"}-${index}`}
+                    key={`${operation.name ?? "anonymous"}-${operation.line}-${operation.column}`}
                     type="button"
                     aria-pressed={index === analysis.selectedOperationIndex}
                     onClick={() => onSelectOperation(operation.name ?? "")}
@@ -361,9 +361,9 @@ function ChecksPanel({ result, onSelectOperation }: ChecksPanelProps) {
         <h2 className="text-sm font-semibold text-ink">Diagnostics</h2>
         {hasDiagnostics ? (
           <ul className="mt-2 space-y-2">
-            {analysis.diagnostics.map((diagnostic, index) => (
+            {analysis.diagnostics.map((diagnostic) => (
               <li
-                key={`${diagnostic.code}-${index}`}
+                key={`${diagnostic.code}-${diagnostic.line ?? 0}-${diagnostic.column ?? 0}-${diagnostic.message}`}
                 className="flex items-start gap-2 rounded-md border border-border-default bg-surface px-3 py-2"
               >
                 <DiagnosticIcon severity={diagnostic.severity} />

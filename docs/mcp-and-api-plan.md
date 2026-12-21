@@ -61,9 +61,9 @@ Each MCP/API-enabled tool adds a self-contained `src/tools/<slug>/mcp.ts` alongs
 
 ---
 
-## 3. Migration Plan for the 13 Existing Tools
+## 3. Tool Inventory & Target Exposure (20 Tools)
 
-All 13 existing tools in `src/tools/` already have pure TypeScript `logic.ts` modules with zero React/DOM imports (`webhook-hmac-verifier` uses standard Web Crypto `crypto.subtle`, which works in browsers, Node.js, and Cloudflare Workers).
+All 20 tools in `src/tools/` have pure TypeScript `logic.ts` modules with zero React/DOM imports (`webhook-hmac-verifier` uses standard Web Crypto `crypto.subtle`, which works in browsers, Node.js, and Cloudflare Workers). The first 7 now ship `mcp.ts` adapters; the remaining 13 are classified for later batches.
 
 ### Existing Tool Inventory & Target Exposure
 
@@ -82,12 +82,21 @@ All 13 existing tools in `src/tools/` already have pure TypeScript `logic.ts` mo
 | 11 | `postman-to-http` | `convertCollection` | `remote-and-stdio` | `262144` (256 KB) | Collection JSON to `.http` converter; cap collection size to stay under 10 ms CPU. | Phase 2 |
 | 12 | `webhook-hmac-verifier` | `verifySignature` | `stdio-only` | N/A (`stdio`) | Inputs contain webhook signing secrets (`whsec_*`); keep execution on the user's machine via local `stdio` MCP. | Phase 3 |
 | 13 | `har-to-curl` | `parseHar` + `filterEntries` + `entriesToCurlScript` | `stdio-only` | N/A (`stdio`) | HAR exports routinely contain `Authorization` headers/cookies and multi-MB bodies that exceed 10 ms Worker CPU. | Phase 3 |
+| 14 | `csv-to-sql-insert` | `convertCsv` | `remote-and-stdio` | `131072` (128 KB) | CSV to batched INSERT statements; cap rows so parsing and escaping stay under 10 ms CPU. | Phase 2 |
+| 15 | `ndjson-to-json` | `convertNdjsonToJson` | `remote-and-stdio` | `262144` (256 KB) | Line-oriented parser with per-line errors; the remote cap keeps record counts bounded. | Phase 2 |
+| 16 | `nested-json-to-csv` | `flattenJsonToCsv` | `remote-and-stdio` | `131072` (128 KB) | Flattens nested JSON to CSV; output guards already cap rows, columns, cells, and bytes. | Phase 2 |
+| 17 | `proto-to-json-sample` | `generateProtoSampleJson` | `remote-and-stdio` | `131072` (128 KB) | Deterministic `.proto` parser to sample JSON; enforce depth and message caps before remote exposure. | Phase 2 |
+| 18 | `yaml-frontmatter-to-json` | `convertFrontmatter` | `remote-and-stdio` | `131072` (128 KB) | Frontmatter conversion; reject oversized documents before YAML parsing. | Phase 2 |
+| 19 | `excel-column-index` | `convertColumns` | `remote-and-stdio` | `16384` (16 KB) | Tiny reference text; useful to LLMs that miscount column labels. Pending T018 merge. | Phase 2 |
+| 20 | `xml-sitemap-to-csv` | `parseSitemapToCsv` | `remote-and-stdio` | `262144` (256 KB) | XML sitemap extraction; the remote cap is far below the 25 MB UI limit. Pending T019 merge. | Phase 2 |
+
 
 ---
 
 ## 4. Phased Implementation Roadmap
 
 ### Phase 0: Shared Contract & Scaffolding
+Status: complete. `src/lib/mcp-contract.ts` defines the exposure types, tool definition, byte-budget helpers, typed argument readers, validation, and REST/JSON-RPC error envelopes. `src/lib/mcp-boundary.test.ts` enforces the adapter shape and the client-import ban, and `scripts/new-tool.mjs` scaffolds `mcp.ts` unless `--ui-only` is passed.
 1. Create `src/lib/mcp-contract.ts` defining `McpExposure`, `McpToolDefinition`, byte-length check helpers, and standard JSON-RPC / REST error envelopes.
 2. Add a build/lint verification check (unit test or script) confirming:
    - Every `src/tools/<slug>/mcp.ts` validates against `McpToolDefinition`.
@@ -95,12 +104,13 @@ All 13 existing tools in `src/tools/` already have pure TypeScript `logic.ts` mo
 3. Update `scripts/new-tool.mjs` to scaffold `mcp.ts` (for non-`ui-only` tools) or explicit exposure metadata once `src/lib/mcp-contract.ts` is merged.
 
 ### Phase 1: Migrate Batch 1 (7 JSON/API/HTTP Tools)
+Status: complete. Each tool below has `mcp.ts`, `mcp.test.ts`, a JSON Schema input, an explicit byte cap, and execution tests.
 - Add `mcp.ts` and `mcp.test.ts` (validating schema conformance, valid execution, invalid inputs, and `maxInputBytes` rejection) for:
   `json-formatter`, `json-to-zod`, `json-schema-to-ts`, `json-to-openapi`, `json-api-diff-ignore-keys`, `cache-control-parser`, `rfc9457-error-builder`.
 
-### Phase 2: Migrate Batch 2 (4 Request/Query/CORS Tools)
+### Phase 2: Migrate Batch 2 (11 Request/Query/Data Tools)
 - Add `mcp.ts` and `mcp.test.ts` for:
-  `curl-to-javascript-fetch`, `cors-preflight-tester`, `graphql-query-inspector`, `postman-to-http`.
+  `curl-to-javascript-fetch`, `cors-preflight-tester`, `graphql-query-inspector`, `postman-to-http`, `csv-to-sql-insert`, `ndjson-to-json`, `nested-json-to-csv`, `proto-to-json-sample`, `yaml-frontmatter-to-json`, `excel-column-index`, `xml-sitemap-to-csv`.
 - Benchmark worst-case `maxInputBytes` payloads to confirm execution completes well below 10 ms CPU.
 
 ### Phase 3: Migrate Batch 3 (2 Sensitive/Heavy Tools as `stdio-only`)
@@ -108,18 +118,22 @@ All 13 existing tools in `src/tools/` already have pure TypeScript `logic.ts` mo
 - Verify they appear in the local `stdio` MCP server and are excluded from the remote Worker tool registry and `/openapi.json`.
 
 ### Phase 4: Local `stdio` MCP Package (`packages/mcp-stdio`)
+Status: complete for every adapter shipped so far. `packages/mcp-stdio/server.mjs` discovers each `src/tools/*/mcp.ts`, filters to `remote-and-stdio` and `stdio-only`, and serves newline-delimited JSON-RPC 2.0 on stdin/stdout with zero dependencies. `protocol.test.mjs` covers framing, negotiation, and error envelopes; `discovery.test.mjs` loads every real adapter and invokes each one through the full envelope. `pnpm mcp:stdio` starts the server. Node 22.18+ strips the TypeScript types at import time, so there is no build step. `server-assisted` and `ui-only` tools stay excluded.
 - Create a standalone workspace package discovering all `src/tools/*/mcp.ts` files (`remote-and-stdio`, `stdio-only`).
 - Implement MCP `initialize`, `tools/list`, and `tools/call` over `stdio`.
-- Add end-to-end tests invoking all 13 tools via MCP messages and document installation (`npx ...`) for Claude Desktop, Cursor, and Antigravity.
+- Add end-to-end tests that discover every adapter and invoke each one through MCP messages; document client setup (Claude Desktop, Cursor, Antigravity). npm publishing still needs a compiled JS build.
 
 ### Phase 5: Remote Stateless MCP & REST Worker (`workers/mcp-api`)
-- Deploy an independent Cloudflare Worker (`mcp.pravinbuilds.dev` / `api.pravinbuilds.dev`) keeping `pravinbuilds.dev` untouched as Static Assets:
-  - `POST /mcp` — Stateless Streamable HTTP MCP (`tools/list`, `tools/call` for `remote-and-stdio` and `server-assisted` tools only).
-  - `POST /v1/<slug>` — Clean JSON REST endpoint per exposed tool.
-  - `GET /openapi.json` — Generated OpenAPI 3.1 document for ChatGPT Actions and function-calling clients.
-  - `GET /health` — Lightweight liveness check.
-- Configure Cloudflare WAF Rate Limiting, strict `Content-Length` / byte-size enforcement prior to JSON parsing, and strict CORS headers.
-- Update `src/pages/llms.txt.ts` to document the remote `/mcp` + `/openapi.json` endpoints and local `stdio` package truthfully.
+Status: implemented for the seven Phase 1 adapters; deployment is pending the first merge that runs the workflow. The Worker is independent of the static site and is deployed by `.github/workflows/deploy-mcp-api.yml`.
+- `workers/mcp-api/src/index.ts` serves the routes below; `scripts/generate-mcp-registry.mjs` generates the gitignored `workers/mcp-api/src/registry.generated.ts` module from every remote-capable `src/tools/*/mcp.ts` adapter (re-exported by `registry.ts`) because Workers cannot discover files at runtime.
+  - `POST /mcp` — Stateless Streamable HTTP MCP (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) for `remote-and-stdio` and `server-assisted` tools only. Batch requests are rejected, notifications return `202`, and tool results use the same text-content envelope as the stdio server.
+  - `POST /v1/<slug>` — JSON arguments in, `{ ok, data, stats? }` or `{ ok: false, error }` out.
+  - `GET /openapi.json` — OpenAPI 3.1 with one POST operation per remote tool, reused adapter schemas, and `x-max-input-bytes`.
+  - `GET /health` and `GET /` — liveness and service metadata.
+- Transport controls: 320 KB body cap checked against `Content-Length` and while streaming, JSON content-type enforcement, exact-match CORS allowlist, `no-store` responses, and no request-body logging.
+- Rate limiting: the `MCP_RATE_LIMITER` Workers binding (60 requests/minute/IP) fails open if unavailable; zone-level WAF rules for `/mcp` and `/v1/*` are documented in the Worker README as the primary guard.
+- Deployment: `pnpm mcp:api:dry-run` bundles without credentials; `pnpm mcp:api:deploy` or the dedicated workflow deploys. Add repository variables `PUBLIC_MCP_SERVER_URL` and `PUBLIC_MCP_API_URL` after the Worker is live. `/llms.txt` only advertises remote endpoints when those variables are set, so the site never points at an undeployed Worker.
+- Tests: `index.test.ts`, `protocol.test.ts`, `registry.test.ts`, and `openapi.test.ts` cover routing, CORS, byte caps, rate limiting, MCP negotiation, real adapter execution, registry completeness, and schema generation.
 
 ### Phase 6: New `server-assisted` Capabilities
 - Build genuinely server-dependent network tools (live CORS preflight/header probe, TLS/SSL certificate inspector, DNS/redirect tracer) using `workers/mcp-api`.

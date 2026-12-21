@@ -1,0 +1,130 @@
+---
+title: "Building a Client-Side Search Index from Markdown Frontmatter"
+description: "Convert Markdown frontmatter to JSON, trim it to a small search index schema, and ship instant client-side search without a backend or a full-text service."
+pubDate: 2026-12-12
+author: kabir-nair
+relatedTools: ["yaml-frontmatter-to-json", "json-formatter", "json-to-zod"]
+tags: ["frontmatter", "search", "static-site", "json"]
+howToSteps:
+  - "Paste your Markdown posts into the YAML Frontmatter to JSON converter and keep only the fields search needs: title, slug, description, tags, and date."
+  - "Normalize the JSON array: lowercase the slug, deduplicate tags, and drop posts marked draft."
+  - "Write the trimmed array to a static JSON file that the browser fetches once."
+  - "Load the index on first focus of the search input, filter with case-insensitive substring or token matching, and cap the rendered results."
+  - "Validate the generated file with a schema so a missing title cannot break the search UI."
+faqs:
+  - question: "How large is a JSON search index built from frontmatter?"
+    answer: "Budget roughly 100–200 bytes per post for title, slug, description, tags, and date. Five hundred posts land near 60–100 KB of JSON, which compresses well over the wire and parses in a few milliseconds in a browser."
+  - question: "Should I index the Markdown body or only the frontmatter?"
+    answer: "Index the frontmatter when readers search by topic, tag, or title. Add body text only when full-text matching is a product requirement, because body text grows the index by 20–100× and forces a dedicated search library."
+  - question: "How do I keep draft posts out of the search index?"
+    answer: "Filter on the boolean draft flag while you build the JSON file, not in the browser. A draft filter in client code still ships the draft titles and descriptions to every visitor who downloads the index."
+  - question: "Can I build the index without a backend?"
+    answer: "Yes. Generate the JSON at build time from your content collection, save it under public or as a prerendered route, and fetch it from the browser on first search. No server, database, or third-party service is required."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+A search box that waits 400 ms for an API response feels broken next to a page that renders instantly. If your site is static, the fastest index is a small JSON file built from the metadata you already wrote in frontmatter.
+
+> A frontmatter search index is a JSON array built from Markdown metadata—title, slug, description, tags, and date—that the browser downloads once and filters locally. Converting frontmatter to JSON first, then trimming it to those five fields, gives you a 60–100 KB index for 500 posts with no backend.
+
+<ToolCallout slug="yaml-frontmatter-to-json" />
+
+## The minimal index schema
+
+Resist the urge to copy the whole frontmatter object. Every extra field ships to every visitor on every page load, and search only needs five.
+
+```json
+[
+  {
+    "t": "Auditing Astro and Hugo Frontmatter",
+    "u": "/blog/audit-astro-hugo-frontmatter-json/",
+    "d": "Turn Markdown YAML frontmatter into JSON to audit titles, dates, and drafts.",
+    "g": ["frontmatter", "astro", "hugo"],
+    "p": "2026-12-12"
+  }
+]
+```
+
+Short keys are a deliberate trade: `t`, `u`, `d`, `g`, `p` save about 25 bytes per record versus `title`, `url`, `description`, `tags`, `pubDate`. On 500 records that is roughly 12 KB before compression. The cost is readability, so document the schema in one comment in your build script.
+
+| Index approach | Payload for 500 posts | Freshness | Search quality |
+| --- | --- | --- | --- |
+| Raw frontmatter array | 150–300 KB | Rebuilt every deploy | Filtering only |
+| Trimmed five-field index | 60–100 KB | Rebuilt every deploy | Title, tag, description matching |
+| Frontmatter plus body text | 2–6 MB | Rebuilt every deploy | Full-text, needs a real engine |
+| Hosted search API | 0 KB download | Live | Full-text, ranked |
+
+## From frontmatter to index in one pass
+
+1. Paste the posts into the [YAML Frontmatter to JSON Converter](/tools/yaml-frontmatter-to-json/). Enable **Include Markdown body** only if you plan to add body text later.
+2. Convert to JSON and scan the array for the fields you want. Missing `title` or `slug` values are visible immediately as `undefined`-shaped gaps or extra `null`s.
+3. Trim and normalize with a short build script.
+
+```js
+import fs from "node:fs";
+
+const posts = JSON.parse(fs.readFileSync("frontmatter.json", "utf8"));
+const index = posts
+  .map((post) => ({
+    t: post.title?.trim(),
+    u: `/blog/${post.slug}/`,
+    d: post.description?.trim(),
+    g: [...new Set(post.tags ?? [])].map((tag) => tag.toLowerCase()),
+    p: String(post.pubDate),
+  }))
+  .filter((entry) => entry.t && entry.u && !entry.skip);
+
+fs.writeFileSync("public/search-index.json", JSON.stringify(index));
+```
+
+The script is deliberately dull. Sorting happens at build time so the browser never sorts 500 records on the main thread, and duplicates collapse before the payload is written.
+
+## Loading it without hurting page speed
+
+Fetch the index only when the visitor opens search, not on page load.
+
+```js
+let cache;
+
+export async function loadIndex() {
+  cache ??= fetch("/search-index.json").then((res) => res.json());
+  return cache;
+}
+```
+
+Two rules keep the interaction fast: cache the promise so a second focus does not refetch, and render at most 8–10 results while the query is short. Substring matching over 500 records is microseconds; the DOM update is the expensive part.
+
+## Three edge cases that break naive indexes
+
+**1. Unicode and diacritics.** A post titled `Café society` does not match a query for `cafe`. Store a normalized search key next to the display title, then match against that key instead of the title:
+
+```js
+const key = title.normalize("NFKD").replace(/\p{Diacritic}/gu, "");
+```
+
+**2. Duplicate slugs from renamed files.** Two posts can claim the same slug after a rename. A JSON index silently keeps both, and one entry links to the same URL as the other. Group by URL and assert uniqueness in the build script.
+
+**3. Drafts that leak.** Filtering drafts in the browser is not privacy. A `draft: true` post still appears in the raw JSON that any visitor can download. The filter belongs in the generator.
+
+## Validate the output before you ship it
+
+Frontmatter is written by humans, so the index generator should fail loudly. A schema check over the converted JSON catches a numeric `pubDate`, a missing `title`, or `tags: "astro, seo"` written as one string instead of a list. The [JSON to Zod Schema Generator](/tools/json-to-zod/) can produce the runtime check from three good records, and the [JSON Formatter & Validator](/tools/json-formatter/) reveals key-order noise before a diff review.
+
+## Frequently asked questions
+
+### How large is a JSON search index built from frontmatter?
+
+Budget 100–200 bytes per post for five fields. Five hundred posts land near 60–100 KB, which compresses well and parses in milliseconds.
+
+### Should I index the Markdown body or only the frontmatter?
+
+Index frontmatter for topic and title search. Add body text only when full-text matching is required, because it grows the payload by an order of magnitude and needs a proper search engine.
+
+### How do I keep draft posts out of the search index?
+
+Filter on the boolean draft flag in the build script. A browser-side filter still ships draft metadata to every visitor who downloads the index.
+
+### Can I build the index without a backend?
+
+Yes. Generate the JSON during your static build, host it as an asset, and fetch it in the browser when search opens.

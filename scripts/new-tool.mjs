@@ -2,11 +2,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const [, , rawSlug, rawCategory = "developer"] = process.argv;
+const uiOnly = process.argv.includes("--ui-only");
+const positional = process.argv.slice(2).filter((arg) => arg !== "--ui-only");
+const [rawSlug, rawCategory = "developer"] = positional;
 
 if (!rawSlug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(rawSlug)) {
-  console.error("Usage: pnpm new-tool <kebab-case-slug> [category]");
+  console.error("Usage: pnpm new-tool <kebab-case-slug> [category] [--ui-only]");
   console.error("Example: pnpm new-tool csv-to-json developer");
+  console.error("Use --ui-only for canvas, media, or other tools that cannot be called by an LLM.");
   process.exit(1);
 }
 
@@ -39,6 +42,7 @@ export const meta: ToolMeta = {
   keywords: ["${slug.replace(/-/g, " ")}", "free online ${slug.replace(/-/g, " ")}", "${slug.replace(/-/g, " ")} tool"],
   relatedSlugs: ["json-formatter"],
   chainTargets: [],
+  // MCP/API exposure: ${uiOnly ? "ui-only; no mcp.ts adapter" : "remote-and-stdio; see mcp.ts"}.
   // TODO: switch to "server-assisted" and name what leaves the device if this tool posts input anywhere.
   execution: "local",
   // TODO: replace with one truthful sentence about this tool's real data flow (AGENTS.md guardrail 1).
@@ -110,6 +114,90 @@ describe("${slug} logic", () => {
 });
 `,
 );
+
+if (!uiOnly) {
+  fs.writeFileSync(
+    path.join(toolDir, "mcp.ts"),
+    `import {
+  checkInputBytes,
+  fail,
+  ok,
+  readArguments,
+  readString,
+} from "../../lib/mcp-contract.ts";
+import type { McpToolDefinition } from "../../lib/mcp-contract.ts";
+import { runTransform } from "./logic.ts";
+
+const MAX_INPUT_BYTES = 131_072;
+
+export const toolDefinition: McpToolDefinition<string> = {
+  name: "${slug.replace(/-/g, "_")}",
+  slug: "${slug}",
+  description: "Replace with a one or two sentence LLM tool description for ${title}, including its limits.",
+  exposure: "remote-and-stdio",
+  maxInputBytes: MAX_INPUT_BYTES,
+  inputSchema: {
+    type: "object",
+    properties: {
+      input: { type: "string", description: "Text to transform." },
+    },
+    required: ["input"],
+    additionalProperties: false,
+  },
+  annotations: {
+    title: "${title}",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  execute(input) {
+    const args = readArguments(input);
+    if (!args.ok) return args;
+
+    const value = readString(args.args, "input", { required: true });
+    if (!value.ok) return value;
+
+    const tooLarge = checkInputBytes(value.value, MAX_INPUT_BYTES, "input");
+    if (tooLarge) return tooLarge;
+
+    const result = runTransform(value.value);
+    if (!result.ok) return fail(result.error);
+    return ok(result.data, result.stats);
+  },
+};
+`,
+  );
+
+  fs.writeFileSync(
+    path.join(toolDir, "mcp.test.ts"),
+    `import { describe, expect, it } from "vitest";
+import { validateMcpToolDefinition } from "../../lib/mcp-contract";
+import { toolDefinition } from "./mcp";
+
+describe("${slug} MCP adapter", () => {
+  it("declares a valid definition", () => {
+    expect(validateMcpToolDefinition(toolDefinition, "${slug}")).toEqual([]);
+  });
+
+  it("runs the transform through the adapter", async () => {
+    const result = await toolDefinition.execute({ input: "Replace with valid sample input" });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects input over the byte cap before parsing", async () => {
+    const result = await toolDefinition.execute({
+      input: "x".repeat(toolDefinition.maxInputBytes + 1),
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("limit");
+  });
+});
+`,
+  );
+}
 
 fs.writeFileSync(
   path.join(toolDir, "Tool.tsx"),
@@ -207,5 +295,7 @@ export default function Tool() {
 
 console.log(`Scaffolded tool "${slug}" in src/tools/${slug}/`);
 console.log(
-  "Next: implement logic.ts, replace the scaffold privacyNote/FAQ with the real data flow, and run pnpm test",
+  `Next: implement logic.ts, replace the scaffold privacyNote/FAQ with the real data flow${
+    uiOnly ? "" : ", fill in mcp.ts and mcp.test.ts"
+  }, add src/content/journey/${slug}.mdx (no tool-NN- prefix), and run pnpm test`,
 );

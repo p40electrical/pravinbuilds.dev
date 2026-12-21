@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildFixSnippet,
   type CorsInput,
   type CorsSimulation,
   SAMPLE_CORS_INPUT,
-  buildFixSnippet,
   simulateCors,
 } from "./logic";
 

@@ -201,7 +201,7 @@ interface DiffContext {
 type KeyedItem = { ok: true; key: string } | { ok: false };
 
 function hasOwn(value: JsonObject, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
+  return Object.hasOwn(value, key);
 }
 
 function isJsonObject(value: JsonValue): value is JsonObject {

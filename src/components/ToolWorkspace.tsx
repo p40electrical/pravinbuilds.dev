@@ -1,7 +1,3 @@
-import { trackToolAction } from "@/lib/analytics";
-import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
-import { sendToTool } from "@/lib/share-state";
-import type { ToolExecution } from "@/lib/tools-loader";
 import {
   AlertCircle,
   ArrowRight,
@@ -15,7 +11,18 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  trackToolAction,
+  trackToolChainStarted,
+  trackToolError,
+  trackToolExported,
+  trackToolFavoriteToggled,
+  trackToolOpened,
+} from "@/lib/analytics";
+import { getFavorites, recordRecentTool, toggleFavorite } from "@/lib/local-prefs";
+import { hasChainedInput, sendToTool } from "@/lib/share-state";
+import type { ToolExecution } from "@/lib/tools-loader";
 
 interface ToolWorkspaceProps {
   slug: string;
@@ -56,6 +63,7 @@ export function ToolWorkspace({
   const [shared, setShared] = useState(false);
   const [isFavorite, setIsFavorite] = useState(false);
   const [runHint, setRunHint] = useState("Ctrl+↵");
+  const prevErrorRef = useRef<string | null | undefined>(null);
 
   useEffect(() => {
     recordRecentTool(slug);
@@ -63,14 +71,29 @@ export function ToolWorkspace({
     if (/Mac|iPhone|iPad|iPod/i.test(navigator.userAgent)) {
       setRunHint("⌘↵");
     }
-  }, [slug]);
+    const entrySource = window.location.pathname.startsWith("/embed/")
+      ? "embed"
+      : hasChainedInput(slug)
+        ? "chain"
+        : window.location.hash.startsWith("#s=")
+          ? "shared_hash"
+          : "direct";
+    trackToolOpened(slug, { execution, entrySource });
+  }, [execution, slug]);
+
+  useEffect(() => {
+    if (error && error !== prevErrorRef.current) {
+      trackToolError(slug, "validation");
+    }
+    prevErrorRef.current = error;
+  }, [error, slug]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
         e.preventDefault();
         onRun();
-        trackToolAction(slug, "run");
+        trackToolAction(slug, "run", { trigger: "shortcut" });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -82,6 +105,7 @@ export function ToolWorkspace({
     await navigator.clipboard.writeText(outputText);
     setCopied(true);
     trackToolAction(slug, "copy");
+    trackToolExported(slug, "copy");
     setTimeout(() => setCopied(false), 1500);
   };
 
@@ -91,6 +115,7 @@ export function ToolWorkspace({
     await navigator.clipboard.writeText(url);
     setShared(true);
     trackToolAction(slug, "share");
+    trackToolExported(slug, "share_hash");
     setTimeout(() => setShared(false), 1500);
   };
 
@@ -107,7 +132,11 @@ export function ToolWorkspace({
               aria-pressed={isFavorite}
               aria-label={isFavorite ? "Remove from favorites" : "Pin to favorites"}
               title={isFavorite ? "Pinned to favorites" : "Pin to favorites"}
-              onClick={() => setIsFavorite(toggleFavorite(slug))}
+              onClick={() => {
+                const favorited = toggleFavorite(slug);
+                setIsFavorite(favorited);
+                trackToolFavoriteToggled(slug, favorited);
+              }}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-ink-muted transition-colors hover:border-border-default hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               <Star
@@ -139,7 +168,7 @@ export function ToolWorkspace({
             type="button"
             onClick={() => {
               onRun();
-              trackToolAction(slug, "run");
+              trackToolAction(slug, "run", { trigger: "button" });
             }}
             className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:text-sm"
           >
@@ -197,7 +226,10 @@ export function ToolWorkspace({
                 <button
                   key={target.slug}
                   type="button"
-                  onClick={() => sendToTool(target.slug, outputText)}
+                  onClick={() => {
+                    trackToolChainStarted(slug, target.slug);
+                    sendToTool(target.slug, outputText);
+                  }}
                   className="inline-flex h-8 items-center gap-1 rounded-md border border-border-default bg-surface px-2.5 text-xs font-medium text-ink transition-colors hover:border-accent"
                 >
                   Send to {target.label}
@@ -212,7 +244,10 @@ export function ToolWorkspace({
 
         <button
           type="button"
-          onClick={onClear}
+          onClick={() => {
+            onClear();
+            trackToolAction(slug, "clear", { hasOutput: Boolean(outputText) });
+          }}
           className="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <Trash2 size={14} strokeWidth={1.75} />
@@ -224,7 +259,8 @@ export function ToolWorkspace({
         {error && (
           <div
             role="alert"
-            className="mb-4 flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2.5 font-mono text-xs text-danger"
+            data-ph-no-capture
+            className="ph-no-capture mb-4 flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2.5 font-mono text-xs text-danger"
           >
             <AlertCircle size={15} strokeWidth={1.75} className="mt-0.5 shrink-0" />
             <span>{error}</span>

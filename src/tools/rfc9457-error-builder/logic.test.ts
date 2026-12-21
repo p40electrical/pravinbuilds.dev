@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  PROBLEM_PRESETS,
-  type ProblemInput,
   buildProblem,
   emptyProblemInput,
+  PROBLEM_PRESETS,
+  type ProblemInput,
   reasonPhrase,
 } from "./logic";
 
@@ -218,8 +218,9 @@ describe("rfc9457-error-builder logic", () => {
     );
 
     expect(build.ok).toBe(true);
-    expect((build.problem?.errors as unknown[]).length).toBe(250);
-    expect(Object.keys(build.problem ?? {})).toHaveLength(3 + 150);
+    const problem = build.problem ?? {};
+    expect((problem.errors as unknown[]).length).toBe(250);
+    expect(Object.keys(problem)).toHaveLength(3 + 150);
     expect(build.summary).toContain("250 field errors");
     const reparsed = JSON.parse(build.body);
     expect(reparsed.errors).toHaveLength(250);

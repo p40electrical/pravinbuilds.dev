@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   type InspectorResult,
   type InspectorSuccess,
+  inspectGraphQL,
   MAX_INPUT_CHARS,
   SAMPLE_REQUEST,
-  inspectGraphQL,
 } from "./logic";
 
 function expectOk(result: InspectorResult): InspectorSuccess {

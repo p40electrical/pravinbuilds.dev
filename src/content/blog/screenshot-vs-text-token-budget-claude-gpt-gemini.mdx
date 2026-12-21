@@ -1,0 +1,127 @@
+---
+title: "Screenshot vs. Text Token Budget: Exact Image Token Math for Claude, GPT, and Gemini"
+description: "Exact image token math for Claude, GPT-4o/5, and Gemini: compare screenshot vs. text budgets, debunk the base64 myth, and downsample PNGs."
+pubDate: 2026-12-18
+author: aarav-mehta
+relatedTools: ["llm-image-token-calculator", "prompt-bloat-checker", "prompt-injection-highlighter"]
+tags: ["llm", "vision", "tokens", "claude", "gpt", "gemini"]
+howToSteps:
+  - "Drop a screenshot into the LLM Image Token Calculator or enter width and height manually."
+  - "Paste the text you would send instead, then compare the image and text token counts side by side."
+  - "Pick a model and detail level to see the exact patch, tile, or fixed-budget result."
+  - "Click Downsample to PNG to export the image at a 1,568px long edge and see the new token counts."
+faqs:
+  - question: "Does a screenshot cost more tokens than pasted text because of base64?"
+    answer: "No. Vision APIs do not run a text tokenizer over base64 strings. The API decodes the image and counts visual patches, tiles, or a fixed budget. A 1920x1080 screenshot costs 2,691 tokens on Claude 4.7+ and 1,560 on Claude standard, while a 500-word bug report costs roughly 350 to 700 text tokens."
+  - question: "How are image tokens calculated for Claude, GPT, and Gemini?"
+    answer: "Claude counts 28x28 pixel patches with ceil(width/28) x ceil(height/28) after resizing to a 1,568 px and 1,568-token limit, or a 2,576 px and 4,784-token limit on Claude 4.7+. OpenAI patch models count 32x32 patches after resizing to a per-model patch budget and multiply by 1.2; GPT-4o and GPT-5.1 use base tokens plus 512 px tiles. Gemini 3 and 4 charge a fixed 280, 560, 1,120, or 2,240 tokens by media_resolution."
+  - question: "Does downsampling to 1,568px reduce image tokens?"
+    answer: "It depends on the model. A 1920x1080 screenshot drops from 2,691 to 1,792 tokens on Claude 4.7+ and from 2,448 to 1,647 on GPT-6 Astra. Claude standard already resizes to its 1,568-token cap, GPT-4o's tile count stays in the same six-tile grid, and Gemini 3 ignores dimensions entirely."
+  - question: "Is the calculator private and are the text token counts exact?"
+    answer: "The image, pasted text, and PNG export stay in your browser tab with local canvas; nothing is uploaded or stored. Image token counts follow the published vendor formulas exactly. Pasted text uses a local heuristic estimate (about four characters per token), so use it for relative comparisons rather than billing."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Screenshots are billed as visual patches, tiles, or fixed budgets, never as base64 text. A 1920 × 1080 screenshot costs 2,691 tokens on Claude 4.7+ and 1,560 on Claude standard, 2,448 on GPT-6 Astra, 1,105 on GPT-4o, and 1,120 on Gemini 3 at default resolution. Compare that with pasted text, then export a 1,568px PNG.
+
+<ToolCallout slug="llm-image-token-calculator" />
+
+## Why base64 does not inflate screenshot tokens
+
+Jon Udell's December 16, 2026 post, [If you're watching your token budget, screenshots are a great deal](https://blog.jonudell.net/2026/12/16/if-youre-watching-your-token-budget-screenshots-are-a-great-deal/), measured nine screenshots in a Claude session. They carried dense UI feedback and took about 3% of the session context. The post also debunked a common assumption: that a screenshot is expensive because its base64 encoding is huge.
+
+No frontier vision API runs a text tokenizer over the base64 string. The client sends an image content block, the API decodes the PNG or JPEG to an RGB pixel grid, resizes it to the provider's limits, slices it into visual patches or tiles, and passes those through a vision encoder. Base64 is transport encoding only. A 2 MB PNG becomes a long request body, but the billable input is still the patch count.
+
+The numbers are small enough to check by hand. A 600 × 400 crop costs 330 tokens on Claude, while a full 1920 × 1080 screenshot costs 2,691 on Claude 4.7 and later. That is why "where is the red?" with a cropped frame often costs less than a paragraph describing the same bug.
+
+## Exact image token formulas by provider
+
+The formulas below come from the vendor docs: [Anthropic Vision](https://platform.claude.com/docs/en/build-with-claude/vision) and [Coordinates and bounding boxes](https://platform.claude.com/docs/en/build-with-claude/vision-coordinates), [OpenAI Images and vision](https://developers.openai.com/api/docs/guides/images-vision), and Google's [Media resolution](https://ai.google.dev/gemini-api/docs/media-resolution) guide.
+
+| Model | Counting rule | 1920 × 1080 | 1024 × 1024 | 600 × 400 |
+| --- | --- | --- | --- | --- |
+| Claude 4.7+ (auto high-res) | 28 px patches, up to 2,576 px edge and 4,784 tokens | 2,691 | 1,369 | 330 |
+| Claude standard (Haiku 4.5 and older) | 28 px patches, up to 1,568 px edge and 1,568 tokens | 1,560 | 1,369 | 330 |
+| GPT-6 Astra (auto or original) | 32 px patches × 1.2, 30,000-patch limit | 2,448 | 1,229 | 297 |
+| GPT-5.4 (auto, high sizing) | 32 px patches × 1.2, 2,048 px and 2,500-patch budget | 2,448 | 1,229 | 297 |
+| GPT-5.1 (high or auto) | 70 base + 140 per 512 px tile | 910 | 630 | 350 |
+| GPT-4o (high or auto) | 85 base + 170 per 512 px tile | 1,105 | 765 | 425 |
+| Gemini 3 / 4 (default high) | Fixed budget per image by media_resolution | 1,120 | 1,120 | 1,120 |
+
+Key details hide inside those rules:
+
+- **Claude uses a visual-token cap, not just an edge limit.** The model picks the largest aspect-preserving size where both the padded edge and patch count fit. A 1920 × 1080 screenshot on Claude standard becomes 1456 × 819, not 1568 × 882. Then Claude pads the bottom and right edges to multiples of 28 px for processing, without adding billable patches.
+- **OpenAI has two generations of math.** GPT-6 Astra and GPT-5.4 count 32 px patches and multiply by 1.2, with different pixel and patch budgets by detail level. GPT-5.1 and GPT-4o still use base tokens plus 512 px tiles. A 1080p image scales to 1365 × 768, which is a 3 × 2 tile grid.
+- **Gemini 3 and 4 ignore dimensions.** Each image costs a fixed budget set by media_resolution: `low` 280, `medium` 560, `high` and default 1,120, and `ultra_high` 2,240 tokens. A 100 px icon and an 8K frame cost the same at the same setting.
+
+## Screenshot vs. text: the break-even point
+
+Image cost depends on pixels; text cost depends on tokens in the text. For English prose, a rough rule is one token per four characters, so the break-even point is about four characters for every image token.
+
+```text
+break-even text length ≈ image tokens × 4 characters
+
+1920 × 1080 on Claude 4.7+:
+  2,691 tokens × 4 = ~10,764 characters (~1,800 words)
+1920 × 1080 on Claude standard:
+  1,560 tokens × 4 = ~6,240 characters (~1,040 words)
+```
+
+For a visual bug, a good description often runs longer than that, so the screenshot wins. For a dense code file or a log, the text is usually cheaper and more precise. A separate [RenderScreenshot study](https://renderscreenshot.com/blog/screenshot-vs-dom-vs-accessibility-tree) across 26 pages found a median of 2,066 visible-text tokens against a fixed 1,334-token screenshot at 1280 × 800, while raw HTML had a median of 97,744 tokens. The right comparison is the representation you would actually send.
+
+Pasted screenshots also stay in context on later turns until compaction. A 2,691-token screenshot costs tokens again every time the conversation re-sends it, though prompt caching reduces the price of the repeated prefix.
+
+## Does downsampling to 1,568px reduce image tokens?
+
+Sometimes. The 1,568 px long edge is Claude's standard limit, so pre-resizing to it helps Claude 4.7+ and OpenAI patch models, but not every row.
+
+| Model (1920 × 1080 screenshot) | Original | Downsampled to 1568 × 882 | Change |
+| --- | --- | --- | --- |
+| Claude 4.7+ (high-res) | 2,691 | 1,792 | -899 tokens |
+| Claude standard | 1,560 | 1,560 | No change; already capped |
+| GPT-6 Astra (auto) | 2,448 | 1,647 | -801 tokens |
+| GPT-5.1 (high) | 910 | 910 | No change; still 6 tiles |
+| GPT-4o (high) | 1,105 | 1,105 | No change; still 6 tiles |
+| Gemini 3 / 4 (default) | 1,120 | 1,120 | No change; fixed budget |
+
+For a 4K screenshot (3840 × 2160), Claude 4.7+ drops from 4,784 to 1,792 tokens and GPT-6 Astra drops from 9,792 to 1,647. Always check text legibility after resizing: UI text at small font sizes can turn unreadable, and a screenshot the model cannot read is a wasted 1,792 tokens.
+
+## Three edge cases that change the budget
+
+### 1. A tall phone screenshot hits the token cap before the edge cap
+
+A 1075 × 1520 scan has both sides under 1,568 px, yet it costs 2,145 visual tokens on Claude standard, so Claude resizes it to 924 × 1307. Screenshots from tall phones and A4 scans behave the same way. The 1,568 px edge limit is not the only resize trigger.
+
+### 2. A dense 4K screen can triple the cost on Claude
+
+On Claude 4.7+, high-resolution is automatic with no beta header. A 4K screenshot reaches the 4,784-token cap, about three times the standard-tier cost of 1,560. Cropping to the widget you are debugging usually lands in the few-hundred-token range, which is cheaper than either.
+
+### 3. Gemini's resolution choice matters more than the image file
+
+Lowering media_resolution from high to low cuts a Gemini 3 image from 1,120 to 280 tokens, a 4× saving that no resize can match. Use `low` for thumbnails and contextual images, `medium` for documents, and reserve `ultra_high` for per-part computer-use frames.
+
+## Compare your own screenshot
+
+1. Open the [LLM Image Token Calculator](/tools/llm-image-token-calculator/) and drop a screenshot or enter its width and height.
+2. Paste the text you would send instead. The tool shows image tokens for each model, the estimated text tokens, and the break-even length.
+3. Pick your model and detail level. OpenAI models show auto, low, high, and original where supported; Gemini shows each media_resolution level.
+4. Click Downsample to PNG to export the image at a 1,568 px long edge and see the exact savings in the table.
+5. Copy the report into a design note or cost estimate. For prompt-size budgets, pair it with the [Prompt Bloat Checker](/tools/prompt-bloat-checker/); for untrusted screenshots and page text, scan with the [Prompt Injection Highlighter](/tools/prompt-injection-highlighter/).
+
+## Frequently asked questions
+
+### Does a screenshot cost more tokens than pasted text because of base64?
+
+No. Vision APIs do not run a text tokenizer over base64 strings. The API decodes the image and counts visual patches, tiles, or a fixed budget. A 1920 × 1080 screenshot costs 2,691 tokens on Claude 4.7+ and 1,560 on Claude standard, while a 500-word bug report costs roughly 350 to 700 text tokens.
+
+### How are image tokens calculated for Claude, GPT, and Gemini?
+
+Claude counts 28 × 28 pixel patches after resizing to a 1,568 px and 1,568-token limit, or a 2,576 px and 4,784-token limit on Claude 4.7+. OpenAI patch models count 32 × 32 patches after resizing to a per-model patch budget and multiply by 1.2; GPT-4o and GPT-5.1 use base tokens plus 512 px tiles. Gemini 3 and 4 charge a fixed 280, 560, 1,120, or 2,240 tokens by media_resolution.
+
+### Does downsampling to 1,568px reduce image tokens?
+
+It depends on the model. A 1920 × 1080 screenshot drops from 2,691 to 1,792 tokens on Claude 4.7+ and from 2,448 to 1,647 on GPT-6 Astra. Claude standard already resizes to its 1,568-token cap, GPT-4o stays in the same six-tile grid, and Gemini 3 ignores dimensions entirely.
+
+### Is the calculator private and are the text token counts exact?
+
+The image, pasted text, and PNG export stay in your browser tab with local canvas; nothing is uploaded or stored. Image token counts follow the published vendor formulas exactly. Pasted text uses a local heuristic estimate (about four characters per token), so use it for relative comparisons rather than billing.

@@ -1,8 +1,9 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, Upload, WrapText } from "lucide-react";
 import { type ChangeEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type FormatOptions, SAMPLE_JSON, formatJson } from "./logic";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
+import { type FormatOptions, formatJson, SAMPLE_JSON } from "./logic";
 import { meta } from "./meta";
 
 const DEFAULT_OPTIONS: FormatOptions = { indent: 2, sortKeys: false };
@@ -169,6 +170,7 @@ export default function Tool() {
     const text = await file.text();
     setInput(text);
     execute(text, options);
+    trackToolAction(meta.slug, "upload");
     e.target.value = "";
   };
 
@@ -181,6 +183,7 @@ export default function Tool() {
     link.download = "formatted.json";
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", "json");
   };
 
   return (

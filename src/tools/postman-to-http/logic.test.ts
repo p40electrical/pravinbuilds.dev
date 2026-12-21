@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   type ConversionResult,
-  DEFAULT_OPTIONS,
-  SAMPLE_COLLECTION,
-  SAMPLE_ENVIRONMENT,
   convertCollection,
+  DEFAULT_OPTIONS,
   parsePostmanCollection,
   parsePostmanEnvironment,
+  SAMPLE_COLLECTION,
+  SAMPLE_ENVIRONMENT,
 } from "./logic";
 
 function expectOk(result: ConversionResult) {

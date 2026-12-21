@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SAMPLE_JSON, formatJson } from "./logic";
+import { formatJson, SAMPLE_JSON } from "./logic";
 
 describe("json-formatter logic", () => {
   it("formats valid JSON with 2-space indentation", () => {

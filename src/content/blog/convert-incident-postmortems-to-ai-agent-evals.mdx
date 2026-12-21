@@ -1,0 +1,113 @@
+---
+title: "Turn Your Past Incident Postmortems into an AI Agent Eval Suite in 5 Minutes"
+description: "Convert Markdown incident postmortems into structured AI agent eval JSONL cases for OpenAI Evals and Promptfoo locally in your browser."
+pubDate: 2026-12-17
+author: aarav-mehta
+relatedTools: ["postmortem-to-eval-jsonl", "ndjson-to-json", "prompt-bloat-checker"]
+tags: ["ai-evals", "postmortem", "sre", "jsonl", "promptfoo"]
+howToSteps:
+  - "Export or paste one or more Markdown incident postmortems with Impact, Timeline, Root Cause, and Action Items sections."
+  - "Choose Canonical Agent Eval, OpenAI Evals, or Promptfoo JSONL output and select whether the eval tests full triage, root-cause diagnosis, or remediation."
+  - "Keep secret and PII redaction enabled to mask Bearer tokens, API keys, emails, and internal IPv4 addresses before leaving your browser."
+  - "Download the .jsonl suite or chain the output to NDJSON to JSON for inspection."
+faqs:
+  - question: "Why use real incident postmortems to build AI agent evaluations?"
+    answer: "Synthetic benchmarks rarely reflect your service topology, alert payloads, or failure modes. As Lukas Marquardt and TLDR engineering coverage highlight, past incident postmortems already capture real symptoms, timelines, root causes, and fixes—turning them directly into ground-truth eval cases prevents regressions on incidents your team has already debugged."
+  - question: "What JSONL format should I choose for OpenAI Evals versus Promptfoo?"
+    answer: "Choose OpenAI Evals when your runner expects chat messages under sample.input paired with an ideal reference string, Promptfoo when you want vars plus icontains and llm-rubric assertions, and Canonical Agent Eval when you load structured input and expected fields into a custom harness or Langfuse dataset."
+  - question: "How does the converter keep secrets and internal IPs out of eval datasets?"
+    answer: "With Mask secrets & PII enabled, the parser replaces Bearer tokens, sk-/ghp_/AKIA secret prefixes, email addresses, and IPv4 addresses with [REDACTED_*] tokens locally in your browser tab before serializing each JSONL line."
+  - question: "Can I convert a folder or concatenated Markdown file of multiple postmortems?"
+    answer: "Yes. Paste multiple postmortems separated by YAML frontmatter blocks or top-level H1 headings (up to 500 cases or 2 MB). Fenced code blocks are tracked so embedded --- separators or # comments never split a single incident."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The [Postmortem to AI Eval JSONL](/tools/postmortem-to-eval-jsonl/) converter parses Markdown incident postmortems into line-delimited JSONL test cases for OpenAI Evals, Promptfoo, and custom agent harnesses. Everything runs locally in your browser tab (with a Web Worker for batches over 100 KB), so private postmortem details never leave your machine. Use it whenever you want real production incidents to drive regression evals for SRE or debugging agents.
+
+<ToolCallout slug="postmortem-to-eval-jsonl" />
+
+## Why do incident postmortems make strong AI agent eval cases?
+
+Past postmortems already contain the hardest parts of an evaluation dataset: real telemetry symptoms, noisy timelines, a verified root cause, and the exact remediation steps that restored service. Instead of writing synthetic prompts by hand, engineering teams—an approach highlighted in TLDR coverage of Lukas Marquardt's workflow—can convert existing Markdown postmortem archives into repeatable regression suites in minutes.
+
+Each Markdown postmortem maps naturally onto an eval tuple:
+
+- **Eval input (`prompt` / `vars`):** Incident ID, severity, affected service, summary, symptoms, and optional timeline events—with the root cause withheld so the agent has to diagnose it.
+- **Ground truth (`expected` / `ideal`):** The documented `Root Cause` plus `Remediation` and `Action Items` steps.
+- **Grading checks (`assert`):** Keyword and LLM-rubric checks anchored directly to the verified cause and fix.
+
+## Which eval JSONL format fits your runner?
+
+Different evaluation frameworks expect different JSONL schemas per line. Picking the right target format avoids writing glue scripts before running your first baseline:
+
+| Output Format | Best For | Top-Level Keys Emitted | Built-In Grading Signal |
+| --- | --- | --- | --- |
+| **Canonical Agent Eval** | Custom harnesses, Langfuse imports, internal CI scripts | `id`, `title`, `severity`, `service`, `input`, `expected`, `assertions`, `metadata` | Structured `root_cause`, `remediation_steps`, and checklist strings |
+| **OpenAI Evals (`item + sample`)** | OpenAI Evals runners and chat-completion graders | `item`, `sample.input` (system + user messages), `sample.ideal` | Reference `ideal` diagnosis and `expected_actions` list |
+| **Promptfoo (`vars + assert`)** | Promptfoo CLI suites and CI pull-request evals | `description`, `vars`, `assert`, `metadata` | `llm-rubric` assertions for root cause and remediation (or `icontains` fallback) |
+
+## Three real-world edge cases when parsing postmortem Markdown
+
+Real engineering postmortems come from Slack exports, Notion dumps, and Git repositories—not uniform templates. The [Postmortem to AI Eval JSONL](/tools/postmortem-to-eval-jsonl/) parser handles three common failure modes automatically:
+
+### 1. Fenced code blocks containing `---` or `#` headers
+
+Postmortems routinely include YAML snippets or shell scripts inside fenced code blocks. A naive splitter that breaks on every `---` or `# ` line cuts a single incident into broken fragments.
+
+````markdown
+## Summary
+Config rollout failed on this manifest:
+
+```yaml
+---
+# Temporary override comment
+ttl: 900000
+```
+
+## Root Cause
+Milliseconds were passed instead of seconds.
+````
+
+Tracking fence state ignores delimiters and `#` comments inside ```` ``` ```` or `~~~` blocks so the entire incident stays intact.
+
+### 2. Redacting credentials, emails, and internal IPv4 addresses
+
+Postmortem timelines often copy raw alert payloads, on-call emails, private IPs (`10.24.18.9`), or `Bearer` tokens from logs. Sending raw unredacted text to a hosted eval provider leaks internal infrastructure data.
+
+With **Mask secrets & PII** enabled, tokens matching `Bearer ...`, `sk-...`, `ghp_...`, `AKIA...`, email addresses, and valid IPv4 quads are replaced with `[REDACTED_TOKEN]`, `[REDACTED_SECRET]`, `[REDACTED_EMAIL]`, and `[REDACTED_IP]` before serialization.
+
+### 3. Incomplete drafts missing a Root Cause section
+
+Early postmortem drafts sometimes have a timeline and impact metrics without a finalized `Root Cause`. Rather than failing silently, the converter flags missing sections with exact line numbers (`L42: Case INC-002 is missing a Root Cause / Diagnosis section`) and lets you toggle **Require root cause** to filter incomplete drafts out of production eval suites.
+
+## Lightweight CLI-style workflow in 5 minutes
+
+1. Concatenate or export 10–25 Markdown postmortems into one `.md` file (separated by YAML frontmatter or `# INC-...` headings).
+2. Upload the `.md` file in the [Postmortem to AI Eval JSONL](/tools/postmortem-to-eval-jsonl/) tool, verify the redaction count and line-numbered completeness warnings, and pick `OpenAI Evals`, `Promptfoo`, or `Canonical`.
+3. Click **Download .jsonl** or pipe the lines into [NDJSON to JSON](/tools/ndjson-to-json/) to inspect the full array before committing the suite to CI.
+
+## Frequently asked questions
+
+### Why use real incident postmortems to build AI agent evaluations?
+
+Synthetic benchmarks rarely reflect your service topology, alert payloads, or failure modes. Past incident postmortems already capture real symptoms, timelines, root causes, and fixes, turning them directly into ground-truth eval cases that prevent regressions on incidents your team has already debugged.
+
+### What JSONL format should I choose for OpenAI Evals versus Promptfoo?
+
+Choose **OpenAI Evals** when your runner expects chat messages under `sample.input` paired with an `ideal` reference string, **Promptfoo** when you want `vars` plus `icontains` and `llm-rubric` assertions, and **Canonical Agent Eval** when you load structured fields into a custom script or Langfuse dataset.
+
+### How does the converter keep secrets and internal IPs out of eval datasets?
+
+With **Mask secrets & PII** enabled, Bearer tokens, `sk-` / `ghp_` / `AKIA` secret prefixes, email addresses, and IPv4 addresses are replaced with `[REDACTED_*]` placeholders locally in your browser tab before each JSONL line is written.
+
+### Can I convert a folder or concatenated Markdown file of multiple postmortems?
+
+Yes. Paste multiple postmortems separated by YAML frontmatter blocks or top-level H1 headings (up to 500 cases or 2 MB). Fenced code blocks are tracked so embedded `---` separators or `#` comments never split a single incident.
+
+## Related tools in this workflow
+
+- Inspect or convert the exported `.jsonl` lines into a formatted JSON array with [NDJSON to JSON](/tools/ndjson-to-json/) (and see [What Is NDJSON? JSON Lines vs JSON Array](/blog/what-is-ndjson-json-lines-vs-json-array/)).
+- Audit your incident-triage agent's system prompt size before running the eval suite with [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+Sources: TLDR and Lukas Marquardt on converting past incident postmortems into AI agent evaluation suites.

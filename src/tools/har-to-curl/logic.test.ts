@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_FILTER,
   DEFAULT_OPTIONS,
-  SAMPLE_HAR,
   entriesToCurlScript,
   entryToCurl,
   filterEntries,
   parseHar,
+  SAMPLE_HAR,
 } from "./logic";
 
 describe("har-to-curl logic", () => {

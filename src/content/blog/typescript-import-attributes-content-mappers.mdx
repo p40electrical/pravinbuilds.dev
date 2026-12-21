@@ -1,0 +1,176 @@
+---
+title: "TypeScript 7.1 Import Attributes & contentMappers: Generate Ambient .d.ts Declarations and tsconfig Safely"
+description: "Generate TypeScript 7.1 declare module import-attribute declarations for css, text, and bytes, tsconfig contentMappers, and tsc --runExternalCode commands."
+pubDate: 2026-12-19
+author: kabir-nair
+relatedTools: ["typescript-import-attributes-mapper", "json-schema-to-ts", "web-install-snippet-gen"]
+tags: ["typescript", "import-attributes", "content-mappers", "tsconfig", "vue", "wasm"]
+howToSteps:
+  - "Open the TypeScript Import Attributes Generator and pick the Browser, Vue, or Wasm preset."
+  - "Toggle the css, text, and bytes ambient declarations, source-phase imports, DOM lib, module, and target settings."
+  - "Edit the content mapper list, one mapper per line as package [extensions...] [options JSON], fixing any line and column errors."
+  - "Copy the generated global .d.ts file, tsconfig.json, and tsc --runExternalCode commands."
+faqs:
+  - question: "Why does an import fail with TS2307 after I add declare module with import attributes?"
+    answer: "An ambient declaration written as declare module \"*\" with { type: \"text\" } matches only imports that carry that exact attribute. A plain import from ./README.md has no matching declaration, so TypeScript reports TS2307. That is intentional: it catches a missing with { type: \"text\" } at type-check time. An older declare module \"*.md\" shim matches every .md import and hides the missing attribute."
+  - question: "Should a library package publish import-attribute declarations?"
+    answer: "No. These declarations are not part of the TypeScript built-in libraries, and the TypeScript team recommends that libraries do not include them in published packages. End-user projects should declare them so each project's global scope matches its runtime, such as lib.dom.d.ts for browsers or @types/node for servers, and so future built-in declarations do not conflict."
+  - question: "Why does tsc ignore my contentMappers configuration?"
+    answer: "On the command line you must pass tsc --runExternalCode; without it TypeScript ignores contentMappers and imports of mapped files fail with TS2307. Also keep contentMappers at the top level of tsconfig.json (inside compilerOptions it is TS5023), make sure include covers the mapped files, and keep file extensions on relative imports. In VS Code, mappers need a trusted workspace and permission, and js/ts.contentMappers.enabled can switch them off."
+  - question: "Why does import source of a .wasm file fail with TS2318?"
+    answer: "Source-phase imports use the global type AbstractModuleSource from lib.esnext.d.ts, which is not included in es2026. Set module to esnext, nodenext, or preserve and include esnext in lib or set target to esnext. No ambient declaration for *.wasm is required: TypeScript treats source imports as unchecked, types them as AbstractModuleSource (WebAssembly.Module for Wasm), and leaves the syntax unchanged for the runtime."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+TypeScript 7.1 lets ambient module declarations match import attributes, adds top-level `contentMappers` to `tsconfig.json`, and supports Wasm source-phase imports. To type `with { type: "css" }`, `"text"`, and `"bytes"` imports, declare each attribute in a global `.d.ts` file with no top-level imports, register content mappers at the top level of `tsconfig.json`, and add `--runExternalCode` to `tsc` only when mappers are configured. The [TypeScript Import Attributes Generator](/tools/typescript-import-attributes-mapper/) builds all three files in your browser tab without uploading your configuration.
+
+<ToolCallout slug="typescript-import-attributes-mapper" />
+
+## What TypeScript 7.1 adds for import loaders
+
+Import attributes are metadata attached to an import statement, such as `with { type: "json" }`. Runtimes use the `type` attribute to decide how to load a file: `type: "css"` returns a `CSSStyleSheet`, the TC39 [import text proposal](https://github.com/tc39/proposal-import-text) uses `type: "text"` for a string, and the [import bytes proposal](https://github.com/tc39/proposal-import-bytes) uses `type: "bytes"` for a `Uint8Array`. Before 7.1, ambient declarations only matched file names such as `*.css`, so they could not see the attribute at all.
+
+The TypeScript 7.1 release notes show the new form in a global `.d.ts` file with no import statements:
+
+```ts
+// src/import-attributes.d.ts — global file, no top-level import or export
+declare module "*" with { type: "css" } {
+  const content: CSSStyleSheet;
+  export default content;
+}
+
+declare module "*" with { type: "text" } {
+  const content: string;
+  export default content;
+}
+
+declare module "*" with { type: "bytes" } {
+  const content: Uint8Array;
+  export default content;
+}
+```
+
+TypeScript matches the wildcard `*` only when the import carries the matching attribute. An import without `with { type: ... }` stops resolving and reports TS2307; an import with a different attribute picks the declaration for that attribute, if one exists. This is checked from the [TypeScript 7.1 announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) and the related [ambient import-attributes pull request](https://github.com/microsoft/TypeScript/pull/63931). Three limits matter in practice:
+
+- **Files on disk are not checked.** TypeScript does not verify that `./photo.png` exists when it matches `declare module "*" with { type: "bytes" }`. A typo surfaces at runtime or in your bundler build.
+- **Import attributes need an ESM module setting.** Set `module` explicitly to `esnext`, `preserve`, or `nodenext` in `tsconfig.json`. An unset module gives TS2823, and a CommonJS-format file gives TS2856.
+- **The declarations are not built in.** They are not in `lib.*.d.ts`, and the TypeScript team advises libraries not to publish them. End-user projects declare them so the global scope matches the runtime (`lib.dom.d.ts` for browsers, `@types/node` for servers).
+
+## Import attributes vs extension shims vs content mappers
+
+The three mechanisms solve different problems. Use the table to pick the right one before editing `tsconfig.json`.
+
+| Approach | What it types | Catches a missing `with { type }`? | Use when |
+| --- | --- | --- | --- |
+| `declare module "*.css"` (old extension wildcard) | Every import with that file extension | No. It matches plain imports and ignores attributes | Legacy bundler typings, or files loaded without standard attributes |
+| `declare module "*" with { type: "css" }` (TypeScript 7.1) | Imports that carry that exact attribute | Yes. A plain import fails with TS2307 | Browser or Node runtimes where `type: "css"`, `"text"`, or `"bytes"` chooses the loader |
+| `contentMappers` entry in `tsconfig.json` | A virtual TypeScript view of a whole file, such as `.vue`, `.astro`, `.svelte`, `.mdx`, or `.module.css` | Not applicable. It transforms component and module formats | Plain `tsc` should check single-file components or embedded code through [`--runExternalCode`](https://www.typescriptlang.org/docs/handbook/content-mappers/introduction.html) |
+| `import source x from "./x.wasm"` (source phase) | `AbstractModuleSource`, which is `WebAssembly.Module` for Wasm | Not applicable. Source imports are unchecked, so no `.wasm` declaration is needed | Passing a compiled Wasm module to `WebAssembly.instantiate` |
+| Bundler-only loaders (`?raw`, `.module.css` shims) | Bundler-specific import syntax | No | You deliberately depend on Vite, webpack, or another bundler's loader syntax instead of standard attributes |
+
+## Three edge cases that break migrations
+
+### 1. Publishing import-attribute declarations from a library package
+
+It is tempting to put `declare module "*" with { type: "text" }` in a shared package so every consumer gets it. Do not. The declarations apply to the whole program and pick a global type, such as `CSSStyleSheet` from `lib.dom.d.ts` or `Buffer`-style types from `@types/node`. A library that forces one global scope breaks consumers on the other runtime, and future TypeScript built-in declarations could collide with the package copy. Keep the file in the end-user project, include it through `tsconfig.json` `include` (for example `"include": ["src"]` for `src/import-attributes.d.ts`), and leave top-level `import` or `export` statements out so the file stays global.
+
+### 2. CSS Modules versus `with { type: "css" }`
+
+Bundlers treat a plain `import styles from "./Button.module.css"` as CSS Modules by default. The browser attribute `with { type: "css" }` asks for a `CSSStyleSheet` instead, and the attribute takes priority for that import. The two can live in the same project:
+
+```ts
+// Browser stylesheet: typed as CSSStyleSheet
+import theme from "./theme.css" with { type: "css" };
+document.adoptedStyleSheets.push(theme);
+
+// CSS Modules: mapped by a content mapper for .module.css files
+import styles from "./Button.module.css";
+```
+
+The trap is keeping an old `declare module "*.css"` shim next to the new attribute declaration. The old shim matches the plain import, so `import theme from "./theme.css"` (without the attribute) compiles silently while the browser or runtime fails at load time. Remove the extension wildcard for files that must use the attribute, and register `css-modules-content-mapper` with `"extensions": [".module.css"]` for the CSS Modules side. The generator emits exactly that pair.
+
+### 3. Content mappers: `--runExternalCode`, CI trust, and pre-1.0 packages
+
+A content mapper is a child process that TypeScript spawns to turn a file such as `UserList.vue` into a virtual TypeScript file with span mappings. Configure it at the top level of `tsconfig.json` and run plain `tsc` with the explicit flag:
+
+```json
+{
+  "compilerOptions": {
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2022", "dom", "dom.iterable"],
+    "strict": true,
+    "noEmit": true
+  },
+  "include": ["src"],
+  "contentMappers": [
+    {
+      "package": "@vue/content-mapper",
+      "extensions": [".vue"],
+      "options": { "target": 3.5 }
+    }
+  ]
+}
+```
+
+```sh
+npx tsc --noEmit --runExternalCode
+```
+
+Four failure modes come up again and again:
+
+- **The flag is missing.** Without `--runExternalCode`, TypeScript ignores `contentMappers` and imports of mapped files fail with TS2307.
+- **The config is in the wrong place.** `contentMappers` is a top-level property. Inside `compilerOptions` it is rejected as an unknown option (TS5023).
+- **The file never enters the program.** `include: ["src/**/*.ts"]` does not pick up `.vue` files; include the directory or a glob that matches the mapped extension. Relative imports of mapped files must also keep the extension (`import UserList from "./UserList.vue"`). If a mapper package is not installed, tsc reports TS18075.
+- **The environment does not allow it.** In VS Code, mappers run only in a trusted workspace after a content-mapper permission is granted, and the `js/ts.contentMappers.enabled` setting can disable them. In CI, a mapper is arbitrary code: a pull request that edits `tsconfig.json` and `package.json` can choose which mapper runs. Keep `--runExternalCode` out of unprivileged pull-request jobs, and check those PRs with the mapper disabled or with the framework's own checker.
+
+Pin mapper versions. The TypeScript team lists [published mappers](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/) for Vue (`@vue/content-mapper`), Astro (`@astrojs/ts-content-mapper`), Svelte (`@sveltejs/ts-content-mapper`), MDX (`@mdx-js/content-mapper`), Ember (`ember-content-mapper`), and CSS Modules (`css-modules-content-mapper`). As of December 2026 all of them are pre-1.0 and several are published only as pre-releases, so treat plain `tsc` support as a pilot. The [content mapper implementation docs](https://www.typescriptlang.org/docs/handbook/content-mappers/implementation.html) also note that a mapper declaring `outputExtensions` (Ember's `.gts` to `.js`) requires `--rewriteRelativeImportExtensions`; the generator adds it automatically for `ember-content-mapper`. Set `TS_CONTENT_MAPPER_DEBUG=1` on the CLI to log the JSON-RPC traffic when a mapper misbehaves, and remember that after five mapper failures in one project TypeScript stops calling that mapper.
+
+### 4. Wasm source-phase imports and the esnext lib requirement
+
+TypeScript 7.1 supports the TC39 [source phase imports](https://github.com/tc39/proposal-source-phase-imports) proposal with `import source` and the dynamic `import.source()`. Only default imports are allowed, and every binding gets the type `AbstractModuleSource` from `lib.esnext.d.ts`; for WebAssembly the object is a `WebAssembly.Module` that goes straight into `WebAssembly.instantiate`.
+
+```ts
+import source addModule from "./add.wasm";
+
+const instance = await WebAssembly.instantiate(addModule);
+const lazy = await import.source("./add.wasm");
+```
+
+The requirements are easy to miss because the default target in 7.1 is `es2026`, which does **not** include `AbstractModuleSource`:
+
+- Set `module` to `esnext`, `nodenext`, or `preserve`. Leaving it unset or using CommonJS fails with TS18113, and named or namespace bindings fail with TS18112.
+- Put `esnext` in `lib`, or use `target: "esnext"`, or add `esnext.modulesource` to `lib`. Otherwise tsc reports TS2318, "Cannot find global type 'AbstractModuleSource'". The generator's Wasm preset uses `target: "esnext"` and `lib: ["esnext"]`, and adds `esnext.modulesource` when you keep target `es2022` or `es2026` with source imports enabled.
+- Do not add a `declare module "*.wasm"` shim. Source imports are unchecked like side-effect imports, TypeScript does not check that the file exists on disk, and the compiler leaves `import source` unchanged for the bundler or runtime.
+- A source import is a value, not a type. Use `typeof addModule` in a type position (TS2749 otherwise).
+
+To run `tsc` itself inside a WASI runtime or a browser, TypeScript 7.1 also publishes the experimental `@typescript/typescript-wasip1-wasm` package with `lib/tsc.wasm` and the `typescript/wasm` entry point. The same `--runExternalCode` rule applies to that `tsc` when the project configures content mappers.
+
+## Generate the declarations, tsconfig, and commands in your browser
+
+1. Open the [TypeScript Import Attributes Generator](/tools/typescript-import-attributes-mapper/) and pick a preset: **Browser** for `css`, `text`, and `bytes` attributes, **Vue** for `@vue/content-mapper`, or **Wasm** for source-phase imports plus bytes.
+2. Adjust declarations, the DOM lib, `module`, and `target`. Selecting CSS without the DOM lib is flagged because `CSSStyleSheet` comes from `lib.dom.d.ts`.
+3. Edit the content mapper list, one mapper per line as `package [extensions...] [options JSON]`, or use the quick-add buttons for Vue, Astro, Svelte, MDX, CSS Modules, and Ember. Parser errors report the exact line and column, including JSON option mistakes.
+4. Copy the generated global `.d.ts`, `tsconfig.json`, and `tsc` commands. Review the checks for library-package rules, CSS Modules behavior, mapper process security, pre-1.0 packages, and Wasm requirements.
+5. Use Share to copy a link with the generator settings in the URL hash. The settings stay in your browser tab and are not uploaded.
+
+If you also generate type definitions from JSON Schema, send them through the [JSON Schema to TypeScript Converter](/tools/json-schema-to-ts/). For install or embed snippets in the same frontend project, use the [Web Install Snippet Generator](/tools/web-install-snippet-gen/).
+
+## Frequently asked questions
+
+### Why does an import fail with TS2307 after I add declare module with import attributes?
+
+An ambient declaration written as `declare module "*" with { type: "text" }` matches only imports that carry that exact attribute. A plain import from `./README.md` has no matching declaration, so TypeScript reports TS2307. That is intentional: it catches a missing `with { type: "text" }` at type-check time. An older `declare module "*.md"` shim matches every `.md` import and hides the missing attribute.
+
+### Should a library package publish import-attribute declarations?
+
+No. These declarations are not part of the TypeScript built-in libraries, and the TypeScript team recommends that libraries do not include them in published packages. End-user projects should declare them so each project's global scope matches its runtime, such as `lib.dom.d.ts` for browsers or `@types/node` for servers, and so future built-in declarations do not conflict.
+
+### Why does tsc ignore my contentMappers configuration?
+
+On the command line you must pass `tsc --runExternalCode`; without it TypeScript ignores `contentMappers` and imports of mapped files fail with TS2307. Also keep `contentMappers` at the top level of `tsconfig.json` (inside `compilerOptions` it is TS5023), make sure `include` covers the mapped files, and keep file extensions on relative imports. In VS Code, mappers need a trusted workspace and permission, and `js/ts.contentMappers.enabled` can switch them off.
+
+### Why does import source of a .wasm file fail with TS2318?
+
+Source-phase imports use the global type `AbstractModuleSource` from `lib.esnext.d.ts`, which is not included in `es2026`. Set `module` to `esnext`, `nodenext`, or `preserve` and include `esnext` in `lib` or set `target` to `esnext`. No ambient declaration for `*.wasm` is required: TypeScript treats source imports as unchecked, types them as `AbstractModuleSource` (`WebAssembly.Module` for Wasm), and leaves the syntax unchanged for the runtime.

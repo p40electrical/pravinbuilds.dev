@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SAMPLE_INPUT, generateZodSchema, parseJsonSamples } from "./logic";
+import { generateZodSchema, parseJsonSamples, SAMPLE_INPUT } from "./logic";
 
 describe("json-to-zod logic", () => {
   it("generates a strict Zod schema from the multi-sample default input", () => {

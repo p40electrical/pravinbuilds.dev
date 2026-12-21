@@ -1,14 +1,15 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Code2, Download, Upload } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
+  buildSpecText,
   HTTP_METHODS,
   type HttpMethod,
   type OutputFormat,
   SAMPLE_INPUT,
   type SpecStats,
-  buildSpecText,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -99,6 +100,7 @@ export default function Tool() {
     const text = await file.text();
     setInput(text);
     execute(text, operation, outputFormat);
+    trackToolAction(meta.slug, "upload");
     event.target.value = "";
   };
 
@@ -114,6 +116,7 @@ export default function Tool() {
     link.download = `openapi.${extension}`;
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", extension);
   };
 
   // Editing the operation re-runs only once a spec exists, so the visible document never lags the fields.
