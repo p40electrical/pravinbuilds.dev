@@ -1,0 +1,174 @@
+---
+title: "Mistral 5 Flash & Nano Self-Hosting: GPU Sizing, 1M-Context API Costs, and the Modified MIT $1B Limits"
+description: "Size Mistral 5 Nano on 1x H100/H200 and Flash on 8x H100, 4x H200, or 2x B200. Estimate 1M-context API cost and check the modified MIT $1B clause."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["mistral-5-gpu-cost-license-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+tags: ["mistral", "self-hosting", "gpu", "vllm", "license", "llm-cost"]
+howToSteps:
+  - "Pick Mistral 5 Nano or Flash, then choose a GPU layout such as 1x H100 for Nano or 4x H200 for Flash."
+  - "Enter input and output tokens per request, cached input share, requests per day, and your GPU hourly price."
+  - "Enter trailing 12-month revenue and mark whether you operate a Model-as-a-Service business or only run an internal evaluation."
+  - "Read the KV cache headroom, vLLM serve command, monthly API cost, self-host break-even, and license verdict, then copy the plan."
+faqs:
+  - question: "How many GPUs does Mistral 5 Flash vs Nano need to self-host?"
+    answer: "Mistral's preview vLLM repository lists Mistral 5 Nano at about 58 GiB in MXFP4 on 1x H100, 1x H200, or 1x Blackwell GPU (TP=1). Mistral 5 Flash is about 241 GiB and needs 8x H100 (TP=8), 4x H200 (TP=4), 2x B200 minimum, or 4x B200 recommended on Blackwell."
+  - question: "What does a 1M-context Mistral 5 API call cost?"
+    answer: "At preview prices, Flash costs $0.21 per million input tokens ($0.025 cached) and $0.60 per million output tokens; Nano costs $0.105 input ($0.0125 cached) and $0.30 output. A 1M-input Flash request with 50% cached input and 4,096 output tokens costs about $0.1087."
+  - question: "When do the $1B-revenue and Model-as-a-Service restrictions apply?"
+    answer: "Section 2 of the Mistral 5 Ecosystem Open-Weight License requires a separate commercial license if you or your affiliates operate a Model-as-a-Service business, or if aggregate revenue exceeds $1 billion over any consecutive 12 months. Exactly $1 billion does not trigger it. Section 3 exempts temporary internal testing, evaluation, and benchmarking without third-party access."
+  - question: "Does the calculator upload my revenue or workload data?"
+    answer: "No. The inputs, estimates, and generated vLLM command are computed in your browser tab and nothing is uploaded, logged, or saved. The license verdict is a reading of the published license text, not legal advice."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Mistral released Mistral 5 Nano and Flash as open-weight previews on December 17, 2026. Mistral 5 Nano needs about 58 GiB in MXFP4 and runs on one H100, H200, or Blackwell GPU; Mistral 5 Flash needs about 241 GiB and runs on 8x H100, 4x H200, or 2x to 4x B200. Both have a 1M-token context window and a modified MIT license with a $1B revenue trigger.
+
+<ToolCallout slug="mistral-5-gpu-cost-license-calculator" />
+
+The [Mistral 5 GPU Sizing & Cost Calculator](/tools/mistral-5-gpu-cost-license-calculator/) sizes both models on Hopper and Blackwell GPUs, generates the vLLM serve command, prices 1M-context API workloads, compares self-host break-even, and checks the license triggers in your browser tab.
+
+## What Mistral 5 Nano and Flash actually are
+
+Mistral published both models with NVIDIA through the Nemotron Coalition. They are sparse Mixture-of-Experts models with a 1M-token context window, up to 256K output tokens, text and image input, and a 3-token multi-token prediction drafter. The [Mistral 5 announcement](https://mistral.ai/news/mistral-5/), the [Nano model page](https://docs.mistral.ai/models/mistral-5-nano), and the [Flash model card](https://docs.mistral.ai/models/model-cards/mistral-5-flash) are the primary sources.
+
+| Specification | Mistral 5 Nano | Mistral 5 Flash |
+| --- | --- | --- |
+| Hugging Face repository | `mistralai/NemoChonk-Nano-95B-A7B-Preview` | `mistralai/NemoChonk-Flash-422B-A24B-Preview` |
+| Total / active parameters | 95.2B / 6.7B | 422.1B / 24.1B |
+| Checkpoint size (MXFP4) | ~58 GiB | ~241 GiB |
+| Hopper GPUs | 1x H100 or 1x H200 (TP=1) | 8x H100 (TP=8) or 4x H200 (TP=4) |
+| Blackwell GPUs | 1x GPU (TP=1) | 2x minimum, 4x recommended (TP=4) |
+| Context / max output | 1M / 256K tokens | 1M / 256K tokens |
+| API input / cached / output per 1M | $0.105 / $0.0125 / $0.30 | $0.21 / $0.025 / $0.60 |
+
+The two models use different precision layouts. Nano uses an MXFP8 trunk with MXFP4 routed experts, while Flash uses a BF16 trunk with MXFP4 routed experts. Mistral's vLLM fork detects the quantization from `params.json` and safetensors headers, so the serve command does not need a `--quantization` flag.
+
+## GPU sizing: 1x H100 for Nano, 4x H200 for Flash
+
+The sizing math is simple enough to check by hand. Each layout must hold the checkpoint plus runtime overhead, and the rest goes to the KV cache.
+
+| Model | Checkpoint | Layout | Total VRAM | KV headroom after 10% reserve |
+| --- | --- | --- | --- | --- |
+| Nano | ~58 GiB | 1x H100 80 GB | 80 GiB | 14 GiB |
+| Nano | ~58 GiB | 1x H200 141 GB | 141 GiB | 68.9 GiB |
+| Nano | ~58 GiB | 1x B200 180 GB | 180 GiB | 104 GiB |
+| Flash | ~241 GiB | 8x H100 80 GB | 640 GiB | 335 GiB |
+| Flash | ~241 GiB | 4x H200 141 GB | 564 GiB | 266.6 GiB |
+| Flash | ~241 GiB | 2x B200 180 GB | 360 GiB | 83 GiB |
+| Flash | ~241 GiB | 4x B200 180 GB | 720 GiB | 407 GiB |
+
+The 14 GiB headroom on 1x H100 is the number that matters for Nano. Mistral reports that at the full 1M context, a single GB300 holds KV cache for roughly 27 concurrent full-length Nano requests, and 4x GB300 holds roughly 19 full-length Flash requests. After ~58 GiB of weights on an 80 GB H100, KV cache is tight, so lower `--max-model-len` to match your real prompt distribution before you promise concurrency.
+
+On Blackwell (SM100/SM103), Mistral recommends building its vLLM fork from source to get FlashMLA sparse-MQA and FlashInfer CuTe-DSL W4A8 MoE kernels. On Hopper, precompiled binaries work with Humming MoE and Triton sparse-MQA kernels. The stack targets Python 3.11 to 3.14, CUDA 13.x (12.8+ for SM100 FlashMLA), PyTorch 2.14.0, FlashInfer 0.7.6.post1, and `mistral-common >= 2.0.0rc1`. Only tensor parallelism is validated in the preview; data, expert, and decode-context parallelism are listed as unvalidated.
+
+## The vLLM serve command
+
+Mistral publishes a reference command in its preview repository. The calculator generates the same flags for the selected model and GPU count:
+
+```bash
+vllm serve mistralai/NemoChonk-Flash-422B-A24B-Preview \
+  --tokenizer-mode mistral \
+  --config-format mistral \
+  --load-format mistral \
+  --speculative-config '{"method": "mtp", "num_speculative_tokens": 3}' \
+  --reasoning-parser mistral \
+  --tool-call-parser mistral \
+  --enable-auto-tool-choice \
+  --max-model-len 1048576 \
+  --tensor-parallel-size 4
+```
+
+Pass `reasoning_effort` explicitly (`low`, `high`, or `max`). The model cards list High as the default, while the vLLM README says omitted values default to `low`. Mistral also warns that lower `top_p` values such as 0.95 increase endless generations and that `min_p` is not set by default, so pin `temperature=1.0`, `top_p=1.0`, `min_p=0.005`, and an explicit `reasoning_effort` in your gateway.
+
+## 1M-context API costs: worked examples
+
+Preview prices per million tokens: Flash is $0.21 input, $0.025 cached input, $0.60 output; Nano is exactly half at $0.105 input, $0.0125 cached input, $0.30 output.
+
+The formula for one request is:
+
+```text
+cost = (input × uncached_share / 1M × input_price)
+     + (input × cached_share / 1M × cached_price)
+     + (output / 1M × output_price)
+```
+
+| Workload | Model | Input tokens | Output tokens | Cached share | Cost per request | Monthly API (30 days) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1M-context analysis, 500/day | Flash | 1,000,000 | 4,096 | 50% | $0.1087 | $1,630.32 |
+| 1M-context analysis, 500/day | Nano | 1,000,000 | 4,096 | 50% | $0.0544 | $815.16 |
+| Support agent, 5,000/day | Nano | 128,000 | 1,024 | 25% | $0.0124 | $1,869.44 |
+| Code agent, 1,000/day | Flash | 200,000 | 8,000 | 75% | $0.0418 | $1,252.98 |
+
+Caching is the largest lever. On a 1M-input Flash request with half the input cached, caching saves $0.0925 per request compared with paying full input price, which is $1,387.50 per month at 500 requests per day. On a 1M-input Nano request with 50% cached input, the blended input price drops to $0.05875 per million tokens.
+
+Self-hosting becomes cheaper only at real volume. At $2.50 per GPU-hour, 4x H200 costs $7,200 per month, so Flash on 4x H200 breaks even against the API at roughly 2,210 requests per day at the 1M-context workload. One H100 for Nano costs $1,800 per month, which breaks even at roughly 1,100 requests per day at 1M context. Rented GPU prices vary widely, so the calculator takes your own hourly rate.
+
+## The modified MIT license: two triggers and one exemption
+
+Mistral calls the license a modified MIT license; the actual file is the Mistral 5 Ecosystem Open-Weight License, identical in both Hugging Face repositories. Section 2 has two independent triggers joined by "or":
+
+1. **Model as a Service.** You or an affiliate gives third parties access to the model or derivative works for inference or post-training, by any means, where those third parties can exercise meaningful control over inputs, parameters, or training data. The definition excludes end-user products with model capabilities solely embedded in specific features or harnesses, and mere relaying of requests to models hosted by others.
+2. **Revenue above $1 billion.** Aggregate revenue of you and your affiliates exceeds $1 billion USD (or equivalent) over any consecutive 12 months. The word is "exceeds", so exactly $1 billion does not trigger it. This is stricter than Mistral Large 4, which triggered only on Model-as-a-Service use.
+
+If either trigger applies, you must enter a separate commercial license with Mistral before using the model or derivative works for any purpose. Section 3 exempts temporary internal use solely to test, evaluate, or benchmark, plus access through Mistral's official products.
+
+| Scenario | Revenue (12 months) | MaaS business | Evaluation only | Verdict |
+| --- | --- | --- | --- | --- |
+| Support product with an embedded summarizer | $250M | No | No | Allowed under the open-weight license |
+| Company at exactly $1B | $1B | No | No | Allowed; the clause triggers above $1B |
+| Company above the line, production use | $1.5B | No | No | Commercial license required |
+| Two-person inference startup | $0 | Yes | No | Commercial license required |
+| Large company benchmarking internally | $5B | Yes | Yes | Section 3 evaluation exemption |
+
+This is a reading of the license text, not legal advice. Have counsel review Section 2 before production, and treat a general chat box with user-supplied instructions as a grey area.
+
+## Three edge cases that change the plan
+
+### 1. Exactly $1 billion is below the trigger
+
+The clause says "exceeds 1 billion US dollars". A company at exactly $1,000,000,000 in trailing 12-month aggregate revenue is not covered by condition (ii). One dollar more is. Because the test counts you and your affiliates together over any consecutive 12 months, watch acquisitions and fiscal-year timing.
+
+### 2. 1M input plus 256K output does not fit in one request
+
+Both models list a 1M-token context window and up to 256K output tokens, but the input document states the maximum input is the 1M window minus generated output. A request with 900,000 input tokens and 200,000 output tokens exceeds the window. The calculator blocks input plus output above 1,048,576 tokens instead of emitting an impossible cost.
+
+### 3. An evaluation exemption does not cover serving customers
+
+Section 3 exempts temporary internal use solely to test, evaluate, or benchmark. It does not cover hosting the model for customers, even during a pilot. If you run a Model-as-a-Service business, the exemption applies only to your own internal evaluation, and any customer-facing endpoint needs a commercial license.
+
+## Build your plan
+
+1. Open the [Mistral 5 GPU Sizing & Cost Calculator](/tools/mistral-5-gpu-cost-license-calculator/) and choose Nano or Flash.
+2. Pick a GPU layout and enter your tokens per request, cached share, requests per day, and GPU price.
+3. Enter trailing 12-month revenue and the license flags, then read the verdict and warnings.
+4. Copy the report with the vLLM command, KV headroom, monthly API bill, and break-even volume.
+5. For image inputs in the same workload, compare visual token budgets with the [LLM Image Token Calculator](/tools/llm-image-token-calculator/); for prompt bloat that inflates your context bill, use the [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+## Frequently asked questions
+
+### How many GPUs does Mistral 5 Flash vs Nano need to self-host?
+
+Mistral's preview vLLM repository lists Mistral 5 Nano at about 58 GiB in MXFP4 on 1x H100, 1x H200, or 1x Blackwell GPU (TP=1). Mistral 5 Flash is about 241 GiB and needs 8x H100 (TP=8), 4x H200 (TP=4), 2x B200 minimum, or 4x B200 recommended on Blackwell.
+
+### What does a 1M-context Mistral 5 API call cost?
+
+At preview prices, Flash costs $0.21 per million input tokens ($0.025 cached) and $0.60 per million output tokens; Nano costs $0.105 input ($0.0125 cached) and $0.30 output. A 1M-input Flash request with 50% cached input and 4,096 output tokens costs about $0.1087.
+
+### When do the $1B-revenue and Model-as-a-Service restrictions apply?
+
+Section 2 of the Mistral 5 Ecosystem Open-Weight License requires a separate commercial license if you or your affiliates operate a Model-as-a-Service business, or if aggregate revenue exceeds $1 billion over any consecutive 12 months. Exactly $1 billion does not trigger it. Section 3 exempts temporary internal testing, evaluation, and benchmarking without third-party access.
+
+### Does the calculator upload my revenue or workload data?
+
+No. The inputs, estimates, and generated vLLM command are computed in your browser tab and nothing is uploaded, logged, or saved. The license verdict is a reading of the published license text, not legal advice.
+
+## Sources
+
+- [Mistral AI: Mistral 5. Nano and Flash](https://mistral.ai/news/mistral-5/), December 17, 2026.
+- [Mistral documentation: Mistral 5 Nano and Flash in Public Preview](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview), December 17, 2026.
+- [Mistral 5 Nano model page](https://docs.mistral.ai/models/mistral-5-nano) and [Mistral 5 Flash model card](https://docs.mistral.ai/models/model-cards/mistral-5-flash).
+- [Mistral 5 Flash Technical Documentation for Downstream Providers](https://legal.mistral.ai/documents/Mistral%205%20Flash%20-%20Technical%20Documentation%20for%20Downstream%20Providers.pdf), December 17, 2026.
+- [Mistral AI: Mistral5-NemoChonk-Preview vLLM repository](https://github.com/mistral/Mistral5-NemoChonk-Preview).
+- [Mistral 5 Flash LICENSE.md on Hugging Face](https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview/blob/main/LICENSE.md).
+- [Shipworthy: Mistral 5 Nano and Flash: open weights, but read the licence](https://shipworthy.net/blog/mistral-5-nano-flash-open-weights-licence-price-hardware), December 18, 2026 (updated December 21, 2026).
