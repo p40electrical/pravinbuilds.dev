@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, SAMPLE_CURL, base64Encode, convertCurl } from "./logic";
+import { base64Encode, convertCurl, DEFAULT_OPTIONS, SAMPLE_CURL } from "./logic";
 
 describe("curl-to-javascript-fetch logic", () => {
   it("converts a multi-line sample command with auth and JSON headers", () => {

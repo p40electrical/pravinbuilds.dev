@@ -1,8 +1,8 @@
 ---
 import { getCollection } from "astro:content";
+import { ArrowRight } from "lucide-react";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import { ALL_TOOLS, getCategories, getToolsByCategory } from "@/lib/tools-loader";
-import { ArrowRight } from "lucide-react";
 
 const categories = getCategories();
 const blogPosts = (await getCollection("blog"))

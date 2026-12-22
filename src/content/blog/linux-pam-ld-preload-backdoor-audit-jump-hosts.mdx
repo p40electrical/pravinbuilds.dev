@@ -1,0 +1,214 @@
+---
+title: "Linux PAM and ld.so.preload Backdoor Audit: A Read-Only Script for Jump Hosts (MITRE T1556.003)"
+description: "Audit Linux PAM configs and /etc/ld.so.preload for expose_authtok, pam_permit.so, tampered packages, and unowned .so files with a read-only script."
+pubDate: 2026-12-20
+author: kabir-nair
+relatedTools: ["pam-ld-preload-audit", "ci-log-exfil-auditor", "terraform-lockfile-verifier"]
+tags: ["linux-security", "pam", "ld-preload", "mitre-attack", "incident-response"]
+howToSteps:
+  - "Open the Linux PAM & ld.so.preload Audit Script and choose the generic or F5 BIG-IP profile, package manager, and PAM paths."
+  - "Copy pam-audit.sh and run it on the jump host or appliance; the script prints findings to stdout and never writes to the host."
+  - "Paste the output or raw PAM, ld.so.preload, rpm -V, dpkg --verify, and unowned .so evidence into the Evidence triage panel."
+  - "Review every HIGH and WARN finding, preserve copies and SHA-256 hashes before changing anything, and start incident response for unexplained lines or modules."
+  - "Remove or rebuild the compromised system first, then rotate every password that authenticated through it and require MFA for administrative access."
+faqs:
+  - question: "How do I audit /etc/pam.d and /etc/ld.so.preload on Linux for backdoors?"
+    answer: "Use the Linux PAM & ld.so.preload Audit Script to generate a read-only POSIX shell script for the host. It checks every file in /etc/pam.d for expose_authtok on pam_exec.so, dangerous pam_permit.so auth lines, external program modules, absolute paths under tmp, shm, or hidden directories, and known lure filenames. It also prints /etc/ld.so.preload entries, verifies PAM packages with rpm -V pam or dpkg --verify, and lists unowned .so files in the PAM module directories. Paste the output back into the tool to triage findings with line numbers."
+  - question: "Which PAM lines should I treat as suspicious?"
+    answer: "Any non-comment line that loads pam_exec.so, pam_python.so, or pam_script.so is a review lead, except the stock F5 BIG-IP line password optional pam_exec.so quiet /usr/sbin/mcp_notify_passwdc. A pam_exec.so line with expose_authtok on an auth or password line hands the cleartext password to a program. An auth line with pam_permit.so always succeeds, especially with the sufficient flag. An absolute module or program path under /tmp, /var/tmp, /dev/shm, a hidden directory, or parent traversal is a high-confidence backdoor lead, and so is a module named libselinux.so.8 or pam_linux.so."
+  - question: "Does rpm -V or dpkg --verify prove a Linux host is clean?"
+    answer: "No. rpm -V pam and dpkg --verify compare files with the local package database, and an attacker with root can alter that database too. A digest mismatch on a PAM module is a strong tampering lead, while config-file changes are common after normal edits. A clean result only means the files match the database; combine it with unowned .so checks, file hashes against vendor sources, and a rebuild from known-good media when you find an unexplained module or config line."
+  - question: "Does the audit script change the host or upload evidence?"
+    answer: "The generated pam-audit.sh script is read-only. It prints findings to stdout and never writes files, edits /etc/pam.d, touches /etc/ld.so.preload, changes packages, or restarts services. The browser tool builds the script and triages pasted evidence in the current tab; nothing is uploaded, logged, or saved. Review command output before you share it, because hostnames, paths, and package versions can be sensitive."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/) builds a read-only POSIX shell script and triages pasted host output in your browser tab. Use it on jump hosts, TACACS+ servers, and Linux appliances to find expose_authtok, pam_permit.so, suspicious paths, tampered packages, and unowned .so files before or after an incident.
+
+<ToolCallout slug="pam-ld-preload-audit" />
+
+On December 17, 2026, Eclypsium published research connecting network-edge intrusion activity to PAM tampering on the Linux servers around the attackers' targets. Sygnia's June 2026 investigation of Velvet Ant, which had previously been linked to F5 BIG-IP load balancers and Cisco Nexus switches, found nine backdoored builds of `pam_unix.so` inside a segregated critical infrastructure network. One variant accepted a hardcoded password for any account; another wrote usernames and passwords to a hidden file. The modified files also included `ssh`, `sshd`, and `scp`.
+
+The pattern is not new, but it shifts the defender's question. Once an attacker has root on a jump host, a TACACS+ or RADIUS server, or a management server, PAM becomes a quiet place to keep access and collect credentials. MITRE ATT&CK tracks this as [T1556.003, Modify Authentication Process: Pluggable Authentication Modules](https://attack.mitre.org/techniques/T1556/003/). This guide covers the exact lines and files to inspect, how the read-only script works, where the F5 BIG-IP stock allowlist applies, and what a clean-looking result still does not prove.
+
+## What a PAM backdoor looks like on disk
+
+An application such as `sshd`, `login`, or `sudo` does not check passwords itself. It calls the PAM library, which reads a service file such as `/etc/pam.d/sshd`. Each line names a stage (`auth`, `account`, `password`, or `session`), a control flag, a module, and optional arguments. The [pam.conf(5) manual page](https://man7.org/linux/man-pages/man5/pam.conf.5.html) defines the format.
+
+Three features of that format explain most of the abuse:
+
+- **`sufficient` ends the stage on success.** A line such as `auth sufficient pam_permit.so` at the top of the auth stack passes authentication for any password because `pam_permit.so` always succeeds. The [pam_permit(8) manual page](https://man7.org/linux/man-pages/man8/pam_permit.8.html) calls the module very dangerous.
+- **Absolute module paths are used as written.** A bare module name is looked up in system directories such as `/lib64/security` or `/usr/lib/security`. A path that starts with `/` loads a module from anywhere on disk, including `/tmp`, `/var/tmp`, `/dev/shm`, or a hidden directory.
+- **Some modules hand over credentials by design.** [pam_exec(8)](https://man7.org/linux/man-pages/man8/pam_exec.8.html) runs an external program. With `expose_authtok`, it sends the user's cleartext password to that program on standard input during login or password changes.
+
+Eclypsium's December 7, 2026 content update added three checks for suspicious PAM configuration, and the script in this guide covers the same signals. It reports the file and matching line for each finding.
+
+| PAM signal | Example line | Script severity | Why it matters |
+| --- | --- | --- | --- |
+| Cleartext password to an external program | `auth optional pam_exec.so quiet expose_authtok /usr/local/bin/capture.sh` | HIGH | Hands every password to the program, and `optional` lets a failing script stay invisible to the login result. |
+| Always-succeed module in auth | `auth sufficient pam_permit.so` | HIGH | Passes the auth stage for any password, with no new binary required. |
+| External program module | `auth optional pam_exec.so /usr/local/bin/hook.sh` | WARN | Legitimate automation uses `pam_exec`, `pam_python`, and `pam_script`, so each line needs an owner and a purpose. |
+| Path in tmp, shm, or hidden directory | `auth required /var/tmp/.font-unix/libpam_hook.so` | HIGH | Absolute module paths load from anywhere. Eclypsium treats these locations as a backdoor lead. |
+| Module outside system directories | `auth required /opt/custom/pam_extra.so` | WARN | Confirm the module belongs there; the script resolves paths against the configured module directories. |
+| Reported lure filename | `libselinux.so.8` or `pam_linux.so` | HIGH | Nextron reported Plague samples named `libselinux.so.8`; Flare reported PamDOORa using `pam_linux.so`. A filename match is a lead, not a hash verdict. |
+
+Eclypsium also lists two untrusted-location cases that the script flags: a module or program path under a directory named `tmp` or `shm`, and any path under a hidden file or directory. The script adds parent traversal (`..`) to that list.
+
+## What the read-only audit script checks
+
+The [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/) generates a single `pam-audit.sh` file. It uses POSIX `sh`, `awk`, `grep`, `tr`, and `cut`, plus `rpm` or `dpkg` when present. The generated script prints to stdout and never writes files, edits PAM, changes packages, restarts services, or touches `/etc/ld.so.preload`. Its exit status is `0` even when findings exist, so it is safe to run as an observation step.
+
+1. **PAM configuration scan.** Every regular file in the configured PAM directory is parsed line by line. Findings use a stable format: `[HIGH] CODE location :: message`. Secret values are never printed. A malformed line is reported instead of skipped, and `@include` targets outside the configured PAM directory are flagged.
+2. **ld.so.preload audit.** The script reads every entry in `/etc/ld.so.preload` and flags each one. The dynamic loader preloads those libraries into every dynamically linked process, so any entry needs an owner and a reason. Plague has been documented using `/etc/ld.so.preload` to load a library that intercepts `pam_authenticate`.
+3. **Package integrity.** On RPM systems the script runs `rpm -V pam`; on Debian and Ubuntu it runs `dpkg --verify libpam-modules` and `dpkg --verify libpam0g` when installed. A `5` in the third character of the RPM attribute string, or in the dpkg flag string, means the file contents differ from the package metadata. The script raises HIGH for a changed module and WARN for a changed config file, because administrator edits to files under `/etc/pam.d` are normal.
+4. **Unowned `.so` files.** The script lists `*.so` and `*.so.*` files in the configured PAM module directories and checks ownership with `rpm -qf` or `dpkg -S`. Files no package owns are HIGH findings. A file named `libselinux.so.8` or `pam_linux.so` is called out separately.
+5. **Lure and location checks.** Known filenames, hidden paths, and tmp or shm paths are flagged wherever they appear in PAM lines, preload entries, or module directories.
+
+Here is the default module-directory list. It covers standard RPM and Debian layouts on x86_64 and aarch64, including F5 BIG-IP:
+
+```text
+/lib/security
+/lib64/security
+/usr/lib/security
+/usr/lib64/security
+/lib/x86_64-linux-gnu/security
+/usr/lib/x86_64-linux-gnu/security
+/lib/aarch64-linux-gnu/security
+/usr/lib/aarch64-linux-gnu/security
+```
+
+### Run it without writing to the host
+
+The script can run from standard input over SSH, so you do not have to copy it to the server first:
+
+```sh
+# Read-only run as the login user. The script never writes to the host.
+ssh admin@jump-host 'sh -s' < pam-audit.sh
+
+# If package verification needs root and passwordless sudo is allowed:
+ssh admin@jump-host 'sudo -n sh -s' < pam-audit.sh
+```
+
+If sudo requires a password or you prefer a local copy, copy the file to the host, run `sudo sh pam-audit.sh`, and remove the copy afterward. Copying the script is a file write by the operator; the script itself only reads and prints.
+
+Paste the output into the tool's **Evidence triage** panel. The triager also accepts raw evidence with section headers, so you can inspect files by hand and get the same findings:
+
+```text
+### /etc/pam.d/sshd
+auth optional pam_exec.so quiet expose_authtok /usr/local/bin/capture.sh
+
+### /etc/ld.so.preload
+/var/tmp/.font-unix/libpam_hook.so
+
+### rpm -V pam
+S.5....T.  /usr/lib64/security/pam_unix.so
+
+### dpkg --verify libpam-modules
+??5??????   /usr/lib/x86_64-linux-gnu/security/pam_unix.so
+
+### unowned .so
+not owned by a package: /usr/lib64/security/libselinux.so.8
+```
+
+The tool runs in your browser tab. Nothing you paste is uploaded, logged, or saved, and the generated script is assembled in memory. Output includes a findings report with next steps and a JSON report that you can send to the [JSON Formatter](/tools/json-formatter/) or attach to a ticket.
+
+## The F5 BIG-IP stock allowlist
+
+Eclypsium published the first ten lines of `/etc/pam.d/sshd` from a stock F5 BIG-IP Virtual Edition 17.5.1.5. The last line runs F5's own password-change helper:
+
+```text
+#%PAM-1.0
+auth       required     pam_audit.so --force-early-summary
+auth       include      system-auth
+account    required     pam_nologin.so
+account    required     pam_audit.so
+account    include      system-auth
+account    required     pam_bigip_authz.so
+password   required     pam_audit.so
+password   include      system-auth
+password   optional     pam_exec.so quiet /usr/sbin/mcp_notify_passwdc
+```
+
+The tool's F5 BIG-IP profile enables an allowlist for that exact line. It does not disable the external-program check for anything else. A different program path, an extra argument such as `/tmp/extra.sh`, a different PAM type, or `expose_authtok` on the line still produces a finding. The bare vendor module names `pam_audit.so` and `pam_bigip_authz.so` are not flagged because they are not external program modules.
+
+The allowlist is a review shortcut, not trust in the filename. If an attacker can edit `/etc/pam.d/sshd`, they can also add a second `pam_exec.so` line. Every line still needs an owner and a reason.
+
+## PAM audit approaches compared
+
+| Approach | PAM config lines | Replaced `pam_unix.so` | `/etc/ld.so.preload` | Unowned `.so` files | Writes to host | Best use |
+| --- | --- | --- | --- | --- | --- | --- |
+| Read-only script and browser triage | Yes, with line numbers and next steps | Yes, via package digest check | Yes | Yes | No | Fast first-pass triage on jump hosts and appliances; evidence you can attach to a ticket. |
+| Manual `grep` and `cat` commands | Yes, if you know the patterns | Only if you also run `rpm -V` or `dpkg --verify` | Yes | Only with a separate loop | No | Quick spot checks when you cannot run a script. |
+| Antivirus or EDR signatures | Usually no | Sometimes, if a sample is known | Sometimes | Sometimes | Depends on agent | Detecting known binaries; Nextron reported 0 of 66 VirusTotal detections for Plague and PamDOORa has no public sample. |
+| File integrity monitoring (AIDE, auditd) | Yes, after a baseline exists | Yes, if module files are covered | Yes, if the file is watched | Yes, if module directories are watched | Baseline storage | Detecting changes over time; ATT&CK DET0454 recommends correlating file changes under `/etc/pam.d` and security module directories with unusual logons. |
+| Commercial infrastructure assurance platform | Yes, with vendor content | Yes, with vendor checks | Yes | Yes | Agent or scan | Continuous fleet coverage and known-threat content such as the Plague and PamDOORa indicators Eclypsium describes. |
+
+The approaches complement each other. The script is small enough to run during an incident or a change review, while file integrity monitoring and a fleet scanner catch the next change after you establish a baseline.
+
+## Step-by-step: audit a jump host
+
+1. **Generate the script.** Open the [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/), pick the generic or F5 BIG-IP profile, and keep auto-detection for the package manager unless you know the host. Click **Load Example** to see an F5 BIG-IP sample with one clean stock line and several planted findings.
+2. **Run it read-only.** Use the SSH standard-input command above, or copy `pam-audit.sh`, run it with `sh`, and remove the copy. If only the login user can read PAM files, run it without root; package verification may need root to read every file.
+3. **Triage the output.** Paste the script output into the Evidence triage panel, or paste raw PAM files, `/etc/ld.so.preload`, `rpm -V pam`, `dpkg --verify libpam-modules`, and unowned `.so` results with section headers. Review HIGH findings first, then WARN lines that nobody can explain.
+4. **Preserve evidence before cleanup.** Copy the suspicious module or config file and record its SHA-256 hash. Eclypsium advises treating an unexplained line or module as an incident and rebuilding from known-good media rather than only deleting the line, because an attacker with root can tamper with the package database that `rpm -V` trusts.
+5. **Remove the backdoor, then rotate passwords.** Change passwords only after the module or line is gone. A password changed while a credential-capturing PAM module is still installed can be captured again by the attacker. Include accounts that also log in to network devices.
+6. **Require MFA and add monitoring.** ATT&CK lists multi-factor authentication as a mitigation so a stolen password is not enough on the next host. Alert on changes to `/etc/pam.d`, the PAM module directories, and `/etc/ld.so.preload`.
+
+## Three edge cases that change the verdict
+
+### 1. The package database can be wrong too
+
+`rpm -V pam` and `dpkg --verify` compare installed files against metadata stored on the same host. An attacker with root can modify that metadata, and `dpkg --verify` exits `0` even when it prints a mismatch line. The script tests for output rather than trusting the exit status, but a clean output still only means the files match the local database.
+
+Normal administrator edits also produce output. On RPM systems a config-file digest difference appears with a `c` marker, such as `S.5....T. c /etc/pam.d/sshd`. Debian and Ubuntu show a similar `c` marker for conffiles. The script rates a changed PAM module HIGH and a changed config file WARN, then leaves the final call to the reviewer. For an unexplained module, compare its hash with the vendor package, keep a copy, and rebuild from known-good media.
+
+### 2. A legitimate `pam_exec.so` line is not a backdoor
+
+F5 BIG-IP runs `pam_exec.so` by default for its own password-change helper, and some environments use it for password synchronization or MFA hooks. That is why `pam_exec.so`, `pam_python.so`, and `pam_script.so` produce WARN findings with the exact arguments printed, not automatic HIGH findings. The exact stock F5 line is allowlisted as INFO.
+
+The judgement changes when the line has `expose_authtok`, loads a program from `/tmp`, `/var/tmp`, `/dev/shm`, or a hidden directory, or runs a script nobody can identify. Those combinations appear as separate HIGH findings. A legitimate `pam_exec` line can also be modified in place to capture passwords; the line's history and the program's hash matter.
+
+### 3. The PAM config can be clean while authentication is still hooked
+
+Plague samples analyzed by AhnLab and Nextron intercepted PAM functions, and AhnLab reported a library loaded through `LD_PRELOAD` or `/etc/ld.so.preload` that hooked `pam_authenticate()`. That leaves `/etc/pam.d` untouched. The open source `pamspy` tool takes a different approach, using an eBPF probe on `pam_get_authtok` to observe passwords in `sudo`, `sshd`, and `passwd`.
+
+This is why the audit covers both files and process preload. A clean `/etc/pam.d` plus a non-empty `/etc/ld.so.preload` is not a clean host. The same caution applies to lure filenames: `libselinux.so.8` in a module directory is a high-confidence lead based on public reporting, but a renamed copy or a different backdoor will not match the name. Hash the file and compare it with vendor sources.
+
+## What to do when a check turns up something
+
+If the output shows a line or module that nobody installed, treat the host as compromised. Preserve copies and hashes first. Incident response should own removal, and a rebuild from known-good media is safer than deleting a single line on a host where an attacker had root. After the backdoor is removed, rotate every password and credential that could have authenticated through that system. Eclypsium also recommends starting with accounts that log in to network devices, and requiring MFA for administrative access so one captured password does not open the next hop.
+
+For CI or automation logs around the same incident, the [CI Log Exfiltration Auditor](/tools/ci-log-exfil-auditor/) checks workflow logs and scripts for encoded secret exfiltration, and the [Terraform Lockfile Verifier](/tools/terraform-lockfile-verifier/) checks provider hashes when you rebuild infrastructure from verified sources.
+
+## Frequently asked questions
+
+### How do I audit /etc/pam.d and /etc/ld.so.preload on Linux for backdoors?
+
+Use the Linux PAM & ld.so.preload Audit Script to generate a read-only POSIX shell script for the host. It checks every file in /etc/pam.d for expose_authtok on pam_exec.so, dangerous pam_permit.so auth lines, external program modules, absolute paths under tmp, shm, or hidden directories, and known lure filenames. It also prints /etc/ld.so.preload entries, verifies PAM packages with rpm -V pam or dpkg --verify, and lists unowned .so files in the PAM module directories. Paste the output back into the tool to triage findings with line numbers.
+
+### Which PAM lines should I treat as suspicious?
+
+Any non-comment line that loads pam_exec.so, pam_python.so, or pam_script.so is a review lead, except the stock F5 BIG-IP line password optional pam_exec.so quiet /usr/sbin/mcp_notify_passwdc. A pam_exec.so line with expose_authtok on an auth or password line hands the cleartext password to a program. An auth line with pam_permit.so always succeeds, especially with the sufficient flag. An absolute module or program path under /tmp, /var/tmp, /dev/shm, a hidden directory, or parent traversal is a high-confidence backdoor lead, and so is a module named libselinux.so.8 or pam_linux.so.
+
+### Does rpm -V or dpkg --verify prove a Linux host is clean?
+
+No. rpm -V pam and dpkg --verify compare files with the local package database, and an attacker with root can alter that database too. A digest mismatch on a PAM module is a strong tampering lead, while config-file changes are common after normal edits. A clean result only means the files match the database; combine it with unowned .so checks, file hashes against vendor sources, and a rebuild from known-good media when you find an unexplained module or config line.
+
+### Does the audit script change the host or upload evidence?
+
+The generated pam-audit.sh script is read-only. It prints findings to stdout and never writes files, edits /etc/pam.d, touches /etc/ld.so.preload, changes packages, or restarts services. The browser tool builds the script and triages pasted evidence in the current tab; nothing is uploaded, logged, or saved. Review command output before you share it, because hostnames, paths, and package versions can be sensitive.
+
+## Sources
+
+- [Eclypsium: Attackers Who Target Network Gear Are Backdooring the Linux Login Stack Around It](https://eclypsium.com/blog/linux-pam-backdoors-network-edge), Paul Asadoorian, December 17, 2026.
+- [MITRE ATT&CK T1556.003: Pluggable Authentication Modules](https://attack.mitre.org/techniques/T1556/003/) and [Detection Strategy DET0454](https://attack.mitre.org/detectionstrategies/DET0454).
+- [Sygnia: Velvet Ant's Operation Highland](https://www.sygnia.co/blog/operation-highland-velvet-ant/), June 8, 2026.
+- [Nextron Systems: Plague, a Newly Discovered PAM-Based Backdoor for Linux](https://www.nextron-systems.com/2025/08/01/plague-a-newly-discovered-pam-based-backdoor-for-linux/), August 1, 2025.
+- [AhnLab ASEC: Analysis of Malicious PAM Modules and Plague](https://asec.ahnlab.com/en/89557/), August 11, 2025.
+- [Nextron Systems: Stealth in 100 Lines, Analyzing PAM Backdoors in Linux](https://www.nextron-systems.com/2025/05/30/stealth-in-100-lines-analyzing-pam-backdoors-in-linux/), May 30, 2025.
+- [Flare: PamDOORa, a New Linux PAM-Based Backdoor](https://flare.io/learn/resources/blog/pamdoora-new-linux-pam-based-backdoor-sale-dark-web), May 7, 2026.
+- [Embrace The Red: Sniffing Logon Passwords with PAM](https://embracethered.com/blog/posts/2022/post-exploit-pam-ssh-password-grabbing), June 26, 2022.
+- [Group-IB: The Duality of the Pluggable Authentication Module (PAM)](https://www.group-ib.com/blog/pluggable-authentication-module/), September 6, 2024.
+- Linux manual pages: [pam.conf(5)](https://man7.org/linux/man-pages/man5/pam.conf.5.html), [pam_exec(8)](https://man7.org/linux/man-pages/man8/pam_exec.8.html), [pam_permit(8)](https://man7.org/linux/man-pages/man8/pam_permit.8.html), [pam_unix(8)](https://man7.org/linux/man-pages/man8/pam_unix.8.html).
+- Package verification references: [rpm(8) verify](https://rpm.org/docs/6.1.x/man/rpm.8) and [dpkg(1) verify](https://man7.org/linux/man-pages/man1/dpkg.1.html).

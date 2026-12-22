@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  HEADER_PRESETS,
-  SAMPLE_AGE_SECONDS,
-  SAMPLE_HEADER,
   analyzeCacheControl,
   buildReport,
   describeDirective,
+  HEADER_PRESETS,
   humanizeSeconds,
   parseCacheControl,
+  SAMPLE_AGE_SECONDS,
+  SAMPLE_HEADER,
 } from "./logic";
 
 describe("cache-control-parser logic", () => {

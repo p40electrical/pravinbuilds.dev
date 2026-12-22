@@ -1,0 +1,148 @@
+---
+title: "Jira Wiki Markup Cheat Sheet for Developers Who Prefer Markdown"
+description: "Jira and Confluence wiki markup cheat sheet mapped from Markdown: || table headers, bold, italic, code, links, lists, quotes, escapes, and the traps."
+pubDate: 2026-12-20
+author: kabir-nair
+relatedTools: ["markdown-to-confluence"]
+tags: ["jira", "confluence", "wiki-markup", "markdown", "cheat-sheet"]
+howToSteps:
+  - "Find the Markdown construct you already use in the left column and copy the wiki markup form from the middle column."
+  - "For tables, write headers between double pipes (||Header||), data cells between single pipes (|cell|), one row per line, and no delimiter row."
+  - "Escape literal pipes as \\| and braces and brackets as \\{ \\} \\[ \\] so cell text never splits columns or opens a macro."
+  - "Use two backslashes for a line break inside a paragraph, table cell, or list item."
+  - "Convert a whole Markdown document at once with the browser converter instead of translating each element by hand."
+faqs:
+  - question: "Is Jira wiki markup the same as Confluence wiki markup?"
+    answer: "For the common elements, yes. Tables, headings, bold, italic, monospace, links, lists, code blocks, and quotes use the same syntax in Jira and Confluence. The differences are in extras: Confluence adds macros such as {info}, {note}, {tip}, {warning}, {panel}, {toc}, and attachment links such as [^file.pdf], while Jira adds user mentions such as [~username] and issue links. A document that uses only the common table and text syntax pastes cleanly into both."
+  - question: "How do I write a table in Jira wiki markup?"
+    answer: "Write the header row with double pipes and each data row with single pipes, one row per line: ||Ticket||Owner|| followed by |PAY-101|Mia|. There is no separator row like Markdown's | --- |. A vertical header is written |\\|Header\\||value| using double pipes inside a row, and an empty cell should contain at least a space so two separators never touch."
+  - question: "Why does *bold* look different after I paste Markdown?"
+    answer: "Asterisks swap meaning between the two formats. In Markdown, *text* is italic and **text** is bold. In wiki markup, *text* is bold and _text_ is italic. Pasting Markdown straight into a wiki-rendered field turns every bold span into bold and every italic span into bold as well, or leaves the asterisks visible. Convert the delimiters instead of pasting raw Markdown."
+  - question: "What characters need escaping in Jira wiki markup?"
+    answer: "Escape pipe characters inside table cells as \\|, and escape { } [ ] in plain text as \\{ \\} \\[ \\] because braces open macros and brackets open links. Headings use h1. through h6. at the start of a line, numbered lists use #, bullet lists use * or -, and horizontal rules use ----, so avoid starting plain lines with those sequences. Markdown's own backslash escapes such as \\* and \\| are converted back to the literal characters."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+If you write Markdown all day, wiki markup reads like a dialect with the same punctuation but different grammar. The asterisk that makes text bold in Jira made it italic in Markdown, and `#` starts a heading in Markdown but a numbered list in wiki markup. This cheat sheet maps the constructs you already know to the wiki markup that Jira and Confluence render.
+
+> Jira and Confluence wiki markup maps table headers to `||Header||` and data cells to `|Cell|`, bold to `*text*`, italic to `_text_`, inline code to `{{code}}`, links to `[text|url]`, and lists to `*` or `#` prefixes. Escape literal pipes as `\|` and braces as `\{` inside cells. The [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/) applies every rule below to a whole document in your browser.
+
+<ToolCallout slug="markdown-to-confluence" />
+
+## Complete syntax lookup table: Markdown to Jira and Confluence wiki markup
+
+| Element | Markdown | Wiki markup | Watch out for |
+| --- | --- | --- | --- |
+| Heading 1 | `# Title` | `h1. Title` | `h1.` through `h6.` at line start |
+| Heading 2 | `## Section` | `h2. Section` | Six levels only |
+| Bold | `**bold**` | `*bold*` | Asterisks mean bold here |
+| Italic | `*italic*` | `_italic_` | Underscores inside words are left alone |
+| Bold and italic | `***text***` | `*_text_*` | Nest the delimiters |
+| Strikethrough | `~~text~~` | `-text-` | Single hyphens |
+| Underline | `<u>text</u>` | `+text+` | Not in Markdown core |
+| Inline code | `` `code` `` | `{{code}}` | Double braces |
+| Superscript | `<sup>2</sup>` | `^2^` | Caret delimiters |
+| Subscript | `<sub>2</sub>` | `~2~` | Tilde delimiters |
+| Link | `[text](https://example.com)` | `[text\|https://example.com]` | Pipe separates text and URL |
+| Autolink | `https://example.com` | `[https://example.com]` | Bare URLs are wrapped |
+| Image | `![alt](https://example.com/a.png)` | `!https://example.com/a.png\|alt=alt!` | Exclamation marks around the URL |
+| Bullet list | `- item` | `* item` | `**` for the next level |
+| Numbered list | `1. item` | `# item` | `##` for the next level |
+| Task list | `- [x] item` | `*(/) item` | `(x)` for open, `(/)` for done |
+| Blockquote | `> quote` | `{quote}` block | Or `bq. one line` |
+| Code block | ` ```bash ` | `{code:bash}` ... `{code}` | Language as the first parameter |
+| Horizontal rule | `---` | `----` | Four hyphens |
+| Table header | `\| A \| B \|` | `\|\|A\|\|B\|\|` | No `\| --- \|` row |
+| Table data row | `\| 1 \| 2 \|` | `\|1\|2\|` | One row per line |
+| Line break | `<br>` or two spaces | `\\` | Two backslashes |
+| Paragraph break | blank line | blank line | Two carriage returns |
+
+## Table syntax in detail
+
+Tables are where Markdown-to-wiki conversion goes wrong most often, because a table has no delimiter row in wiki markup and every cell is separated by a single pipe.
+
+```text
+||Ticket||Owner||Status||
+|PAY-101|Mia|In review|
+|PAY-102|Dev|Blocked|
+```
+
+Three rules keep a table intact:
+
+- **Header cells use `||`.** The first line of the table is the header; there is no `| --- | --- |` line after it.
+- **Escape literal pipes as `\|`.** A pipe inside a cell adds a column. This includes pipes inside inline code in the source table: `` `a \| b` `` becomes `{{a \| b}}`.
+- **Give empty cells a space.** Write `| |`, not `||`, so the two pipes are not read as a header separator or a new cell boundary.
+
+Column alignment (`:---`, `:---:`, `---:`) has no wiki markup equivalent. The wiki table keeps the default alignment for every column.
+
+## Escaping characters that open macros and links
+
+Wiki markup gives special meaning to punctuation that Markdown treats as plain text. Escape these characters with a backslash so they render literally.
+
+| Character | Escape as | Why |
+| --- | --- | --- |
+| `\|` | <code>&#92;&#124;</code> | Separates table cells |
+| `{` | `\{` | Opens a macro such as `{code}` or `{color}` |
+| `}` | `\}` | Closes a macro |
+| `[` | `\[` | Opens a link or an anchor |
+| `]` | `\]` | Closes a link |
+| `*` | `\*` | Bold delimiter when paired |
+| `_` | `\_` | Italic delimiter when paired |
+| `-` | `\-` | Strikethrough or list marker when paired |
+
+Inside a generated link such as `[PAY-142|https://example.com]`, keep the separator pipe unescaped. Inside a table cell, the pipes around the link are safe because the wiki parser reads the link construct before it splits cells.
+
+## Jira vs Confluence: where the syntax differs
+
+The table and text syntax in this cheat sheet is shared. The extras are not.
+
+| Feature | Jira wiki markup | Confluence wiki markup |
+| --- | --- | --- |
+| Tables, lists, headings, code blocks, quotes | Same syntax | Same syntax |
+| User mention | `[~username]` | `[~username]` where enabled |
+| Info, note, tip, warning panels | Not standard | `{info}text{info}`, `{note}`, `{tip}`, `{warning}` |
+| Panel with a title | `{panel:title=Title}` | `{panel:title=Title}` |
+| Table of contents | Not standard | `{toc}` |
+| Attachment link | Not applicable | `[^file.pdf]` |
+| Coloured text | Not standard | `{color:red}text{color}` |
+| Multi-line quote | `{quote}text{quote}` | `{quote}text{quote}` |
+| Code language | `{code:java}` | `{code:java}` or `{code:language=java}` |
+
+## Where wiki markup still renders in 2026
+
+Wiki markup is no longer the default editor in Atlassian Cloud, so check the surface before you paste. This is what each one accepts as of December 2026.
+
+| Surface | Wiki markup | What to paste instead |
+| --- | --- | --- |
+| Jira Data Center or Server text fields | Renders | Converted wiki markup |
+| Jira REST API v2 text fields | Renders | Converted wiki markup |
+| Jira Cloud current editor | Not rendered as markup | Markdown shortcuts or pasted Markdown; tables from the insert menu |
+| Confluence Data Center or Server legacy editor, Insert > Markup | Renders | Wiki markup or Markdown from the dialog |
+| Confluence Cloud new editor | Not supported | Pasted Markdown or a rendered table; check tables after paste |
+| Confluence admin screens, space headers and footers | Renders | Wiki markup |
+| Confluence REST API storage format | Not wiki markup | XHTML storage format |
+
+Atlassian's documentation says the Insert > Markup dialog belongs to the legacy editor and that the new editor does not support markup. That is why a single Markdown source plus a converter is a safer workflow than choosing one syntax per editor: the Markdown stays in Git, and the paste format changes with the destination.
+
+## Frequently asked questions
+
+### Is Jira wiki markup the same as Confluence wiki markup?
+
+For tables, headings, lists, code, quotes, links, and text formatting, yes. Confluence adds panels, info macros, `{toc}`, and attachment links; Jira adds issue links and user mentions. Common text syntax pastes into both.
+
+### How do I write a table in Jira wiki markup?
+
+Write `||Ticket||Owner||` for the header row, then `|PAY-101|Mia|` for each data row, one line per row. There is no separator row. Keep a space in empty cells and escape literal pipes as `\|`.
+
+### Why did my bold text change after pasting Markdown?
+
+Because asterisks mean italic in Markdown and bold in wiki markup. `*text*` is italic in Markdown but bold in Jira; `**text**` is bold in Markdown and becomes nested bold delimiters in wiki markup. Convert the delimiters: bold is `*text*` and italic is `_text_`.
+
+### What characters need escaping in Jira wiki markup?
+
+Escape pipes in table cells as `\|`, and braces and brackets in plain text as `\{ \} \[ \]` so macros and links do not fire. Markdown's own escapes such as `\*` are converted back to literal characters.
+
+## Convert the whole document in one pass
+
+Hand-editing a long Markdown file is slow and easy to get wrong, especially with tables that contain pipes, braces, or line breaks. The [Markdown Table to Confluence Wiki Converter](/tools/markdown-to-confluence/) converts tables, headings, lists, quotes, code fences, and links together, reports warnings with line numbers, and runs entirely in your browser. Read [pasting GitHub Markdown tables into Jira and Confluence](/blog/paste-markdown-table-into-jira-confluence/) for the paste paths, and [the RFC docs-as-code workflow](/blog/markdown-to-confluence-wiki-workflow/) for a repeatable publishing process.

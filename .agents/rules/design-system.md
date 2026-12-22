@@ -13,4 +13,4 @@ description: "Enforce DESIGN.md tokens, shared ToolWorkspace shell, and anti-AI-
 7. Never link external font CDNs (`public/fonts/` hosts `Plus Jakarta Sans` & `JetBrains Mono` locally).
 8. Verify light mode, dark mode (`ThemeToggle.tsx`), sticky bottom footer, zero horizontal overflow at `375px`, and visible keyboard focus rings (`focus-visible:ring-2`).
 9. Inside MDX prose (`ArticleLayout` wraps content in `[&_a]:text-accent [&_a]:underline`), accent buttons and links need `text-white! no-underline!` or an equivalent explicit override; otherwise the label inherits accent colour on accent background and becomes invisible. Check every CTA rendered through `<ToolCallout>` or MDX in both themes.
-10. Never ship a tool without its companion `src/content/blog/<slug>.mdx` guide and `src/content/journey/tool-NN-<slug>.mdx` log; see `AGENTS.md` guardrail 6.
+10. Never ship a tool without its companion `src/content/blog/<slug>.mdx` guide and `src/content/journey/<slug>.mdx` log; see `AGENTS.md` guardrail 6.

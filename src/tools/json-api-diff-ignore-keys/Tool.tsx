@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   AlertCircle,
   AlertTriangle,
@@ -13,22 +11,24 @@ import {
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   type ArrayMode,
-  DEFAULT_IGNORE_PATTERNS,
-  type DiffOptions,
-  type DiffResult,
-  ID_PRESET,
-  type ParseFailure,
-  SAMPLE_LEFT,
-  SAMPLE_RIGHT,
-  TIMESTAMP_PRESET,
   buildCsvReport,
   buildJsonReport,
   buildTextReport,
+  DEFAULT_IGNORE_PATTERNS,
+  type DiffOptions,
+  type DiffResult,
   diffJson,
+  ID_PRESET,
+  type ParseFailure,
   parseIgnorePatterns,
   parseJsonDocument,
+  SAMPLE_LEFT,
+  SAMPLE_RIGHT,
+  TIMESTAMP_PRESET,
 } from "./logic";
 import { meta } from "./meta";
 
@@ -721,8 +721,11 @@ export default function Tool() {
               className="ph-no-capture max-h-[320px] divide-y divide-border-default overflow-y-auto rounded-md border border-border-default"
               data-ph-no-capture
             >
-              {visibleChanges.map((change, index) => (
-                <div key={`${change.path}-${change.kind}-${index}`} className="px-2.5 py-2">
+              {visibleChanges.map((change) => (
+                <div
+                  key={`${change.path}-${change.kind}-${change.beforeType ?? ""}-${change.afterType ?? ""}`}
+                  className="px-2.5 py-2"
+                >
                   <div className="flex items-start gap-1.5">
                     <span className="mt-0.5 shrink-0">
                       {kindIcon(change.kind, kindClass(change.kind))}

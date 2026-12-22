@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import { Download, Filter, Info, ShieldAlert, Upload } from "lucide-react";
 import {
   type ChangeEvent,
@@ -10,21 +8,24 @@ import {
   useRef,
   useState,
 } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { trackToolAction, trackToolExported } from "@/lib/analytics";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_FILTER,
   DEFAULT_OPTIONS,
+  entriesToCurlScript,
+  entryToCurl,
   type FilterPreset,
+  filterEntries,
   type HarEntryRecord,
   type HarFilterOptions,
   type HarParseResult,
   type HarToCurlOptions,
   type MethodFilter,
+  parseHar,
   SAMPLE_HAR,
   type ShellFlavor,
-  entriesToCurlScript,
-  entryToCurl,
-  filterEntries,
-  parseHar,
 } from "./logic";
 import { meta } from "./meta";
 import type { HarWorkerResponse } from "./worker";
@@ -197,6 +198,7 @@ export default function Tool() {
     if (!file) return;
     const text = await file.text();
     runParse(text, file.name);
+    trackToolAction(meta.slug, "upload");
   };
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -232,6 +234,7 @@ export default function Tool() {
     link.download = isPs ? "replay.ps1" : "replay.sh";
     link.click();
     URL.revokeObjectURL(url);
+    trackToolExported(meta.slug, "download", isPs ? "ps1" : "sh");
   };
 
   const handleShare = async () => {
@@ -322,7 +325,8 @@ export default function Tool() {
         </div>
       }
     >
-      <div
+      <section
+        aria-label="HAR input drop zone"
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragging(true);
@@ -397,7 +401,7 @@ export default function Tool() {
             ? "Parsing large HAR file in Web Worker..."
             : "Supports Chrome, Edge, Firefox, and Charles Proxy HAR 1.2 exports. Captures over 100 KB parse in a background Web Worker."}
         </p>
-      </div>
+      </section>
 
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">

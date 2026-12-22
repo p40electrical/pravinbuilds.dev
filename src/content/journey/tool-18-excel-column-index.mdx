@@ -1,0 +1,58 @@
+---
+title: "Tool #18 / 100: Excel Column Letter to Number Converter"
+description: "Ship log for Tool #18: a batch converter for Excel column letters, numbers, A1 cells, and ranges, with both index bases in one table."
+pubDate: 2026-12-13
+author: kabir-nair
+toolNumber: 18
+relatedTools: ["excel-column-index"]
+---
+
+Tool #18 is live: [Excel Column Letter to Number Converter](/tools/excel-column-index/).
+
+Column letters look like a solved problem. Every spreadsheet library ships a helper, every Stack Overflow answer has the same eight-line loop, and yet the same three bugs show up in real scripts: `AA` comes back as `53`, a loop over `ZZ` misses a column, and an off-by-one appears only for columns after `Z`. That is not a coincidence of careless code. It is what happens when a bijective numeral system is treated as an ordinary base-26 one.
+
+## What shipped
+
+- **Bidirectional conversion in one batch.** Paste `A`, `AB`, `XFD`, `28`, `16384`, `AB12`, `$C$5`, or `A:E` in any mix and every token comes back as letters, a 1-based column number, and a 0-based index.
+- **Ranges keep both ends.** `A:E` reports A, E, and a count of five columns instead of silently expanding into five rows or dropping the end.
+- **Errors point at the token.** A malformed entry is reported with its line and character position, so a list of 400 references does not need a manual diff. Nothing is generated until every token parses.
+- **Two outputs, one purpose.** A tab-separated table pastes straight into a spreadsheet as columns; JSON keeps `number` and `index` side by side for scripts. The JSON can be sent to the [JSON Formatter](/tools/json-formatter/) for inspection.
+- **The sheet limit is stated, not guessed.** Excel stops at XFD (16,384 columns). Values past that but up to ZZZ (18,278) are valid base-26 math and are marked as outside the sheet, because Google Sheets really does allow 18,278 columns.
+
+## One lesson: the reverse loop is where every implementation breaks
+
+The forward direction is easy to get right. Multiply by 26 and add `charCode - 64`:
+
+```js
+let n = 0;
+for (const ch of "AB") n = n * 26 + (ch.charCodeAt(0) - 64); // 28
+```
+
+The reverse direction is where my first draft broke, and the failure is quiet. A plain base-26 conversion takes `n % 26`, writes `A` for 0, and divides. With that form, 26 returns `A` instead of `Z` and 52 returns `AZ` instead of `AZ`… until you check 702, which lands on `ZZ` only by luck of the wrong branch. The correct form subtracts 1 before both the modulo and the division, because the digits run 1 to 26, not 0 to 25:
+
+```js
+let n = 28;
+let out = "";
+while (n > 0) {
+  const digit = (n - 1) % 26;      // 0..25
+  out = String.fromCharCode(65 + digit) + out;
+  n = Math.floor((n - 1) / 26);
+}
+// "AB"
+```
+
+Without the `- 1`, one digit in 26 is wrong, so about 4% of all columns convert incorrectly. That rate is high enough to hit real data and low enough to pass a manual spot check on `A`, `B`, and `AB`.
+
+What caught it was not a better example; it was a property test. The suite now converts every column from 1 to 18,278 and asserts that `lettersToNumber(numberToLetters(n)) === n` for all of them. A round trip over the entire input space takes under a second and fails loudly on exactly the class of bug that a handful of examples hides. For a pure function with a small finite domain, that test is cheaper to write than three edge-case examples and far more convincing.
+
+The second, smaller lesson: accepting four letters was worse than rejecting them. `AAAA` has a correct base-26 answer (18,279) that no sheet can address, so the converter accepts it as math, labels it outside the grid, and refuses to pretend it is a cell reference.
+
+## Verification
+
+Twelve unit tests cover the landmark columns, the full 1–18,278 round trip, mixed batches, ranges in both directions, `$` anchors, lowercase input, column 0, four-letter labels, values past ZZZ, line and character reporting, empty input, the 2,000-reference batch ceiling, and deterministic JSON. The page is checked at 1440×900 and 375×812 for overflow, and the SEO gate verifies the per-tool privacy badge, both JSON-LD blocks, and trailing-slash links.
+
+## Progress
+
+18 of 100 tools shipped, each paired with a build log.
+
+Three guides shipped with it: [how bijective base-26 numbering works](/blog/excel-column-letter-to-number-algorithm/), [mapping Sheets columns to 0-based indexes in Apps Script](/blog/google-sheets-column-letter-to-index-apps-script/), and [an off-by-one field guide for openpyxl and pandas](/blog/openpyxl-pandas-column-index-off-by-one/).

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { type Page, expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 async function waitForHydration(page: Page) {
   await page.waitForFunction(() => document.querySelector("astro-island[ssr]") === null);

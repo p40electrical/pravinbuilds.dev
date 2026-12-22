@@ -1,0 +1,199 @@
+---
+title: "How Excel Base-26 Column Numbering Works (And Why It Has No Zero)"
+description: "Excel columns are bijective base-26: A is 1, Z is 26, AA is 27. Learn the exact formula, the reverse loop that stops the off-by-one, and the 3-letter limit."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["excel-column-index", "csv-to-sql-insert", "json-formatter"]
+tags: ["excel", "spreadsheets", "algorithms", "base-26"]
+howToSteps:
+  - "Write the letters as numbers 1–26 (A = 1, Z = 26) and multiply each by 26 for every position to its right."
+  - "Add the values: AB becomes 1 × 26 + 2 = 28."
+  - "To go back, subtract 1 from the column number before taking the remainder, then repeat on the quotient."
+  - "Check the result against the 3-letter ceiling: XFD is 16,384 in Excel and ZZZ is 18,278 in Google Sheets."
+faqs:
+  - question: "Is Excel column numbering just base-26?"
+    answer: "No, and the difference is the whole problem. Ordinary base-26 uses digits 0–25, so it needs a symbol for zero and AA would equal 0 × 26 + 0. Excel uses the digits 1–26 with no zero, which is a bijective base-26 system: A = 1, Z = 26, AA = 27. Every numeral is one higher than the plain base-26 reading would be, and the reverse conversion must subtract 1 before taking the remainder."
+  - question: "How do I convert a column number to letters in JavaScript?"
+    answer: "Loop while the number is above zero: take (n - 1) % 26 as the letter index, prepend String.fromCharCode(65 + index), then set n to Math.floor((n - 1) / 26). The -1 in both places is required. Without it, multiples of 26 return the wrong letter, so column 702 (ZZ) and column 26 (Z) break while small examples still look correct."
+  - question: "Why does Excel stop at XFD?"
+    answer: "A worksheet has 16,384 columns, and XFD is the last one: 24 × 676 + 6 × 26 + 4 = 16,384. Three letters are enough to express up to ZZZ = 18,278, so the letter format is not the limit; the sheet size is. Google Sheets uses the full three-letter space with 18,278 columns, which is why a value like XFE is valid math but not an Excel cell address."
+  - question: "What is the column number of AB12?"
+    answer: "AB12 is column AB, so its 1-based number is 28 and its 0-based index is 27. The digits are the row, not part of the column, and a leading $ only marks an absolute reference: $AB$12, AB$12, and $AB12 all point at column 28 in row 12."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+Excel columns are letters, array indexes are numbers, and the conversion between them is a source of quiet bugs in every spreadsheet automation script I have reviewed. The rules fit in two loops, but both loops have a trap.
+
+> Excel column letters are bijective base-26: there is no zero digit, so A is 1, Z is 26, AA is 27, and XFD is 16,384. Convert with `n = n * 26 + (letter − 64)`, and convert back by subtracting 1 before each remainder. The [Excel Column Letter to Number Converter](/tools/excel-column-index/) runs this in your browser tab and shows the 1-based number next to the 0-based index.
+
+<ToolCallout slug="excel-column-index" />
+
+## Why the numbering is not plain base-26
+
+In base 10, the digit `0` exists, so `10` means one ten and zero units. In Excel's column system, the digit `0` does not exist: the smallest digit is `A`, and it means 1, not 0.
+
+That single missing digit changes everything:
+
+| Letters | Value | What plain base-26 would give |
+| --- | --- | --- |
+| A | 1 | 0 |
+| Z | 26 | 25 |
+| AA | 27 | 0 (with no zero symbol, undefined) |
+| AZ | 52 | 25 (A reads as 0, Z as 25) |
+| BA | 53 | 26 |
+| ZZ | 702 | 675 |
+| AAA | 703 | 0 |
+
+The system is called **bijective base-26** because the mapping from numerals to values is a bijection: every positive integer has exactly one representation, and every well-formed numeral maps to exactly one integer. Base-26 needs a zero digit and cannot represent zero in a single symbol; bijective base-26 does not need one and cannot represent zero at all. That is why `0` is an error rather than column `A` in a converter that respects the format.
+
+## The forward formula
+
+Read each letter as a value from 1 to 26 and treat it as a positional digit:
+
+```text
+value("AB") = (1 × 26) + 2 = 28
+value("XFD") = (24 × 26²) + (6 × 26) + 4 = 16,224 + 156 + 4 = 16,384
+```
+
+The same thing as code, without regex and without a library:
+
+```js
+function columnToNumber(label) {
+  let value = 0;
+  for (const character of label.toUpperCase()) {
+    const code = character.charCodeAt(0);
+    if (code < 65 || code > 90) throw new Error(`Not a column letter: ${character}`);
+    value = value * 26 + (code - 64);
+  }
+  return value;
+}
+```
+
+```python
+def column_to_number(label: str) -> int:
+    value = 0
+    for character in label.upper():
+        if not "A" <= character <= "Z":
+            raise ValueError(f"Not a column letter: {character}")
+        value = value * 26 + (ord(character) - 64)
+    return value
+```
+
+This direction is hard to get wrong. It runs in time proportional to the label length, which is at most three, so it is effectively constant.
+
+## The reverse loop and the off-by-one
+
+Going from a number back to letters is where implementations break. The naive version reads like plain base-26:
+
+```js
+// Wrong for every multiple of 26
+while (n > 0) {
+  out = String.fromCharCode(65 + (n % 26)) + out;
+  n = Math.floor(n / 26);
+}
+```
+
+With `n = 26`, `26 % 26` is 0, so the code writes `A` and divides to 1, then writes `B` — `AB` instead of `Z`. With `n = 52` it produces `BA` instead of `AZ`. Small examples such as `n = 1` and `n = 27` pass, which is how the bug reaches production.
+
+The fix is to remove the zero digit before doing positional arithmetic:
+
+```js
+function numberToColumn(n) {
+  if (!Number.isInteger(n) || n < 1) throw new Error("Column numbers start at 1");
+  let out = "";
+  while (n > 0) {
+    const index = (n - 1) % 26;          // 0..25
+    out = String.fromCharCode(65 + index) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+```
+
+```python
+def number_to_column(n: int) -> str:
+    if n < 1:
+        raise ValueError("Column numbers start at 1")
+    out = ""
+    while n > 0:
+        n, remainder = divmod(n - 1, 26)
+        out = chr(65 + remainder) + out
+    return out
+```
+
+`divmod(n - 1, 26)` in Python does the subtraction, the quotient, and the remainder in one step, which is why the Python version tends to be correct more often than the JavaScript one.
+
+## The 3-letter ceiling, and why two limits exist
+
+Three letters cover the full space:
+
+```text
+ZZZ = 26 × 676 + 26 × 26 + 26 = 18,278
+```
+
+Excel stops well before that. Its last column is XFD, 16,384, because the worksheet is 16,384 columns wide and 1,048,576 rows tall. Google Sheets goes further and allows 18,278 columns, so `ZZZ` is a real cell there. That means the answer to "is this a valid column?" depends on the target, not on the arithmetic:
+
+| Limit | Column count | Last column | Where it applies |
+| --- | --- | --- | --- |
+| Excel worksheet | 16,384 | XFD | `.xlsx`, `.xls`, Excel formulas |
+| Google Sheets | 18,278 | ZZZ | Sheets grids, Apps Script |
+| Bijective base-26 math | 18,278 with 3 letters | ZZZ | Anything beyond needs 4 letters |
+
+A converter that silently accepts `XFE` as a column and returns `16,385` is correct about the math and wrong about the sheet. The useful behavior is to convert it and label it as outside the grid, which is what the [converter](/tools/excel-column-index/) does.
+
+## Three edge cases that change the answer
+
+### 1. Digits in a token are the row, not the column
+
+`AB12` is column 28 in row 12. A parser that strips trailing digits and then validates only the remainder will accept `AB1C`, because it never checks that the digits were at the end. Match the whole token against a real pattern, and validate the row too: `A0` is invalid because row 0 does not exist.
+
+### 2. Dollar signs mark anchoring, not a different column
+
+`$AB$12`, `AB$12`, `$AB12`, and `AB12` all point at column 28. The `$` controls what happens when a formula is copied. Dropping the anchor during conversion is fine as long as you keep the row number and the column letters.
+
+### 3. Ranges have two columns
+
+`A:E` is five columns, `AA:AZ` is 26, and `E:A` is the same set as `A:E` because Excel normalizes a range to its top-left and bottom-right corners. A converter that reports only the first column of a range will undercount whenever a script sizes a loop from it.
+
+## Checking a conversion without a script
+
+A short table of landmarks catches most wrong implementations at a glance:
+
+| Letters | 1-based number | 0-based index |
+| --- | --- | --- |
+| A | 1 | 0 |
+| B | 2 | 1 |
+| Z | 26 | 25 |
+| AA | 27 | 26 |
+| AB | 28 | 27 |
+| AZ | 52 | 51 |
+| BA | 53 | 52 |
+| ZZ | 702 | 701 |
+| AAA | 703 | 702 |
+| XFD | 16,384 | 16,383 |
+
+If `Z` returns 25 or `AA` returns 26, the implementation is reading digits as 0–25 and every multiple of 26 is wrong.
+
+## Frequently asked questions
+
+### Is Excel column numbering just base-26?
+
+No, and the difference is the whole problem. Ordinary base-26 uses digits 0–25, so it needs a symbol for zero and AA would equal 0 × 26 + 0. Excel uses the digits 1–26 with no zero, which is a bijective base-26 system: A = 1, Z = 26, AA = 27. Every numeral is one higher than the plain base-26 reading would be, and the reverse conversion must subtract 1 before taking the remainder.
+
+### How do I convert a column number to letters in JavaScript?
+
+Loop while the number is above zero: take `(n - 1) % 26` as the letter index, prepend `String.fromCharCode(65 + index)`, then set `n` to `Math.floor((n - 1) / 26)`. The `-1` in both places is required. Without it, multiples of 26 return the wrong letter, so column 702 (ZZ) and column 26 (Z) break while small examples still look correct.
+
+### Why does Excel stop at XFD?
+
+A worksheet has 16,384 columns, and XFD is the last one: 24 × 676 + 6 × 26 + 4 = 16,384. Three letters are enough to express up to ZZZ = 18,278, so the letter format is not the limit; the sheet size is. Google Sheets uses the full three-letter space with 18,278 columns, which is why a value like XFE is valid math but not an Excel cell address.
+
+### What is the column number of AB12?
+
+AB12 is column AB, so its 1-based number is 28 and its 0-based index is 27. The digits are the row, not part of the column, and a leading `$` only marks an absolute reference: `$AB$12`, `AB$12`, and `$AB12` all point at column 28 in row 12.
+
+## Next steps
+
+The index base is where the next bug lives. [Mapping Google Sheets columns to 0-based indexes in Apps Script](/blog/google-sheets-column-letter-to-index-apps-script/) covers the `getRange` rules, and [the off-by-one field guide for openpyxl and pandas](/blog/openpyxl-pandas-column-index-off-by-one/) compares every library's base in one table. When the column list comes from a spreadsheet export, the [CSV to SQL INSERT generator](/tools/csv-to-sql-insert/) handles the next step.

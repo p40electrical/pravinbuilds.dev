@@ -1,0 +1,40 @@
+---
+title: "Build HTML Benchmark & Diff Reports for PRs"
+description: "Ship log: a browser builder for self-contained HTML benchmark and unified diff reports that publish as GitHub pull request artifacts."
+pubDate: 2026-12-17
+author: ananya-iyer
+relatedTools: ["github-pr-artifacts-report-builder", "json-api-diff-ignore-keys", "har-to-curl"]
+---
+
+The HTML benchmark and diff report builder is live: [Build HTML Benchmark & Diff Reports for PRs](/tools/github-pr-artifacts-report-builder/).
+
+GitHub shipped Pull Request Artifacts in public preview on December 15, 2026. A PR can now carry Markdown or self-contained HTML files on its Artifacts tab, tied to a commit. The seed was simple: let a developer turn benchmark results and a unified diff into one HTML artifact and print the publish commands. The hard parts were not the table or the diff viewer. They were untrusted input, GitHub's artifact identifier rules, and making the share link safe.
+
+## What shipped
+
+The builder is a two-column workspace that renders a complete HTML file in your browser.
+
+- **Benchmark classification.** JSON runs (array or `runs` object) or a CSV/TSV header row produce a table with baseline, head, delta percent, and a regression, improvement, unchanged, new, removed, or no-data status. The threshold is configurable, and `higherIsBetter` flips the direction.
+- **Unified diff parsing.** A state machine reads multi-file git diffs and plain `diff -u` output, including added, deleted, renamed, and binary files. Line numbers come from the hunk counts, so a hunk with too many or too few lines is caught instead of silently shifting numbers.
+- **Self-contained HTML output.** Inline CSS, one static inline script, no external requests. The report has a metric filter, a file path filter, a hide-context toggle, and a theme cycle. The sample report is 14,926 bytes.
+- **Publish commands.** The output includes the `gh pr-artifact` CLI command and a `jq` plus `curl` REST command, with an optional commit SHA and URL-encoded file name.
+- **Settings-only share links.** The URL hash keeps the report settings and never the benchmark values or diff text.
+- **MCP and API ready.** The same logic powers a `github_pr_artifacts_report_builder` MCP adapter with a 128 KB input cap, and large inputs render in a Web Worker.
+
+## The lesson: a report generator that escapes once will still leak script tags
+
+The report embeds benchmark names, units, file paths, hunk headers, and every diff line. All of that is attacker-controlled when the diff comes from an external contributor. My first structure put the report data in a JSON script tag and had the inline script read it. That looked clean until I thought about a diff line containing a closing script tag. JSON escaping does not stop the HTML parser from ending the script block at that tag.
+
+The fix was to stop sending data through the script at all. The renderer now writes all values as escaped HTML text and attributes, and the inline script is a fixed string that only reads `data-*` attributes and text content. A test feeds a title with an image tag, a metric name with a script tag, and a diff line containing a closing script tag, then asserts that the output contains exactly one script element and no raw payload. Escaping is not a step you add at the end. It decides where data is allowed to live.
+
+The second lesson came from GitHub's identifier rules. A file name can pass a naive check and still get a 422: digits only is rejected, and the limit is 231 characters for the full identifier, so the base name must stay at 226 or less once `.html` is added. Validating with the same rules GitHub uses means the generated publish command works on the first try. The same thinking shaped the share link: the settings are safe to put in a URL hash, and the benchmark and diff data are not, so the hash carries only the settings.
+
+## Verification
+
+I checked the tool with Biome, `pnpm typecheck`, Vitest logic and MCP tests (16 tests), a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the output was non-empty with no console errors. I did not visually inspect the rendered report in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+A companion guide shipped with this tool: [GitHub Pull Request Artifacts Are Here: How to Attach Interactive HTML Benchmark & Diff Reports to Any PR](/blog/github-pr-artifacts-html-benchmark-diff-reports/).

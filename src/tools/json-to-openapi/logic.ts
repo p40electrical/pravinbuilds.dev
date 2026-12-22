@@ -31,7 +31,7 @@ const FORMAT_CHECKS: Array<[string, RegExp]> = [
 ];
 
 function hasOwn(target: object, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(target, key);
+  return Object.hasOwn(target, key);
 }
 
 function categoryOf(value: unknown): Category {

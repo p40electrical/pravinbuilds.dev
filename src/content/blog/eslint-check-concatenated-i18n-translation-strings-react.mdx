@@ -1,0 +1,149 @@
+---
+title: "Stop Concatenating Translated Strings in React: A Lightweight Linter to Catch Broken i18n Before Launch"
+description: "Find concatenated i18n strings in React: joined t() calls, mixed template literals, split Trans siblings, and dynamic keys, with line numbers and ESLint rules."
+pubDate: 2026-12-18
+author: ananya-iyer
+relatedTools: ["i18n-concat-linter", "json-formatter", "json-to-zod"]
+tags: ["i18n", "react", "eslint", "localization", "typescript"]
+howToSteps:
+  - "Paste a React, JSX, or TSX file into the React i18n Concatenation Linter, or click Load Example."
+  - "Read the Findings tab and jump to each flagged line for a joined t() call, mixed template literal, split <Trans> fragment, or dynamic key."
+  - "Replace each concatenation with one translation key that takes interpolation values, such as t('cart.greeting', { name })."
+  - "Copy the JSON report for a ticket or review comment, and the ESLint config tab for a CI check."
+  - "Re-run the linter until the findings count is zero, then confirm your translation JSON files have the new keys."
+faqs:
+  - question: "Why is concatenating translated strings a bug in React apps?"
+    answer: "Fragments lock English word order and punctuation into code. Languages such as Japanese, Korean, and German reorder subject, object, and verb or change case endings around an inserted value, so 'Hello, ' + name + '!' cannot read correctly everywhere. One key with a placeholder lets each locale reorder the sentence."
+  - question: "Which React i18n patterns does the linter detect?"
+    answer: "It flags translated calls joined with +, template literals that mix t() with static text or other fragments, adjacent JSX fragments such as <Trans>Hello</Trans> and <Trans>World</Trans>, <Trans> children that use + or nested t(), and translation keys built with + or dynamic template literals. It understands t(), i18n.t(), translate(), $t(), and <Trans>."
+  - question: "Is this a full JavaScript parser, and how does it compare with i18next-cli lint?"
+    answer: "It is a browser-based pattern scanner that masks comments and strings before matching translation calls and JSX siblings. It is instant and needs no install, but it is not a full TypeScript AST. i18next-cli lint also reports concatenation through lint.checkConcatenation and checks interpolation parameters across a project, so use both: this tool for quick checks, i18next-cli lint or ESLint in CI."
+  - question: "How do I add a concatenation check to ESLint in CI?"
+    answer: "Open the ESLint config tab and copy the flat-config block with no-restricted-syntax selectors for BinaryExpression, TemplateLiteral, and dynamic keys. It catches call-level concatenation without a custom plugin. Pair it with i18next-cli lint or an AST rule if you also want JSX sibling fragments enforced in CI."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Translation bugs from string concatenation rarely fail tests. `t("cart.greeting") + ", " + name` renders a perfectly readable English sentence, passes review, and ships. The defect only shows up when the app runs in a language where the name belongs at the start of the sentence, or where a preposition changes with the inserted noun.
+
+> Concatenating translated strings in React breaks word order, grammar, and punctuation in languages that reorder sentences. This lightweight linter scans JSX and TSX for joined t() calls, mixed template literals, split `<Trans>` fragments, and dynamic keys, entirely in your browser, and returns line-numbered findings plus an ESLint config before launch.
+
+<ToolCallout slug="i18n-concat-linter" />
+
+## Why string concatenation breaks localization
+
+The usual example is word order. In English the greeting fragment `"Hello, "` comes before the name. In Japanese, the name plus a particle usually comes first (`田中さん、こんにちは`). No arrangement of two translated fragments can produce both orders, because the code decides the sequence before the translator sees it.
+
+Punctuation and spacing fail in subtler ways:
+
+- French puts a narrow no-break space before `!`, `?`, and `:`. A hardcoded `"!"` appended in code never matches the locale's punctuation rules.
+- Japanese and Chinese do not use spaces between words. Joining fragments with `" "` leaves visible gaps.
+- German and Slavic languages change articles, adjectives, and case endings based on the inserted noun's gender or role. A fragment cannot know which form to take.
+
+The fix is not cleverer concatenation. It is one complete message per meaning, with named placeholders that the translation runtime fills in.
+
+```tsx
+// Breaks in languages that reorder the sentence
+const greeting = t("cart.greeting") + ", " + name + "!";
+
+// One message per locale; translators control order and punctuation
+const greeting = t("cart.greeting", { name });
+
+// en:  "Hello, {{name}}!"
+// ja:  "{{name}}さん、こんにちは！"
+// fr:  "Bonjour {{name}} !"
+```
+
+## What the linter checks
+
+The [React i18n Concatenation Linter](/tools/i18n-concat-linter/) is a local, pattern-based scanner for React, JSX, and TSX source. It masks comments and string literals first, so code inside a comment or a literal is not misread as a call. Then it checks five rules and reports the line and column of every hit.
+
+| Rule | Flags | Example |
+| --- | --- | --- |
+| `concat-plus` | A translated call joined with `+` | `t("cart.greeting") + ", " + name` |
+| `template-literal-concat` | A template literal mixing `t()` with static text or another call | `` `${t("items")}: ${count}` `` |
+| `jsx-fragment-siblings` | A `<Trans>` block split into adjacent fragments | `<Trans>Hello</Trans> and <Trans>World</Trans>` |
+| `trans-concat` | `<Trans>` children that nest `t()` or use `+` | `<Trans>{t("nested")}</Trans>` |
+| `dynamic-key-concat` | A translation key built with `+` or a dynamic template literal | `t("status." + status)` or `` t(`errors.${code}`) `` |
+
+It recognizes `t()`, `i18n.t()`, `translate()`, `$t()`, and `<Trans>` from react-i18next. Safe patterns are left alone: `t("cart.items_count", { count })`, `aria-label={t("save")}`, `<Trans>Hello {{ name }}</Trans>`, and `<p>{t("title")}</p>` all pass. Lines containing `eslint-disable` or `i18n-concat-ignore` are skipped, so a deliberate exception stays visible in review.
+
+## Comparison: which check fits where
+
+| Capability | Browser i18n Concatenation Linter | i18next-cli lint | eslint-plugin-i18next | Manual review |
+| --- | --- | --- | --- | --- |
+| Install required | No | Yes | Yes | No |
+| Reports `t() +` concatenation | Yes, line and column | Yes (`lint.checkConcatenation`) | Not its focus (`no-literal-string`) | Depends on reviewer |
+| Split JSX and `<Trans>` siblings | Yes | Yes | No | Easy to miss |
+| Dynamic key construction | Yes | Partial, depends on extraction | No | Easy to miss |
+| Checks interpolation parameters or missing keys | No | Yes | No | No |
+| Exports JSON diagnostics and ESLint config | Yes | Yes, as build output | Yes, as lint output | No |
+| Runs in browser on one pasted file | Yes | No, project-wide CLI | No, project-wide ESLint | N/A |
+
+Use the browser linter for a quick check of a pasted file, a shareable report, or a review comment. Use i18next-cli lint or ESLint in CI to protect the whole repository. Neither replaces the other: the browser scanner is not a full TypeScript AST, so it deliberately skips type information and variable resolution.
+
+## Three edge cases that slip past tests
+
+### 1. Gender and case agreement in German and Slavic languages
+
+```tsx
+// Bad: adjective and article are fixed in code; only the noun changes
+const label = t("choose") + " " + t(nounKey);
+```
+
+If `nounKey` resolves to a masculine, feminine, or neuter noun, the article and adjective ending must change too. Put the whole phrase in one key with a placeholder, for example `t("choose_item", { item: itemName })`, or choose between separate complete message keys.
+
+### 2. Punctuation around inserted values
+
+```tsx
+// Bad: the colon and space are hardcoded
+const summary = `${t("cart.items")}: ${count}`;
+```
+
+Some locales space a colon differently or use a full-width colon. Keep punctuation inside the translation: `t("cart.items_summary", { count })` with `"Items: {{count}}"` in English and the right form in each locale.
+
+### 3. Dynamic keys and plural categories
+
+```tsx
+// Bad for translators and for RTL layouts: status is glued onto a prefix
+const label = t("status." + status);
+```
+
+Dynamic keys hide the full key set from extractors, and building keys with variables can produce a missing-key fallback at runtime. Prefer explicit keys or a lookup map:
+
+```ts
+const STATUS_KEYS = {
+  pending: "status.pending",
+  shipped: "status.shipped",
+  delivered: "status.delivered",
+} as const;
+
+const label = t(STATUS_KEYS[status]);
+```
+
+For counts, use the library's plural support (`t("cart.items_count", { count })`) rather than appending a suffix such as `" items"`, because languages have one, two, few, many, or other plural forms.
+
+## Put the check into your workflow
+
+1. Paste a component into the [React i18n Concatenation Linter](/tools/i18n-concat-linter/) or click Load Example to see all five rules in one file.
+2. Fix each finding by moving the full sentence into a key with named placeholders.
+3. Copy the JSON report into a pull request comment or ticket if a teammate needs the exact lines. Paste it into the [JSON Formatter & Validator](/tools/json-formatter/) when you want sorted, indented output.
+4. Copy the ESLint config tab into `eslint.config.js` so call-level concatenation fails lint in CI. The config uses `no-restricted-syntax` selectors for `+`, mixed template literals, and dynamic keys, so no custom plugin is needed.
+5. Add `lint.checkConcatenation` in i18next-cli if you already extract translation keys there; it extends the same guard to JSX siblings and project-wide parameter checks.
+
+## Frequently asked questions
+
+### Why is concatenating translated strings a bug in React apps?
+
+Fragments lock English word order and punctuation into code. Languages such as Japanese, Korean, and German reorder subject, object, and verb or change case endings around an inserted value, so `"Hello, " + name + "!"` cannot read correctly everywhere. One key with a placeholder lets each locale reorder the sentence.
+
+### Which React i18n patterns does the linter detect?
+
+It flags translated calls joined with `+`, template literals that mix `t()` with static text or other fragments, adjacent JSX fragments such as `<Trans>Hello</Trans>` and `<Trans>World</Trans>`, `<Trans>` children that use `+` or nested `t()`, and translation keys built with `+` or dynamic template literals. It understands `t()`, `i18n.t()`, `translate()`, `$t()`, and `<Trans>`.
+
+### Is this a full JavaScript parser, and how does it compare with i18next-cli lint?
+
+It is a browser-based pattern scanner that masks comments and strings before matching translation calls and JSX siblings. It is instant and needs no install, but it is not a full TypeScript AST. i18next-cli lint also reports concatenation through `lint.checkConcatenation` and checks interpolation parameters across a project, so use both: this tool for quick checks, and i18next-cli lint or ESLint in CI.
+
+### How do I add a concatenation check to ESLint in CI?
+
+Open the ESLint config tab and copy the flat-config block with `no-restricted-syntax` selectors for `BinaryExpression`, `TemplateLiteral`, and dynamic keys. It catches call-level concatenation without a custom plugin. Pair it with i18next-cli lint or an AST rule if you also want JSX sibling fragments enforced in CI.

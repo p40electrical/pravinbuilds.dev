@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_OUTPUT_ROWS, SAMPLE_INPUT, flattenJsonToCsv, parseJsonRecords } from "./logic";
+import { flattenJsonToCsv, MAX_OUTPUT_ROWS, parseJsonRecords, SAMPLE_INPUT } from "./logic";
 
 describe("nested-json-to-csv logic", () => {
   it("flattens the sample wrapper export, explodes line items, and unions columns", () => {
