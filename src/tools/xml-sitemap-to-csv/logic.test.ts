@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_OPTIONS, SAMPLE_INPUT, type SitemapOptions, parseSitemapToCsv } from "./logic";
+import { DEFAULT_OPTIONS, parseSitemapToCsv, SAMPLE_INPUT, type SitemapOptions } from "./logic";
 
 const NOW = new Date("2026-12-13T12:00:00Z");
 

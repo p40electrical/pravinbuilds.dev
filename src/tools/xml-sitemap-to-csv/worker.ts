@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { type SitemapOptions, type SitemapResult, parseSitemapToCsv } from "./logic";
+import { parseSitemapToCsv, type SitemapOptions, type SitemapResult } from "./logic";
 
 export interface SitemapWorkerRequest {
   id: number;

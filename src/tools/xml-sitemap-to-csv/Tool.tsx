@@ -1,5 +1,3 @@
-import { ToolWorkspace } from "@/components/ToolWorkspace";
-import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,13 +9,15 @@ import {
   Upload,
 } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ToolWorkspace } from "@/components/ToolWorkspace";
+import { consumeChainedInput, decodeStateFromHash, encodeStateToHash } from "@/lib/share-state";
 import {
   DEFAULT_OPTIONS,
   MAX_INPUT_BYTES,
+  parseSitemapToCsv,
   SAMPLE_INPUT,
   type SitemapOptions,
   type SitemapResult,
-  parseSitemapToCsv,
 } from "./logic";
 import { meta } from "./meta";
 import type { SitemapWorkerResponse } from "./worker";
@@ -86,6 +86,25 @@ export default function Tool() {
   const issues = result?.issues ?? [];
   const childSitemaps = result?.childSitemaps ?? [];
   const sections = result?.sections ?? [];
+
+  const keyedChildSitemaps = useMemo(() => {
+    const seen = new Map<string, number>();
+    return childSitemaps.map((child) => {
+      const occurrence = (seen.get(child.loc) ?? 0) + 1;
+      seen.set(child.loc, occurrence);
+      return { child, key: `${child.loc}#${occurrence}` };
+    });
+  }, [childSitemaps]);
+
+  const keyedIssues = useMemo(() => {
+    const seen = new Map<string, number>();
+    return issues.slice(0, 5).map((issue) => {
+      const base = `${issue.line ?? ""}:${issue.column ?? ""}:${issue.source ?? ""}:${issue.message}`;
+      const occurrence = (seen.get(base) ?? 0) + 1;
+      seen.set(base, occurrence);
+      return { issue, key: `${base}#${occurrence}` };
+    });
+  }, [issues]);
 
   const applyResult = useCallback((next: SitemapResult) => {
     setResult(next);
@@ -534,8 +553,8 @@ export default function Tool() {
                 : "Open the missing child .xml files together with the index to merge their page URLs."}
             </p>
             <ul className="mt-2 max-h-40 space-y-1 overflow-auto pr-1">
-              {childSitemaps.map((child, index) => (
-                <li key={`${child.loc}-${index}`} className="flex min-w-0 items-start gap-2">
+              {keyedChildSitemaps.map(({ child, key }) => (
+                <li key={key} className="flex min-w-0 items-start gap-2">
                   {child.loaded ? (
                     <CheckCircle2
                       size={14}
@@ -579,8 +598,8 @@ export default function Tool() {
               Issues to review
             </div>
             <ul className="mt-1 max-h-32 space-y-1 overflow-auto text-[11px] leading-relaxed text-ink-muted">
-              {issues.slice(0, 5).map((issue, index) => (
-                <li key={`${issue.message}-${index}`} className="break-words">
+              {keyedIssues.map(({ issue, key }) => (
+                <li key={key} className="break-words">
                   {issue.line ? <span className="font-mono">Line {issue.line}: </span> : null}
                   {issue.message}
                 </li>
