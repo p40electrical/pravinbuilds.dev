@@ -1,0 +1,145 @@
+---
+title: "Search Console generativeAi Scope: Export High-Impression, Low-CTR AI Pages"
+description: "Query the Search Console API with scope=generativeAi in Python, enforce the May 18, 2026 floor, and export low-CTR AI pages with an offline --demo CLI."
+pubDate: 2026-12-21
+author: aarav-mehta
+relatedTools: ["gsc-generative-ai-audit-cli", "dark-traffic-link-builder", "json-formatter"]
+tags: ["google-search-console", "generative-ai", "ai-overviews", "python-cli", "seo-engineering"]
+howToSteps:
+  - "Enable the Google Search Console API in your Google Cloud project and grant your service account read-only access to the target property."
+  - "Configure your property URL, date range (on or after May 18, 2026), search type, dimensions, and low-CTR thresholds in the GSC generativeAi Audit CLI generator."
+  - "Download gsc_genai_audit.py and run python3 gsc_genai_audit.py --demo to verify CSV and JSON exports offline with zero third-party packages."
+  - "Install google-api-python-client and google-auth, then run the script live with --credentials service-account.json and --compare-overall."
+  - "Prioritize exported URLs with high AI impressions, low CTR, and high AI impression share for content structure, snippet, and citation updates."
+faqs:
+  - question: "What is the earliest date available for scope=generativeAi in the Search Console API?"
+    answer: "Historical data for the generativeAi scope starts on May 18, 2026. Queries that request earlier dates should clamp startDate to 2026-05-18 (or fail validation explicitly) so blank pre-floor days are not averaged in as zero impressions."
+  - question: "Why can I not group by query or read average position with scope=generativeAi?"
+    answer: "Google mirrors the Search Console UI report limits in the Search Analytics API. When scope is set to generativeAi, individual query breakdowns are excluded and average position is omitted. Supported dimensions are page, country, device, and date, returning clicks, impressions, and ctr."
+  - question: "How do I avoid double-counting when comparing overall and generativeAi Search Console data?"
+    answer: "The default scope=overall already includes generative AI features such as AI Overviews, AI Mode, and generative AI in Discover. Never sum overall and generativeAi totals together. Fetch both scopes side by side with identical dates and filters and divide ai_impressions by overall_impressions to compute AI share."
+  - question: "Do I need Google Analytics 4 API libraries to query scope=generativeAi?"
+    answer: "No. Search Console data comes from the Search Console API (discovery name searchconsole, version v1) using google-api-python-client and google-auth with the webmasters.readonly OAuth scope. The Google Analytics Data API (GA4) uses a separate library and property ID if you later join AI search landing pages to conversion sessions."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Google's Search Console API now accepts `"scope": "generativeAi"` on `searchanalytics.query` to isolate clicks, impressions, and CTR from AI Overviews, AI Mode, and generative AI in Discover. The [GSC generativeAi Audit CLI](/tools/gsc-generative-ai-audit-cli/) runs locally in your browser to validate dates and dimensions, generate a single-file `gsc_genai_audit.py` script with an offline `--demo` mode, and filter pasted JSON exports. Use it whenever you need reproducible low-CTR AI page audits without tripping API edge cases.
+
+<ToolCallout slug="gsc-generative-ai-audit-cli" />
+
+Google documented the `scope` parameter in the [Search Console Search Analytics query reference](https://developers.google.com/webmaster-tools/v1/searchanalytics/query) and announced generative AI API access on the [Google Search Central Blog](https://developers.google.com/search/blog). Because `scope` is optional and defaults to `"overall"`, existing reporting pipelines keep running without modification—which also makes it easy to introduce silent double-counting or misleading averages when teams bolt AI reporting onto old scripts.
+
+## How does `scope="generativeAi"` differ from `scope="overall"`?
+
+`scope="generativeAi"` restricts metrics to generative AI search surfaces only, while `scope="overall"` combines traditional search results with those same generative AI surfaces. That single overlap rule dictates every join, chart, and export you build.
+
+| Behavior | `scope="overall"` (default) | `scope="generativeAi"` |
+| --- | --- | --- |
+| What is counted | Standard results plus generative AI features | Generative AI features only (AI Overviews, AI Mode, Discover GenAI) |
+| Supported `type` values | `web`, `image`, `video`, `news`, `discover`, `googleNews` | `web`, `webMultimodal`, `discover` |
+| Returned metrics | `clicks`, `impressions`, `ctr`, `position` | `clicks`, `impressions`, `ctr` (`position` omitted) |
+| Query breakdown (`dimensions: ["query"]`) | Supported | Excluded (not returned / invalid) |
+| Useful grouping dimensions | `query`, `page`, `country`, `device`, `date`, `searchAppearance` | `page`, `country`, `device`, `date` |
+| Historical data floor | Standard ~16-month retention | Starts **May 18, 2026** |
+| Can totals be added together? | Already includes AI traffic | **No**—compute share as `ai / overall` instead |
+
+### Endpoint and request payload
+
+Every request hits the Search Analytics query endpoint with a `POST` body and the read-only OAuth scope `https://www.googleapis.com/auth/webmasters.readonly`:
+
+```http
+POST https://searchconsole.googleapis.com/webmasters/v3/sites/sc-domain%3Aexample.com/searchAnalytics/query
+Authorization: Bearer <access-token>
+Content-Type: application/json
+```
+
+```json
+{
+  "startDate": "2026-11-01",
+  "endDate": "2026-11-30",
+  "type": "web",
+  "scope": "generativeAi",
+  "dimensions": ["page", "device"],
+  "dataState": "final",
+  "aggregationType": "auto",
+  "rowLimit": 10000,
+  "startRow": 0
+}
+```
+
+## How do you set up the Google API client library (and keep GA4 separate)?
+
+You do not need the GA4 Data API SDK to pull `scope="generativeAi"` metrics, because Search Console exposes its own discovery service (`searchconsole`, `v1`). Teams often confuse Google Cloud API setup with GA4 library setup when building combined SEO dashboards, so here is the exact boundary:
+
+1. **Enable the right API in Google Cloud Console.** Open **APIs & Services → Library**, enable **Google Search Console API**, and create a service account (or OAuth desktop client). Only enable **Google Analytics Data API** if a downstream script joins landing pages with GA4 sessions or conversions.
+2. **Grant Search Console property access.** Service accounts are not automatically authorized by Cloud IAM alone. In Search Console under **Settings → Users and permissions**, add the service account email with **Restricted** (read-only) access on the domain property (`sc-domain:example.com`), URL-prefix property (`https://example.com/`), or linked platform property (`sc-creator-profile:<id>`).
+3. **Install the minimal Python packages for live mode.**
+
+```bash
+python3 -m pip install --upgrade google-api-python-client google-auth
+```
+
+4. **Test offline before handling credentials.** The generated `gsc_genai_audit.py` lazy-imports `googleapiclient` and `google.auth` inside `build_service()` only when `--demo` is absent, so `python3 gsc_genai_audit.py --demo` runs on pure Python 3.10+ stdlib.
+
+If you also want to attribute downstream clicks from standalone AI assistants (Claude Desktop, Perplexity, ChatGPT) that strip `Referer` headers and never show up in Search Console, pair this audit with the [AI Dark-Traffic Link Builder](/tools/dark-traffic-link-builder/) and the companion [GA4 and PostHog dark-traffic tracking guide](/blog/track-claude-perplexity-dark-traffic-google-analytics-posthog/).
+
+## What are the 3 most common edge cases when exporting AI-answered pages?
+
+Most broken `generativeAi` scripts fail silently rather than crashing, producing skewed CTR charts or HTTP 400 errors in cron jobs.
+
+### 1. Date ranges crossing the May 18, 2026 history floor
+
+Suppose a quarterly script pulls `2026-04-01` through `2026-06-30`. Because `generativeAi` history starts on **May 18, 2026**, the first 47 days contain no structured generative AI rows. Comparing that partial quarter to a full Q3 window—or dividing `ai_impressions` across 91 days of `overall` traffic—makes AI impression share look artificially low.
+
+The generated CLI offers two explicit modes:
+- `--clamp-floor` (default): clamps `startDate` to `2026-05-18` and logs a warning to `stderr`.
+- `--strict-floor`: exits non-zero if `startDate < 2026-05-18` so scheduled pipelines fail loudly instead of silently shifting reporting windows.
+
+### 2. Summing `overall` + `generativeAi` totals (double-counting)
+
+Because `scope="overall"` already contains AI Overviews, AI Mode, and generative AI Discover traffic, concatenating both API exports into a single BI table with `SUM(impressions)` inflates site visibility. Instead, join on identical dimension keys (`page`, `country`, `device`, `date`) with matching `startDate`, `endDate`, `dataState`, and filters:
+
+```text
+ai_impression_share_pct = (ai_impressions / overall_impressions) * 100
+opportunity_clicks      = max(0, ai_impressions * (target_ctr - ai_ctr))
+```
+
+Notice that `opportunity_clicks` ranks pages where lifting CTR up to your target threshold yields the largest absolute click gain—a much better prioritization metric than sorting by raw CTR alone (where a page with 10 impressions and 0 clicks outranks a page with 12,400 impressions and 0.34% CTR).
+
+### 3. `query` dimensions, `byProperty` + `page` HTTP 400s, missing `position`, and CSV formula injection
+
+- **`query` dimension errors:** Legacy scripts almost always include `"dimensions": ["query", "page"]`. Under `scope="generativeAi"`, drop `query` and group by `["page", "device"]` or `["page", "country"]`.
+- **`byProperty` + `page` conflict:** Search Console rejects requests combining `"aggregationType": "byProperty"` with the `page` dimension. Use `"auto"` or `"byPage"`.
+- **Missing `position` key:** Any code doing `row["position"]` raises a `KeyError` under `generativeAi`. Treat `position` as absent.
+- **CSV formula injection:** URL exports occasionally contain query strings or values beginning with `=`, `+`, `-`, `@`, `\t`, or `\r`. Both the browser analyzer and `gsc_genai_audit.py` prefix those cells with a leading single quote (`'`) before writing CSV rows so Excel and Google Sheets cannot evaluate them as formulas.
+
+## Concrete `--demo` run example
+
+Running the generated CLI offline verifies threshold filtering, sorting, and non-double-counted `overall` joins before you touch service account keys:
+
+```bash
+python3 gsc_genai_audit.py \
+  --site-url sc-domain:pravinbuilds.dev \
+  --start-date 2026-05-01 \
+  --end-date 2026-11-30 \
+  --dimensions page,device \
+  --min-impressions 250 \
+  --max-ctr 2.0 \
+  --compare-overall \
+  --format both \
+  --demo
+```
+
+Output:
+
+```text
+Warning: start-date 2026-05-01 precedes the generativeAi floor (2026-05-18); clamping to 2026-05-18.
+[DEMO] Exported 4/6 row(s) to gsc_genai_low_ctr.csv, gsc_genai_low_ctr.json
+```
+
+Rows with fewer than 250 impressions (`140`) or CTR above 2.0% (`3.24%`) are excluded automatically, and the top opportunity row (`12,400` AI impressions, `42` clicks, `0.34%` AI CTR, `50.0%` AI impression share) rises to row 1.
+
+## How to inspect exported JSON payloads locally
+
+If another engineer hands you a raw `searchanalytics.query` JSON dump, switch to the **Preview Analyzer** tab inside the [GSC generativeAi Audit CLI](/tools/gsc-generative-ai-audit-cli/). It accepts either a standard `{ "rows": [...] }` response or a `{ "generativeAi": { "rows": [...] }, "overall": { "rows": [...] } }` wrapper, flags unexpected `position` fields or `ai > overall` mismatches, reports exact line and column positions on malformed JSON, and exports a formula-safe CSV. To inspect or pretty-print the raw request or response payloads downstream, click **Send to JSON Formatter** or open the [JSON Formatter](/tools/json-formatter/).
