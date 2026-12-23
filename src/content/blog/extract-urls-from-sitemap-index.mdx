@@ -1,0 +1,121 @@
+---
+title: "Extracting URLs from Nested Sitemap Index Files for Migration Mapping"
+description: "Extract URLs from a sitemap index and its child files, keep the source name, and build a redirect map for a site migration without losing pages."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["xml-sitemap-to-csv", "csv-to-sql-insert"]
+tags: ["seo", "sitemap", "migration", "redirects"]
+howToSteps:
+  - "Open the sitemap URL and check whether the root element is urlset or sitemapindex."
+  - "Download every child sitemap listed in the index, unzip .xml.gz files, and keep the original file names."
+  - "Open the index and all child files in one batch, then export the page URLs to CSV with the sitemap source column."
+  - "Normalize the URL key once, crawl the new site, and match source URLs to destination URLs with a lookup."
+  - "Classify unmatched source URLs as redirected, gone, or still missing before writing redirect rules."
+faqs:
+  - question: "Does a sitemap index contain page URLs?"
+    answer: "No. A sitemap index contains sitemap entries, and each entry's loc points to a child sitemap file rather than to a page. If you extract loc values from an index without opening the children, your migration map will contain sitemap file URLs and miss every real page. Load the child files in the same batch so their url entries are included."
+  - question: "Can a sitemap index point to another sitemap index?"
+    answer: "The sitemaps.org protocol describes an index as a list of sitemap files, and Google's documentation does not support index files nested inside other index files. A crawler may fetch a child index and stop because it expected url entries. Flatten the hierarchy before submitting it: one top-level index that lists urlset files, with no index-to-index links."
+  - question: "How do I match old URLs to new URLs after a migration?"
+    answer: "Extract the old sitemap to CSV, crawl or export the new site, then join the two lists on a normalized URL key. Normalize trailing slashes, host casing, percent-encoding, and campaign parameters the same way on both sides. Any old URL without a match becomes a redirect, a deliberate 410, or a content gap; do not let it fall through as a soft 404."
+  - question: "Why is a child sitemap marked as not loaded when I opened the file?"
+    answer: "The tool matches a child sitemap to an opened file by the file name at the end of its loc URL. If the child is served from a CDN with a query string, a hashed name, or a redirected path, the names will not match. Check the sitemap column in the CSV to see which file actually supplied each URL, and rename the download to match the loc basename if you need the load map to line up."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A site migration fails quietly when the URL inventory is incomplete. The old site returns 404s, the redirect map covers the pages someone remembered, and the rest of the traffic disappears over the following weeks. A sitemap index is usually the most complete machine-readable list of the old site's canonical URLs, but only if you extract the child sitemaps instead of the index entries.
+
+> Extract URLs from a sitemap index by opening the index and every child sitemap together, then exporting the page-level `loc` values with the source file name. Use that CSV as the left side of a migration mapping: normalize each old URL, match it to a new URL, and turn every unmatched row into an explicit redirect or a deliberate removal.
+
+<ToolCallout slug="xml-sitemap-to-csv" />
+
+## `sitemapindex` and `urlset` are not interchangeable
+
+The two root elements describe different objects, and mixing them up is the first mistake in a migration audit.
+
+| Root element | Child entries | `loc` points to | Typical file | What you extract |
+| --- | --- | --- | --- | --- |
+| `<urlset>` | `<url>` | A page URL | `pages-sitemap.xml` | Page URLs, `lastmod`, `changefreq`, `priority` |
+| `<sitemapindex>` | `<sitemap>` | A child sitemap URL | `sitemap.xml` | The child sitemap list, not page URLs |
+
+A 40,000-page store often has an index with eight children: products, categories, blog posts, authors, landing pages, images, and two regional sets. The index itself may contain eight `<loc>` values. An extractor that treats every `loc` the same produces an eight-row CSV and calls the migration inventory complete.
+
+The XML is also not always shaped the way the marketing site suggests. Some CMS platforms emit namespaced tags such as `<sm:urlset>` and `<sm:loc>`, entity-encoded query strings such as `?a=1&amp;b=2`, and CDATA sections around URLs with non-ASCII characters. A parser that searches for the literal string `<loc>` misses the namespaced variants, and a regular expression that stops at the first `&` truncates the query string. That is why this extractor uses a small XML state machine rather than a chain of regexes.
+
+## Step 1: confirm the root element before downloading anything
+
+Open the sitemap URL in a browser and search the first screen for `urlset` or `sitemapindex`. If the response starts with an HTML page, a login form, or a Cloudflare challenge, the URL is not serving XML and the migration inventory cannot start there. Check the response's content type and status code before treating the file as a sitemap.
+
+If the root is `sitemapindex`, every child listed in it needs to be downloaded. Keep the original file names: the extractor uses the name in the `sitemap` column and matches children by the basename of their `loc` URL. Renaming `product-sitemap.xml` to `download-1.xml` still extracts the URLs, but the child load map can no longer tell you which files are present.
+
+## Step 2: collect the full set, including compressed files
+
+Sitemaps can be served as `.xml` or `.xml.gz`. Unzip compressed files before opening them. A binary `.gz` upload is not XML, and the extractor rejects it with a message rather than decoding noise into fake URLs. Most operating systems unzip a `.gz` with a double-click; on a server, `gunzip sitemap.xml.gz` leaves the original XML.
+
+Watch for three collection problems:
+
+1. **A child is missing from the index.** A stale index can omit a section that still exists. Compare the child list with a crawl before declaring the inventory complete.
+2. **The index lists a child that returns 404.** The child may have been deleted without updating the index. That is a real finding, not an extraction failure.
+3. **The children exceed one batch.** The protocol caps a sitemap file at 50,000 URLs and 50 MB uncompressed, and an index at 50,000 child sitemaps. If the total input is larger than the browser limit, convert the children in two batches and keep the same column settings so the CSVs can be appended.
+
+## Step 3: extract page URLs with the source file attached
+
+Open the index and all child files in one batch. The output has one row per page URL, plus a `sitemap` column that identifies the child file. That column is the difference between a list and an audit: when a section is missing from the migration map, you can tell whether the child file was never downloaded or whether its URLs were filtered out later.
+
+The default cleanup settings matter for migration work. Turn on duplicate removal, fragment stripping, and tracking-parameter cleanup so the same page does not appear three times under campaign URLs. Keep the original sitemap files, because the cleaned CSV is a working inventory, not a legal record of what the server returned.
+
+A realistic inventory from a mid-sized content site might look like this:
+
+| Stage | Row count | What changed |
+| --- | --- | --- |
+| All `loc` values in the opened files | 12,340 | Index plus four children |
+| After removing campaign URLs and fragments | 12,118 | 222 duplicate or non-page URLs removed |
+| After removing non-200 and noindex targets | 11,904 | 214 URLs excluded from the migration map |
+| After matching to the new site | 11,867 | 37 source URLs still need a decision |
+
+The 37 unmatched URLs are the actual migration task. The other 11,867 rows are the proof that the redirect map covers the rest.
+
+## Step 4: build the redirect map on a normalized key
+
+Do not join old and new URLs on the raw string. A URL can differ by a trailing slash, host casing, percent-encoding, default port, query parameter order, or a campaign parameter and still resolve to the same page. Pick one normalization rule and apply it to both sides.
+
+A practical spreadsheet layout:
+
+| Column | Old sitemap value | New crawl value | Use |
+| --- | --- | --- | --- |
+| `source_url` | `https://old.example/blog/Post/` | — | Human review and redirect source |
+| `match_key` | `/blog/post/` | `/blog/post/` | Lookup key |
+| `target_url` | — | `https://new.example/blog/post/` | Redirect destination |
+| `action` | — | `301` | Redirect, 410, or rewrite |
+| `note` | — | — | Why the row is unmatched or removed |
+
+Normalize scheme and host separately from the path. If the migration changes the domain, `https://old.example/blog/post/` and `https://new.example/blog/post/` should match on the path key, not fail because the hosts differ. If the migration also restructures the path, no automatic join will save you; the unmatched list becomes a manual mapping exercise, which is exactly where a URL-level CSV is more useful than a dashboard count.
+
+## Three edge cases that break a migration map
+
+### 1. The index is an index of indexes
+
+Some large sites generate a top-level index that lists regional indexes, which in turn list page sitemaps. The sitemaps.org protocol does not define index nesting, and Google's crawler is not documented to follow it. Flatten the hierarchy before submission: open every level during extraction, then publish one index that points directly to `urlset` files. If you leave the nested structure in place, the extraction may be complete while the search engine's view is not.
+
+### 2. The sitemap uses a different host than the live site
+
+A sitemap served from `cdn.example.com` can list pages on `www.example.com`, or a staging sitemap can leak into production. Extract the URLs and inspect the host distribution before mapping. A host mismatch is a canonical problem, not a spreadsheet problem, but the CSV is where you notice it.
+
+### 3. The old site has URLs that were never in the sitemap
+
+The sitemap is a submitted list, not a crawl. Pages that were orphaned, blocked by robots.txt, or added after the last sitemap generation will be absent. Export a crawl or the Search Console Pages report and add those URLs to the source side before you finalize the redirect map. A migration map built only from the sitemap is a map of the pages someone remembered to submit.
+
+## A migration checklist that survives launch
+
+1. Confirm the root element and download every child sitemap.
+2. Unzip `.xml.gz` files and keep the original names.
+3. Extract all children in one batch with the source column enabled.
+4. Remove campaign URLs and fragments, then record the duplicate count.
+5. Crawl the old site for URLs missing from the sitemap.
+6. Normalize both old and new URL lists with the same rule.
+7. Match, then classify every unmatched row as redirect, gone, or content gap.
+8. Publish the redirects and re-crawl the source list.
+9. Keep the sitemap CSV and the redirect map together as the migration record.
+
+If the redirect map eventually moves into a database, the [CSV to SQL INSERT generator](/tools/csv-to-sql-insert/) can turn the mapping table into insert statements. For the audit side of the same workflow, the [sitemap URL audit guide](/blog/audit-sitemap-urls-in-spreadsheet/) covers reconciling the inventory with Search Console rather than a new site.

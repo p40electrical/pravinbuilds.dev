@@ -27,13 +27,13 @@
   "dependencies": {
     "@astrojs/mdx": "^8.2.0",
     "@astrojs/react": "^7.1.10",
-    "@astrojs/sitemap": "^3.7.7",
+    "@astrojs/sitemap": "^3.7.8",
     "@tailwindcss/vite": "^4.0.0",
     "@vite-pwa/astro": "^2.0.5",
-    "astro": "^7.5.0",
+    "astro": "^7.5.2",
     "cmdk": "^1.0.4",
-    "lucide-react": "^1.90.0",
-    "posthog-js": "^1.458.9",
+    "lucide-react": "^1.94.0",
+    "posthog-js": "^1.466.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "tailwindcss": "^4.0.0"

@@ -1,0 +1,134 @@
+---
+title: "Checking Missing lastmod Dates and Orphan Pages from Your Sitemap CSV"
+description: "Find missing, invalid, and future lastmod dates in a sitemap CSV, learn when Google trusts lastmod, and separate orphan pages from weak internal linking."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["xml-sitemap-to-csv", "csv-to-sql-insert"]
+tags: ["seo", "sitemap", "lastmod", "orphan-pages"]
+howToSteps:
+  - "Extract the sitemap URLs to CSV with the lastmod and lastmod_status columns enabled."
+  - "Filter the status column into missing, date-only, no-timezone, invalid, and future groups before changing the sitemap."
+  - "Compare a sample of lastmod values with the page's actual main-content change date."
+  - "Export a crawl that includes internal link counts and match it to the sitemap URL list to find pages with no links."
+  - "Fix fabricated dates and empty link paths first, then resubmit only the sitemap files that changed."
+faqs:
+  - question: "Does Google use the lastmod value in a sitemap?"
+    answer: "Google uses lastmod if it is consistently and verifiably accurate, for example when it matches the last significant modification of the page. It ignores changefreq and priority entirely. A lastmod that changes on every request, or that is newer than the page content, trains Google to distrust the signal, so it is better to omit the value than to fabricate one."
+  - question: "Is a date-only lastmod such as 2026-12-13 valid?"
+    answer: "Yes. Google accepts a date-only value and treats it as midnight UTC. If you include a time, you must also include a timezone offset such as +05:30 or Z; a datetime without an offset is treated as invalid. Use the full datetime when you need Google to see same-day changes in the correct order."
+  - question: "Why are some lastmod dates in my sitemap in the future?"
+    answer: "Future dates usually come from clock skew on the build server, a CMS that writes the publish date before the page is live, or scheduled posts whose metadata is generated early. A future lastmod is not a crawl blocker, but it is not verifiable and can make the whole sitemap look inaccurate. Check the server clock and the CMS publish pipeline before resubmitting."
+  - question: "Can a sitemap CSV tell me which pages are orphaned?"
+    answer: "Not by itself. The sitemap lists URLs, not internal links. To find orphan pages, export a crawl that records inbound internal links and match that list against the sitemap URLs. A URL with zero internal links is a candidate orphan. Confirm it in the rendered HTML first, because client-side navigation, nofollow links, and pagination can hide real links from a simple crawl."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A sitemap has one job: tell a search engine that a URL exists and, optionally, when it last changed. The optional part is where most audits go wrong. A `lastmod` value that is missing, copied from the build clock, or written without a timezone is not neutral. It either adds no information or teaches the crawler that the signal is unreliable.
+
+> Google ignores `changefreq` and `priority`, and uses `lastmod` only when it is consistently and verifiably accurate. Extract the sitemap to CSV to label every date as missing, date-only, timezone-less, invalid, or future, then compare a sample with the page's real main-content change date. Orphan pages are a separate check: match the sitemap URL list against a crawl's internal-link data, because the sitemap itself contains no link information.
+
+<ToolCallout slug="xml-sitemap-to-csv" />
+
+## What Google actually does with sitemap fields
+
+The sitemaps protocol defines `lastmod`, `changefreq`, and `priority`, but support is not equal. Google's own documentation is explicit about two of them and conditional about the third.
+
+| Field | Google's behavior | Practical rule |
+| --- | --- | --- |
+| `<loc>` | The URL to crawl, exactly as listed | Use absolute, canonical, indexable URLs |
+| `<lastmod>` | Used when consistently and verifiably accurate | Omit it rather than generate a fake date |
+| `<changefreq>` | Ignored | Keep it for other crawlers if you like; do not rely on it |
+| `<priority>` | Ignored | Same: harmless, but not a ranking or crawl control |
+
+The `lastmod` rule has a second half that is easy to miss. The value must reflect the last significant update to the page: main content, structured data, or links. A change to the footer copyright year is not significant. If the CMS bumps `lastmod` on every deploy, the dates are technically well-formed but factually wrong, and Google can ignore them.
+
+## The five date states in the CSV
+
+The extractor labels each `lastmod` so you can filter the inventory instead of reading XML by eye.
+
+| `lastmod_status` | Meaning | What to do |
+| --- | --- | --- |
+| `ok` | Date and time with a timezone offset | Spot-check against the real page change |
+| `date-only` | `YYYY-MM-DD`, valid and treated as midnight UTC | Acceptable for daily or weekly content |
+| `no-timezone` | Date and time without `Z` or an offset | Fix the generator; Google treats it as invalid |
+| `invalid` | Impossible date, bad format, or out-of-range time | Fix the source data before resubmitting |
+| `future` | A date later than the conversion time | Check clock skew and scheduled publishing |
+| `missing` | No `lastmod` element | Not an error; add one only if it will be accurate |
+
+The difference between `date-only` and `no-timezone` matters in practice. `2026-12-13` is valid and is interpreted as midnight UTC. `2026-12-13T09:30:00` has no timezone, so Google treats the date as invalid. If your CMS exports local times without an offset, fix the serializer rather than stripping the time.
+
+## Missing lastmod is not a defect
+
+A sitemap without `lastmod` is valid. If the CMS cannot produce a trustworthy modification date, the correct move is to leave the element out. An absent value costs you a weak freshness hint. A wrong value costs you the hint and some trust in the rest of the file.
+
+For content that changes on a predictable schedule, `date-only` is usually enough. The page's main content rarely changes several times a day, and a midnight UTC timestamp is a reasonable approximation. For news, live data, or pages that are corrected throughout the day, include a full datetime with the offset so the order of changes is unambiguous.
+
+## What "consistently and verifiably accurate" means in an audit
+
+Pick ten URLs from the CSV, including a few with recent dates and a few with old dates. Compare each `lastmod` with:
+
+- the page's visible "updated" date, if it has one;
+- the CMS revision history for the main content;
+- the response's `Last-Modified` header, if the server sets one;
+- the structured data's `dateModified`, if present.
+
+If the sitemap says December 13 and the last real content edit was in March, the date is not verifiable. If every URL says December 13 because the sitemap was regenerated that day, the dates describe the build, not the pages. Both patterns are common in audits and both are worth fixing at the generator, not in the XML by hand.
+
+### A worked example
+
+A 1,200-URL content site exports its sitemap and produces this status breakdown:
+
+| Status | URLs | Share | Interpretation |
+| --- | --- | --- | --- |
+| `date-only` | 612 | 51% | Plausible for articles with day-level edits |
+| `ok` | 188 | 16% | Timestamped pages with a timezone |
+| `missing` | 337 | 28% | No date; not an error, but no freshness hint |
+| `invalid` | 51 | 4% | Bad serializer output, likely local time without an offset |
+| `future` | 12 | 1% | Scheduled posts or clock skew |
+
+The actionable group is the 51 invalid values. They are concentrated in one child sitemap, which points to a single template. Fixing that serializer removes the invalid dates from every future build. The 337 missing values are a product decision: if the CMS cannot supply an honest date, leaving them empty is better than filling them with the build date.
+
+## Orphan pages are not visible in the sitemap CSV
+
+A sitemap lists URLs you want crawled. It says nothing about whether any page links to them. An orphan page can be in the sitemap, return 200, and still be weakly connected to the site. To find it, you need an observed link graph.
+
+The workable process is:
+
+1. Extract the sitemap to CSV and keep the URL column as the inventory key.
+2. Crawl the site or export a link report that includes inbound internal link counts.
+3. Match the crawl URLs against the sitemap URL list.
+4. Filter for URLs with zero inbound internal links.
+5. Open each candidate in a browser and confirm the missing link is real.
+
+Why the last step matters: a crawl can miss links rendered by JavaScript, links inside accordions, pagination that requires interaction, or links marked `nofollow`. A page with no discovered links is a candidate, not a conviction.
+
+Once confirmed, the fix is usually one of three: add the page to a relevant hub or navigation path, remove it from the sitemap if it is intentionally unlinked, or redirect it if the content has moved. Adding more URLs to the sitemap does not create internal links.
+
+## Three edge cases that produce bad freshness data
+
+### 1. The CMS writes the build date into every lastmod
+
+This is the most common failure. The sitemap looks perfectly fresh, every URL has today's date, and the crawler learns that the value has no relationship to the page. Check whether the generator uses the page's revision timestamp or the job's run time. If it uses the run time, change the query before changing the XML.
+
+### 2. The date is correct but the timezone is missing
+
+A `lastmod` of `2026-12-13T09:30:00` is not a valid W3C datetime for Google's purposes because it has no offset. The fix is in the serializer: append `Z` for UTC or the real offset such as `+05:30`. Do not guess the offset from the server's locale; use the timezone the content was published in.
+
+### 3. The page is scheduled but the sitemap is live
+
+Scheduled posts sometimes enter the sitemap before they are publicly available. The resulting future `lastmod` is a symptom, not the root cause. Check the publish pipeline: the URL should return 200 with final content before it is submitted, and the `lastmod` should reflect the actual publish time.
+
+## A lastmod and orphan audit checklist
+
+1. Extract the sitemap with `lastmod` and `lastmod_status` columns enabled.
+2. Count each status and note which child sitemap concentrates the invalid values.
+3. Compare ten recent and ten old dates with the real page revision history.
+4. Fix the generator if dates are build times, timezone-less, or in the future.
+5. Leave `lastmod` out when no honest value exists.
+6. Crawl the site and match inbound link counts against the sitemap inventory.
+7. Confirm zero-link candidates in the rendered page before calling them orphans.
+8. Fix internal links or remove intentionally unlinked URLs from the sitemap.
+9. Resubmit only the sitemap files that changed, then keep the CSV as the audit record.
+
+For the reconciliation step, the [sitemap URL audit guide](/blog/audit-sitemap-urls-in-spreadsheet/) shows how to bucket sitemap-only and Search Console-only URLs. If the sitemap is split across children, the [nested sitemap index guide](/blog/extract-urls-from-sitemap-index/) covers collecting and merging the full set before this audit begins.
