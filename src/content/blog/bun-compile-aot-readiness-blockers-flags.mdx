@@ -1,0 +1,146 @@
+---
+title: "Bun 1.5 bun compile AOT Readiness: Blockers, Flags, and the Warmed-JIT Throughput Trade-Off"
+description: "Check JS/TS files for Bun 1.5 bun compile AOT blockers: loader hooks, .env/bunfig, dynamic import, file reads, and untyped JSON.parse, plus exact flags."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["bun-compile-aot-readiness-cli", "terraform-lockfile-verifier", "json-formatter"]
+tags: ["bun", "bun-compile", "aot", "typescript", "cli", "devops"]
+howToSteps:
+  - "Paste your JS/TS files, package.json, tsconfig.json, bunfig.toml, and .env into the Bun 1.5 bun compile AOT Readiness CLI with --- file: path --- headers."
+  - "Set the entry point, outfile, and target platform, then read the verdict: ready, ready with flags, or blocked."
+  - "Fix every error: remove OpenTelemetry auto-instrumentation or loader hooks, replace existing built-in members, and import preloaded files from your entry point."
+  - "Copy the AOT command with the generated --asset, --trim, --aot-allow-code-from-disk, and --explain flags, then run bun check --aot --explain before building."
+  - "Compare cold start, memory, and warmed throughput with the --no-aot command before you ship."
+faqs:
+  - question: "Which Bun 1.5 bun compile blockers need --no-aot?"
+    answer: "OpenTelemetry auto-instrumentation, runtime module loader hooks such as Bun.plugin() and Module._resolveFilename, replacing an existing built-in member such as Array.prototype.push, macros, and cross-compiling with --target do not work in an AOT executable. Remove them or build with --no-aot. Dynamic imports, .env, and unembedded reads are fixable with flags or small code changes."
+  - question: "Why does a bun compile executable not read .env or bunfig.toml?"
+    answer: "bun compile builds for production by default, so the executable ignores .env and bunfig.toml in the folder where it runs. Build with --compile-autoload-dotenv and --compile-autoload-bunfig to turn loading back on. To read .env.production, also set NODE_ENV=production when you run the executable."
+  - question: "How do I embed a file I read with fs.readFileSync or Bun.file()?"
+    answer: "Pass each literal path with --asset, for example --asset ./src/template.html, and keep the path relative to import.meta.url or import.meta.dirname. Files accessed by packages in node_modules are embedded when the build can see the read; workspace packages, linked packages, dotfiles, lockfiles, and symlinks always need --asset."
+  - question: "Is bun compile faster than Bun's JIT?"
+    answer: "It starts faster and uses less memory: Bun's benchmarks show a compiled Express server starting in 22 ms vs 78 ms and peaking at 53 MiB vs 88 MiB. After warm-up, however, compiled Express was 11% slower and Fastify 20% slower than Bun's JIT. Build both with bun compile and bun compile --no-aot and test under your real load."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Bun 1.5 added `bun compile`, an ahead-of-time compiler that turns TypeScript and its npm packages into one native executable. It starts faster and uses less memory than Bun's JIT, but an executable only contains the files and code the build can see, and it assumes built-in objects never change. The [Bun 1.5 bun compile AOT Readiness CLI](/tools/bun-compile-aot-readiness-cli/) scans pasted repo files for those blockers and builds the exact command with `--asset`, `--trim`, `--aot-allow-code-from-disk`, and `--explain`.
+
+> `bun compile` is short for `bun build --compile --aot`. Before you ship, check five things: no module loader hooks or OpenTelemetry auto-instrumentation, no replacement of existing built-in members, every `fs` or `Bun.file()` read embedded with `--asset`, computed `import()`, `require()`, or Worker paths covered by an entry point or `--aot-allow-code-from-disk`, and `.env` or `bunfig.toml` needs declared with the autoload flags. Type errors stop the build, and the executable builds only for the platform that runs `bun compile`.
+
+<ToolCallout slug="bun-compile-aot-readiness-cli" />
+
+## The exact command, and what each flag does
+
+A typical `bun compile` command for an app that reads one template, loads `.env`, and runs on Linux x64 looks like this:
+
+```bash
+bun compile ./src/index.ts \
+  --outfile ./dist/app \
+  --trim \
+  --asset ./src/template.html \
+  --compile-autoload-dotenv \
+  --compile-autoload-bunfig \
+  --explain
+```
+
+| Flag or behavior | What it does | When you need it |
+| --- | --- | --- |
+| `bun compile <entry>` | Same as `bun build --compile --aot`. Type checks TypeScript and writes one executable for the host platform | Default for CLIs and servers |
+| `--no-aot` | Bundles JavaScript into the executable and runs it with Bun's JIT | Comparison builds, cross-compiling, macros, loader hooks |
+| `--trim` | Removes Bun and Node.js APIs your program never calls | Almost always; hello world drops from 69.5 MB to 19.4 MB |
+| `--asset <path>` | Embeds a file or folder at its relative path | Any literal `fs.readFileSync`, `Bun.file()`, or `new URL()` read |
+| `--aot-allow-code-from-disk` | Lets `import()`, `require()`, and `new Worker()` load code that was not compiled in, interpreted from disk | Computed paths with no folder prefix; makes the binary larger and slower |
+| `--compile-autoload-dotenv` | Reads `.env` at runtime; set `NODE_ENV=production` to read `.env.production` | Apps that rely on `.env` |
+| `--compile-autoload-bunfig` | Reads `bunfig.toml` at runtime | Apps that rely on `bunfig.toml` |
+| `--explain` / `--explain=json` | Lists the lines that keep compiled code on slow paths with a fix for each; `=json` prints one object per line | Every build until the report says nothing to fix |
+| `--aot-harden=proof-checks,bounds-checks` | Adds runtime checks against compiler bugs | Programs that handle untrusted input; 1.7x to 5x slower in tight loops |
+| `--target <platform>` | Cross-compiles with `--no-aot` | CI matrices; AOT only builds for the host platform |
+
+`bun check --aot --explain` runs the same type checks and slow-line report without building anything, and `bun run --aot` and `bun test --aot` run your program and tests with the same checks.
+
+## Blockers and fixes
+
+| Blocker | What happens in an AOT executable | Fix |
+| --- | --- | --- |
+| OpenTelemetry auto-instrumentation | Module loader hooks do not see static imports, so tracers instrument nothing | Remove auto-instrumentation or build with `--no-aot` |
+| `Bun.plugin()`, `Module._resolveFilename`, `Module._extensions` | Called only for dynamic paths; static imports resolve at build time | Use `paths` in `tsconfig.json` or package `imports`; pass plugins to `Bun.build` |
+| Replacing an existing built-in member, such as `Array.prototype.push = ...` | Stops the build with `TS100014`, or throws `TypeError` at runtime | Add a new method instead, or polyfill with `??=` |
+| `.env` and `bunfig.toml` | Ignored from the working directory by default | `--compile-autoload-dotenv`, `--compile-autoload-bunfig`; `preload` must be imported from the entry point |
+| Dynamic `import()`, `require()`, `new Worker()` | Includes only files the build can match; a missing module throws `ERR_MODULE_NOT_FOUND` or `MODULE_NOT_FOUND` | Keep a literal folder prefix and extension, add files as entry points, or use `--aot-allow-code-from-disk` |
+| `fs.readFileSync`, `Bun.file()` | File is not embedded; the read fails with `ENOENT` (`TS100098`) | Embed with `--asset` or ship the file next to `process.execPath` |
+| Untyped `JSON.parse()` | The compiler knows nothing about the parsed object; property reads in loops become lookups | Validate as `unknown` and copy fields into a typed object; fix with `--explain` |
+| `eval`, `new Function`, `node:vm` | Interpreted (no JIT) and blocks `--trim` from removing unused APIs | Keep out of hot paths, or build with `--no-aot` |
+| Macros | Not supported by AOT | Build with `--no-aot` or move to a build plugin |
+
+## The warmed-JIT throughput trade-off
+
+The weaker startup and memory numbers are why `bun compile` exists, and the weaker warmed throughput is why you should measure both. Bun's Bun 1.5 release benchmarks on Linux x64 show:
+
+| App | Startup, compiled | Startup, Bun JIT | Peak memory, compiled | Peak memory, Bun JIT | Warmed throughput |
+| --- | --- | --- | --- | --- | --- |
+| Express | 22 ms | 78 ms | 53 MiB | 88 MiB | 11% slower after warm-up |
+| Fastify | 22 ms | 103 ms | 51 MiB | 88 MiB | 20% slower after warm-up |
+| Hono | 9 ms | 22 ms | 36 MiB | 56 MiB | About even |
+| Prettier | 19 ms | 64 ms | 49 MiB | 78 MiB | Faster on large files |
+
+Build both and load-test them with the same script:
+
+```bash
+bun compile ./server.ts --outfile ./dist/server-aot
+bun compile --no-aot ./server.ts --outfile ./dist/server-jit --target bun-linux-x64
+```
+
+The gap widens when hot code is untyped JavaScript from npm, uses `eval` or `new Function`, or generates code at runtime (zod 4, ajv, fast-json-stringify, Elysia). Zod 4 can disable its JIT with `z.config({ jitless: true })` before creating schemas; Fastify can use `app.setSerializerCompiler(() => JSON.stringify)` and standalone Ajv validators.
+
+## Bundle size: where the megabytes go
+
+Bun 1.5's hello world sizes on Linux x64 show why `--trim` matters more than almost any other flag:
+
+| Build | Hello world size |
+| --- | --- |
+| `bun build --compile` | 160.5 MB |
+| `bun build --compile --trim` | 87.9 MB |
+| `bun compile` | 69.5 MB |
+| `bun compile --trim` | 19.4 MB |
+
+`bun compile` already leaves out the `bun` command line and the JIT. `--trim` also removes unused Bun and Node.js APIs (277 unused features in Bun's example). Names of removed APIs still exist so `typeof HTMLRewriter` keeps working, but calling a removed API throws. A `blocked by` line in `--explain=trim` means `--trim` keeps more: `eval`, `runtime-code` (`node:vm`, `Bun.plugin`), `native-code` (`bun:ffi`), `dynamic-import`, `external-import`, or `--compile-inspector`.
+
+## Edge cases that trip up real projects
+
+### 1. `import.meta.url` vs `__dirname`
+
+In an executable, `import.meta.url` and `import.meta.filename` point inside the binary at `file:///$bunfs/root/...`, while `__dirname` and `__filename` still hold the path where the file lived on the build machine. Use `import.meta.dirname` or `import.meta.url` for embedded files, and `process.execPath` for files shipped next to the executable.
+
+### 2. Files for child processes
+
+Only your own process sees embedded `--asset` files. Child processes, `Bun.$`, `Bun.build()`, `fs.watch()`, and `cc()` need real files on disk. Ship them next to the executable and find them from `process.execPath`.
+
+### 3. Packages that build paths at runtime
+
+Some packages need extra entry points or assets: `pino` transports, `jest-worker`, `require-directory`, Express view engines, and the TypeScript compiler inside your binary. `bun compile --explain` lists the files the build embedded, which makes missing assets easier to spot.
+
+### 4. Build-time constants and error messages
+
+The build replaces `process.env.NODE_ENV` with `"production"` even if you set it when building, along with `process.env.BUN_ENV`, `process.platform`, and `process.arch`. Error messages that quote your code can also be worded differently, so check `error.name` or use `instanceof` instead of matching `error.message`.
+
+### 5. Shrinking a large binary safely
+
+If the binary is large, run `bun check --aot --explain=trim` first to see what `--trim` keeps and why, then remove the blocker (for example a stray `node:vm` import) instead of dropping `--trim`. Validate the result with `bun test --aot` and a smoke test of the built executable.
+
+## Frequently asked questions
+
+### Which Bun 1.5 bun compile blockers need `--no-aot`?
+
+OpenTelemetry auto-instrumentation, runtime module loader hooks, replacing existing built-in members, macros, and cross-compiling with `--target`. Dynamic imports, `.env` and `bunfig.toml` loading, and unembedded reads are fixable with flags or small code changes.
+
+### Why does my compiled executable ignore `.env` and `bunfig.toml`?
+
+`bun compile` builds for production by default, so executables ignore `.env` and `bunfig.toml` from the working directory. Add `--compile-autoload-dotenv` and `--compile-autoload-bunfig`, and set `NODE_ENV=production` at runtime to read `.env.production`.
+
+### How do I embed a file I read with `fs.readFileSync` or `Bun.file()`?
+
+Pass each literal path with `--asset`, such as `--asset ./src/template.html`, and resolve it from `import.meta.dirname` or `import.meta.url`. For files shipped next to the executable, read from `process.execPath` instead.
+
+### Is `bun compile` faster than Bun's JIT?
+
+For startup and memory, yes: compiled Express started in 22 ms vs 78 ms and peaked at 53 MiB vs 88 MiB in Bun's benchmarks. After warm-up, compiled Express was 11% slower and Fastify 20% slower, so build both with `bun compile` and `bun compile --no-aot` and test your own workload. Use the [JSON Formatter & Validator](/tools/json-formatter/) to inspect `--explain=json` output, and [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/) if your release pipeline also audits lockfiles.

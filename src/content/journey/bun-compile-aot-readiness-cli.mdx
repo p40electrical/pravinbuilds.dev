@@ -1,0 +1,39 @@
+---
+title: "Bun 1.5 bun compile AOT Readiness CLI"
+description: "Build log: a browser scanner and flag builder for Bun 1.5 bun compile AOT blockers, generated commands, and a zero-dependency bash scanner script."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["bun-compile-aot-readiness-cli", "terraform-lockfile-verifier", "json-formatter"]
+---
+
+The [Bun 1.5 bun compile AOT Readiness CLI](/tools/bun-compile-aot-readiness-cli/) is live.
+
+Bun 1.5 shipped `bun compile`, an ahead-of-time compiler that turns TypeScript and npm packages into a native executable. The promise is fast startup and lower memory with no new syntax, but the footnotes are where migrations fail: executables ignore `.env` and `bunfig.toml`, OpenTelemetry auto-instrumentation instruments nothing, built-in members become read-only, files read with `fs` or `Bun.file()` are not embedded, and a warmed JIT can still win on untyped code. The tool scans pasted repo files for those blockers and assembles the exact `bun compile` command with the flags each project needs.
+
+## What shipped
+
+- **Multi-file repo input.** Paste files with `--- file: src/index.ts ---` headers, or paste one file with no headers. The parser reports bad headers and leading content with line and column, and skips `node_modules` source while still reading the top-level `package.json`.
+- **Blocker scanner with exact locations.** Findings cover OpenTelemetry loader hooks, `Bun.plugin()` and module loader hooks, built-in member replacement (`TS100014`), macros, dynamic `import()`, `require()`, and `new Worker()` (`TS100064`, `TS100082`), literal and computed file reads (`TS100098`), untyped `JSON.parse()`, `eval` and `new Function`, `bun:ffi`, `node:vm`, `preload` in `bunfig.toml`, and config files executables ignore.
+- **Flag builder.** The AOT command includes `--trim`, one `--asset` per detected read, `--aot-allow-code-from-disk` in auto, on, or off mode, `--compile-autoload-dotenv` and `--compile-autoload-bunfig` when those files are present, `--aot-harden` choices, and `--explain` as text or JSON.
+- **Honest verdicts.** Errors (loader hooks, built-in patching, macros, `preload`) mark the project blocked. When blocked, the recommended command falls back to `bun compile --no-aot` with `--target`, while the AOT command stays visible so you can fix the blockers and build it.
+- **Zero-dependency bash scanner script.** `bun-compile-readiness.sh` repeats the grep checks over a real repo and prints candidate asset paths, the summary, and the same commands, for teams that want a first pass before pasting anything.
+- **Copyable outputs and sharing.** Copy sections for the recommended command, AOT command, JIT comparison, preflight (`bun check --aot --explain`), and scanner script, a full report in `#tool-output`, and URL-hash sharing that stores only input and options.
+- **MCP adapter.** `bun_compile_aot_readiness_cli` exposes the same analyzer as `remote-and-stdio` with a 128 KB cap and explicit option fields.
+
+## The lesson: keep the blocked command and the AOT command side by side
+
+The first draft replaced the output command with `--no-aot` whenever a blocker appeared. That felt helpful until the sample repo had OpenTelemetry in `src/trace.ts` and `fs.readFileSync` in `src/index.ts`: the tool printed a JIT command, the user removed the tracer, and the next run still showed nothing about which `--asset` or autoload flags the AOT build would need. Hiding the AOT command behind the fallback removed the exact information the tool exists to produce.
+
+The fix was to always compute two commands. The recommended command becomes the `--no-aot` fallback when the project is blocked, and the report keeps the full AOT command underneath with every generated flag. A second detail followed from the same idea: `--target` belongs only on the `--no-aot` command, because `bun compile` builds exclusively for the platform running it. Separating the two commands also made the warmed-JIT comparison explicit instead of a footnote.
+
+Two smaller checks came from testing edge cases. A computed `import("./plugins/" + name + ".ts")` is not the same as `import("./feature.ts")`, so the scanner checks whether the literal prefix contains a folder and whether the first argument ends at the closing quote; otherwise a literal import with options looked dynamic. And `with { type: "macro" }` can appear as `with: { type: "macro" }` inside an import options object, so the macro check accepts both forms.
+
+## Verification
+
+Verified with Biome, `pnpm typecheck`, Vitest logic tests (sample repo verdict and flags, clean project, empty and oversized input, malformed headers, built-in patching and macros, literal versus computed reads, quoted paths with spaces, `bunfig.toml` preload, Unicode and CRLF line numbers, `package.json` dependency notes) plus MCP adapter tests, `pnpm build`, `pnpm test:seo`, the cadence gate with `SEO_BASE_REF=origin/main`, and filtered Playwright smoke tests for `/tools/bun-compile-aot-readiness-cli/`. I did not visually inspect the rendered page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane with scrollable code blocks.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guide: [Bun 1.5 bun compile AOT Readiness: Blockers, Flags, and the Warmed-JIT Throughput Trade-Off](/blog/bun-compile-aot-readiness-blockers-flags/).
