@@ -1,0 +1,154 @@
+---
+title: "OpenRouter :tee Encrypted Inference and the Dec 24 ZDR Provider Tiers: What :tee Does Not Encrypt"
+description: "Add :tee to an OpenRouter model slug for hardware-enforced privacy. See all 16 TEE models, 5 aliases, the 404 fail-closed rule, and what :tee does not encrypt."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["openrouter-tee-zdr-config-generator", "decision-model-schema-cost-calc", "prompt-bloat-checker"]
+tags: ["openrouter", "tee", "zdr", "encrypted-inference", "privacy", "ai-api"]
+howToSteps:
+  - "Check that your model is one of the 16 models with a :tee endpoint or one of the 5 latest aliases; any other slug returns HTTP 404 when :tee is set."
+  - "Append :tee to the model slug, or keep the regular slug and set provider.tee to true; never combine :tee with another variant such as :nitro."
+  - "Add provider.zdr: true for per-request Zero Data Retention, and use the account or API-key guardrail when you need Verified-ZDR-only routing."
+  - "Expect higher time to first token and no OpenRouter surcharge, then route only sensitive requests through :tee and keep regular routing for everything else."
+faqs:
+  - question: "Why does an OpenRouter :tee request return HTTP 404?"
+    answer: "A :tee request never falls back to a regular endpoint. OpenRouter returns 404 when no attested TEE endpoint is available for the model, including any slug outside the 16 supported models and 5 latest aliases and endpoints whose attestation failed verification. Check the exact model ID and provider prefix first."
+  - question: "Is OpenRouter :tee end-to-end encryption from my device?"
+    answer: "No. OpenRouter sees the request in plaintext before it seals it to the provider enclave key. This is encryption from OpenRouter to the enclave, not from your device. The provider's operators, host machines, and network handle only ciphertext, and OpenRouter does not store prompt or completion content for :tee requests."
+  - question: "Does :tee replace Zero Data Retention?"
+    answer: "No. TEE sits on top of ZDR. ZDR is a contractual no-retention commitment tested with canary probes and fingerprinting, while TEE enforces privacy in hardware for supported models. Most frontier closed models do not run in TEEs yet, so ZDR remains the control for those models."
+  - question: "What are the four OpenRouter provider tiers effective December 24, 2026?"
+    answer: "Provisional providers are never ZDR and are excluded from the default router; Safety Retention providers may keep prompts only for abuse detection and never for training; Standard ZDR providers are self-attested and tested continuously; Verified ZDR adds a quarterly independent audit. Verified-ZDR-only routing is an opt-in account toggle."
+  - question: "Does OpenRouter charge more for :tee?"
+    answer: "OpenRouter adds no surcharge. Each provider prices its own :tee endpoint like any other endpoint, and time to first token can be somewhat higher because confidential computing adds overhead and TEE capacity is still limited."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+OpenRouter's `:tee` option routes requests only to providers running the model inside a Trusted Execution Environment, so the provider's operators and host machines handle only ciphertext. It launched on December 21, 2026 for 16 models across NEAR AI, Chutes, Cohere, and Tinfoil, plus five latest aliases. It is not end-to-end encryption from your device: OpenRouter still sees the prompt in plaintext before sealing it to the enclave key. The [OpenRouter :tee & ZDR Config Generator](/tools/openrouter-tee-zdr-config-generator/) rewrites model slugs, request JSON, and SDK snippets locally in your browser and flags slugs that would fail closed with HTTP 404.
+
+<ToolCallout slug="openrouter-tee-zdr-config-generator" />
+
+## What OpenRouter :tee does and does not protect
+
+`provider` is still the same API and the same SDKs. You add `:tee` to a model slug, or keep the slug and set `"provider": { "tee": true }`. OpenRouter checks each provider's hardware attestation on a schedule and only encrypts requests to enclave keys that pass. The [announcement post](https://openrouter.ai/blog/announcements/tee-encrypted-inference/) is explicit about the boundary:
+
+| Property | Covered by :tee? | Detail |
+| --- | --- | --- |
+| Provider reads prompts or completions | No | Decryption happens only inside the attested enclave; host machines, network, and staff handle ciphertext |
+| OpenRouter reads the request | Yes, before sealing | OpenRouter sees plaintext before encrypting to the provider enclave; this is not device-to-enclave encryption |
+| OpenRouter stores prompt or completion content | No | OpenRouter says it does not store content for `:tee` requests |
+| Attestation proves answer quality | No | Attestation proves which known software stack is running in confidential-computing mode, not that the model is correct |
+| Fallback to a regular endpoint | Never | If no attested TEE endpoint is available for the model, the request fails; the supply-chain post gives the status as HTTP 404 |
+| Encryption from your device | No | Your device sends a normal OpenRouter API request |
+
+Attestation is checked every few minutes, and OpenRouter stops using any key that has not been re-verified within the hour. That is why an endpoint can be listed for a model and still return 404 temporarily: `:tee` means TEE or nothing.
+
+## All 16 :tee models and 5 aliases at launch
+
+The December 21 launch lists 16 models across four providers. Provider availability varies, and five models have more than one TEE provider.
+
+| Model | Model slug | TEE providers |
+| --- | --- | --- |
+| DeepSeek V4.1 Flash 1017 | `deepseek/deepseek-v4.1-flash-1017:tee` | NEAR AI |
+| DeepSeek V4.1 Flash 1214 | `deepseek/deepseek-v4.1-flash-1214:tee` | Chutes, Tinfoil |
+| GLM 5.3 Flash | `z-ai/glm-5.3-flash:tee` | NEAR AI |
+| GLM 5.3 | `z-ai/glm-5.3:tee` | Tinfoil |
+| GLM 5.1 | `z-ai/glm-5.1:tee` | Chutes |
+| Kimi K3.1 Pro | `moonshotai/kimi-k3.1-pro:tee` | Tinfoil |
+| Kimi K3 | `moonshotai/kimi-k3:tee` | Chutes |
+| Qwen4 35B A3B | `qwen/qwen4-35b-a3b:tee` | Chutes, Cohere |
+| Qwen3.8 27B | `qwen/qwen3.8-27b:tee` | Chutes, Cohere |
+| Qwen3.6 27B | `qwen/qwen3.6-27b:tee` | Chutes |
+| Qwen3.5 27B | `qwen/qwen3.5-27b:tee` | Chutes |
+| Gemma 4 31B | `google/gemma-4-31b-it:tee` | Chutes, Cohere, Tinfoil |
+| Gemma 4 26B A4B | `google/gemma-4-26b-a4b-it:tee` | Chutes, Cohere |
+| Amazon Ergo 1.0 | `amazon/ergo-1.0:tee` | Chutes |
+| Inkling 2 Mini | `thinkingmachines/inkling-2-mini:tee` | Chutes |
+| Inkling 2 Small | `thinkingmachines/inkling-2-small:tee` | Tinfoil |
+
+The five latest aliases use a `~` prefix in the model ID: `~deepseek/deepseek-flash-latest:tee`, `~z-ai/glm-latest:tee`, `~z-ai/glm-flash-latest:tee`, `~moonshotai/kimi-pro-latest:tee`, and `~moonshotai/kimi-latest:tee`. Use exact provider prefixes: `z-ai` for GLM, `thinkingmachines` for Inkling, `qwen` for Qwen, `google` for Gemma, `moonshotai` for Kimi, `amazon` for Ergo, and `deepseek` for DeepSeek. A wrong prefix is just another unsupported slug, and `:tee` will not rescue it.
+
+At announcement, `:tee` had served more than 1.1 million requests and roughly 76 billion tokens since the first endpoint went live on December 2. Confidential AI is listed as coming soon as a fifth provider.
+
+## Two ways to request encrypted inference
+
+Both forms restrict routing to TEE endpoints and behave the same on 404: no fallback.
+
+```json
+{
+  "model": "z-ai/glm-5.3-flash:tee",
+  "messages": [{ "role": "user", "content": "Summarize this clause." }],
+  "provider": { "zdr": true }
+}
+```
+
+```json
+{
+  "model": "z-ai/glm-5.3-flash",
+  "messages": [{ "role": "user", "content": "Summarize this clause." }],
+  "provider": { "tee": true, "zdr": true }
+}
+```
+
+The second form is useful when your code builds the model slug from configuration and you do not want to rewrite the string. For SDK snippets, the suffix form is the only safe in-place edit: rewrite `model: "z-ai/glm-5.3-flash"` to `model: "z-ai/glm-5.3-flash:tee"` and leave the rest of the call alone. Do not combine `:tee` with another variant suffix such as `:nitro` or `:free`; the documentation describes `:tee` as the variant that enables encrypted inference.
+
+## ZDR provider tiers take effect on December 24
+
+`:tee` sits on top of Zero Data Retention. The [inference supply-chain post](https://openrouter.ai/blog/announcements/securing-the-inference-supply-chain/) adds four provider tiers, effective December 24, 2026, and tests every endpoint with canary probes and fingerprinting across 1,436 endpoints and 88 providers.
+
+| Tier | Retention rule | Training | Routing behavior |
+| --- | --- | --- | --- |
+| Provisional | Policies show as Unknown | Not guaranteed | Never ZDR, excluded from the default router, off unless you opt in |
+| Safety Retention | May keep prompts and responses only to detect, investigate, and prevent abuse | Never used for training | You choose whether ZDR requests can use it |
+| Standard ZDR | Self-attested no retention or training | No | Tested continuously with canaries and fingerprinting |
+| Verified ZDR | Standard ZDR plus a quarterly independent audit | No | Opt-in to route only to Verified ZDR endpoints; fewer endpoints available |
+
+Verified ZDR is free on every plan. Modal is the first audited provider; Google Vertex, Amazon Bedrock, and OpenAI qualify through a third-party risk management review. Existing ZDR users stay on Standard ZDR unless they opt in to Verified-ZDR-only routing.
+
+ZDR can be enforced per account, per API key with a guardrail, or per request with `"provider": { "zdr": true }`. Verified-ZDR-only routing is an account or guardrail toggle; OpenRouter documents no `provider.verified_zdr` request field, so do not invent one.
+
+## Choosing between :tee and ZDR
+
+| Need | Use :tee | Use ZDR only |
+| --- | --- | --- |
+| Prompt must stay unreadable to the provider's staff or host | Yes, on one of the 16 TEE models | No; ZDR is a contractual promise, not hardware isolation |
+| Frontier closed model with no TEE endpoint | No; `:tee` returns HTTP 404 | Yes, with `provider.zdr: true` or account enforcement |
+| Need the newest model version automatically | Use a `~...-latest:tee` alias, accepting provider variability | Use normal model routing with ZDR |
+| Latency is the top constraint | Use regular routing for non-sensitive calls and `:tee` only where needed | ZDR has far more endpoints, including 1,162 on the public list |
+| Cost | No OpenRouter surcharge, but provider pricing and higher TTFT apply | Provider pricing applies; verified-only routing reduces endpoint choice |
+
+## Common traps and how the tool handles them
+
+- **Unsupported slug with `:tee`.** OpenRouter fails closed with HTTP 404. The config generator flags the slug with the listing's supported set, removes `:tee` and `provider.tee`, and emits a regular request with `provider.zdr: true` so you get a working fallback instead of a silent failure.
+- **Both mechanisms set at once.** A request with `model: "...:tee"` and `provider.tee: false` sends mixed signals. The tool removes the redundant or conflicting `provider.tee` field and reports why.
+- **Variant stacking.** A slug such as `z-ai/glm-5.3:nitro` cannot also carry `:tee`. The tool warns about the conflict and rewrites the request to use `:tee` only.
+- **Dated checkpoint vs alias.** `deepseek/deepseek-v4.1-flash-1017` is a dated checkpoint served by NEAR AI; `deepseek/deepseek-v4.1-flash-1214` has two providers; the `~deepseek/deepseek-flash-latest:tee` alias follows whichever checkpoint is latest.
+- **Existing JSON requests and SDK snippets.** Paste a full request body to preserve `messages`, `temperature`, and existing `provider` settings such as `order`, or paste TypeScript or Python code and the tool rewrites every model literal it finds and reports issues with line and column.
+
+## Rewrite a request in your browser
+
+Open the [OpenRouter :tee & ZDR Config Generator](/tools/openrouter-tee-zdr-config-generator/), pick one of the 16 TEE models or 5 latest aliases, or paste your own slug, request JSON, or SDK snippet. Choose the `:tee` suffix style or `provider.tee: true`, toggle `provider.zdr: true`, and copy the rewritten request JSON, cURL, TypeScript fetch, or Python SDK call. The tool runs entirely in the browser tab: it never calls OpenRouter and never asks for an API key.
+
+Related tools: use the [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/) to plan OpenRouter model costs, the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) to trim tokens before they reach a TEE endpoint, and the [JSON Formatter](/tools/json-formatter/) to validate the rewritten request body.
+
+## Frequently asked questions
+
+### Why does an OpenRouter :tee request return HTTP 404?
+
+A `:tee` request never falls back to a regular endpoint. OpenRouter returns 404 when no attested TEE endpoint is available for the model, including any slug outside the 16 supported models and 5 latest aliases and endpoints whose attestation failed verification. Check the exact model ID and provider prefix first.
+
+### Is OpenRouter :tee end-to-end encryption from my device?
+
+No. OpenRouter sees the request in plaintext before it seals it to the provider enclave key. This is encryption from OpenRouter to the enclave, not from your device. The provider's operators, host machines, and network handle only ciphertext, and OpenRouter does not store prompt or completion content for `:tee` requests.
+
+### Does :tee replace Zero Data Retention?
+
+No. TEE sits on top of ZDR. ZDR is a contractual no-retention commitment tested with canary probes and fingerprinting, while TEE enforces privacy in hardware for supported models. Most frontier closed models do not run in TEEs yet, so ZDR remains the control for those models.
+
+### What are the four OpenRouter provider tiers effective December 24, 2026?
+
+Provisional providers are never ZDR and are excluded from the default router; Safety Retention providers may keep prompts only for abuse detection and never for training; Standard ZDR providers are self-attested and tested continuously; Verified ZDR adds a quarterly independent audit. Verified-ZDR-only routing is an opt-in account toggle.
+
+### Does OpenRouter charge more for :tee?
+
+OpenRouter adds no surcharge. Each provider prices its own `:tee` endpoint like any other endpoint, and time to first token can be somewhat higher because confidential computing adds overhead and TEE capacity is still limited.

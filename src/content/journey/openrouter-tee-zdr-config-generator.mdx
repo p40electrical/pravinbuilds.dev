@@ -1,0 +1,39 @@
+---
+title: "OpenRouter :tee & ZDR Config Generator"
+description: "Ship log: rewriting OpenRouter request JSON and SDK snippets for :tee encrypted inference and ZDR across 16 TEE models and 5 latest aliases."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["openrouter-tee-zdr-config-generator", "decision-model-schema-cost-calc", "prompt-bloat-checker"]
+---
+
+The OpenRouter :tee & ZDR Config Generator is live: [OpenRouter :tee & ZDR Config Generator](/tools/openrouter-tee-zdr-config-generator/).
+
+OpenRouter announced `:tee` encrypted inference on December 21, 2026 for 16 models across NEAR AI, Chutes, Cohere, and Tinfoil, plus five latest aliases. A separate supply-chain post added four ZDR provider tiers, effective December 24. The API change is tiny, one suffix or one boolean, but the operational details are not: `:tee` never falls back, an unsupported slug returns HTTP 404, OpenRouter still sees plaintext before sealing, and the ZDR tiers change which providers a ZDR request can use. The tool turns a slug, request JSON body, or SDK snippet into a ready `:tee` request, with flags removed when the model has no TEE endpoint.
+
+## What shipped
+
+- **Full launch catalog in `logic.ts`.** Sixteen TEE models with their launch providers (NEAR AI, Chutes, Cohere, and Tinfoil) and five `~...-latest:tee` aliases. Provider prefixes follow the live catalog: `z-ai`, `thinkingmachines`, `qwen`, `google`, `moonshotai`, `amazon`, and `deepseek`.
+- **Three input modes.** A bare model slug, an OpenRouter request JSON body (preserving `messages`, `temperature`, and existing `provider` fields), or an SDK snippet where quoted model values are rewritten in place. Slugs in snippets must be on a line mentioning `model` or be a known TEE slug, so unrelated strings such as `"react-dom/server"` are left alone.
+- **Two routing styles.** Append `:tee` to the slug, or keep the regular slug and emit `provider.tee: true`. An optional toggle adds `provider.zdr: true` for per-request Zero Data Retention, and an existing ZDR flag is preserved when the toggle is off.
+- **Fail-closed 404 handling.** An unlisted `:tee` slug or a model with no TEE endpoint is flagged as an error, and the rewritten request removes `:tee` and `provider.tee` so it does not fail closed. It keeps the regular model with `provider.zdr: true` as the ZDR fallback instead of emitting a request that would 404.
+- **Conflict and position reporting.** `:tee` combined with another variant such as `:nitro` warns and is reduced to `:tee`. Malformed JSON reports the line and column, and each issue found while rewriting a multi-model snippet includes its own line and column.
+- **Copyable outputs and sharing.** Separate copy sections for request JSON, cURL, TypeScript fetch, Python OpenAI SDK, and the rewritten snippet, a full report in `#tool-output`, a JSON Formatter handoff, and URL-hash sharing that stores only input text and options.
+- **MCP adapter.** `openrouter_tee_zdr_config_generator` exposes the same rewriter as `remote-and-stdio` with a 16 KB cap, `input`, `style`, and `zdr` arguments, and structured verdict, providers, request fragments, issues, and report.
+
+## The lesson: verify model IDs against the live catalog, not the prose table
+
+The announcement table names the models clearly but spells out only a subset of full slugs. The first draft filled the gaps from memory: `z-ai/glm-5.3-flash`, `qwen/qwen4`, `gemma-4-31b`, `inkling-2-mini`. Those are wrong in different ways. OpenRouter uses `qwen/qwen4-35b-a3b:tee`, `google/gemma-4-31b-it:tee`, and `thinkingmachines/inkling-2-mini:tee`, and the only way to confirm them was to read the catalog IDs from OpenRouter's public models endpoint and compare them with the launch table's providers.
+
+That check also resolved a gap the table does not cover: the launch post does not list which providers serve each `~...-latest:tee` alias. Instead of guessing, the catalog marks aliases with no fixed provider list and the report says provider availability follows the resolved latest model. The result is 16 concrete slugs with launch providers and 5 aliases, each verified against live IDs.
+
+A second correction came from the alias naming. The aliases include the TEE suffix already, so a picker that appended `:tee` blindly would produce `...latest:tee:tee`. The rewriter now parses the slug into base and variant, treats a missing `:tee` on a known base as something to add, and removes an unsupported `:tee` rather than appending another one.
+
+## Verification
+
+Verified with Biome, `pnpm typecheck`, Vitest logic tests (catalog counts, suffix and provider styles, alias handling, 404 fail-closed fallback, variant conflicts, snippet rewriting with line and column, malformed JSON, empty and oversized input, Unicode request payloads) plus MCP adapter tests, `pnpm build`, `pnpm test:seo`, the cadence gate with `SEO_BASE_REF=origin/main`, and filtered Playwright smoke tests for `/tools/openrouter-tee-zdr-config-generator/`. I did not visually inspect the page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane with scrollable code blocks and a scrollable ZDR tier table.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guide: [OpenRouter :tee Encrypted Inference and the Dec 24 ZDR Provider Tiers: What :tee Does Not Encrypt](/blog/openrouter-tee-encrypted-inference-zdr-provider-tiers/).
