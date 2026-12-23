@@ -1,0 +1,179 @@
+---
+title: "5 Validation Traps That Leave Kubernetes v1.38 In-Place Pod Resizes Stuck in PodResizePending"
+description: "Fix Kubernetes v1.38 in-place pod resizes stuck in PodResizePending: pod-level bounds, LimitedSwap and exclusive-CPU traps, and kubectl patch commands."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["kubernetes-pod-resize-linter", "terraform-lockfile-verifier", "ci-log-exfil-auditor"]
+tags: ["kubernetes", "devops", "platform-engineering", "cloud"]
+howToSteps:
+  - "Paste the running Pod or workload manifest into the Kubernetes v1.38 Pod Resize Linter, then paste the updated manifest with the CPU and memory values you want."
+  - "Select the node assumptions: memorySwap.swapBehavior (NoSwap or LimitedSwap), cpuManagerPolicy (none or static), InPlacePodVerticalScalingExclusiveCPUs, PodLevelResourceManagers, and full-pcpus-only."
+  - "Fix every error in the lint report: pod-level requests must cover the effective aggregate container request, container limits must stay at or below the pod-level limit, QoS class must not change, and resources cannot be removed."
+  - "Review LimitedSwap and exclusive-CPU traps before patching; Infeasible resizes stay in PodResizePending and the kubelet does not retry them."
+  - "Copy the generated kubectl patch pod --subresource resize command, run it with kubectl v1.32 or newer, then check the PodResizePending and PodResizeInProgress conditions."
+faqs:
+  - question: "Why does my Kubernetes v1.38 in-place pod resize stay in PodResizePending?"
+    answer: "PodResizePending with reason Infeasible means the kubelet cannot apply the resize and will not retry it. Common causes are a LimitedSwap Pod whose swap eligibility or effective memory request changes, an exclusive-CPU change where the previous or new CPU request is an integer count, scaling below baseline CPUs, or resizing a non-restartable init container that uses exclusive CPUs. PodResizePending with reason Deferred means the node lacks free capacity now and the kubelet will retry later. Pod-level request bounds, container limits, QoS changes, and resource removal are rejected by admission before any condition is written."
+  - question: "How does Kubernetes v1.38 calculate the effective aggregate request for pod-level validation?"
+    answer: "For each resource, Kubernetes takes the higher of two numbers: the sum of requests for regular containers plus sidecar containers (init containers with restartPolicy Always), and the init peak where each init container is added to the sidecars listed before it in initContainers. The pod-level request must be greater than or equal to that effective aggregate request. Each container limit, including init and sidecar containers, must be less than or equal to the pod-level limit, but the sum of container CPU or memory limits may exceed the pod-level limit. For hugepages-*, the pod-level limit must also cover the aggregate container limit."
+  - question: "How do I patch pod-level resources in place?"
+    answer: "Use kubectl v1.32 or newer with the resize subresource: kubectl patch pod <name> -n <namespace> --subresource resize --patch with a JSON body that updates spec.resources and any changed container resources. The Pod stays in place; the stack name and Pod identity do not change. Then read the PodResizePending and PodResizeInProgress conditions to confirm the kubelet accepted the new values. For a Deployment, StatefulSet, or other controller, update the pod template too, because patching one Pod is reverted on the next rollout."
+  - question: "What should I check when LimitedSwap or exclusive CPUs block a resize?"
+    answer: "On LimitedSwap nodes, a resize cannot change Pod swap eligibility, change the effective pod memory request of a swap-eligible Pod, or add pod-level resources to a running swap-eligible container-only Pod; those resizes are Infeasible even when containers set RestartContainer for memory. With the static CPU manager policy, a Guaranteed Pod that uses exclusive CPUs cannot move a container between the shared and exclusive pools (integer to fractional or fractional to integer), scale below baseline CPUs, resize a non-restartable init container, or use a full-pcpus-only CPU count that fails SMT alignment. With pod-level resources and both gates enabled, any pod-level or container CPU request change where the previous or new value is an integer CPU count is Infeasible; fractional to fractional changes such as 200m to 300m remain allowed."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Kubernetes v1.38 in-place pod resizes stay in PodResizePending when the kubelet marks them Infeasible or Deferred. Pod-level requests below aggregate container requests, container limits above the pod-level limit, QoS changes, and removed resources fail earlier at admission. LimitedSwap eligibility changes and integer exclusive-CPU changes are Infeasible. A local linter catches these traps before you patch a running Pod.
+
+<ToolCallout slug="kubernetes-pod-resize-linter" />
+
+Pod-level resources and in-place Pod-level resize both graduated to Stable in Kubernetes v1.38 (released 16 December 2026), and the `InPlacePodVerticalScalingExclusiveCPUs` gate now has kubelet behavior in v1.38, although the gate remains Alpha and off by default. Most failed resizes are not kubelet bugs: the request breaks one documented bound, or it hits a swap or CPU-manager rule that the API server accepts and the kubelet later refuses. The [Kubernetes v1.38 Pod Resize Linter](/tools/kubernetes-pod-resize-linter/) checks both manifests locally and shows the exact manifest line.
+
+## Why do pod-level bounds reject the resize before PodResizePending?
+
+Admission and API validation reject a request that breaks pod-level bounds or changes a fixed property, so no `PodResizePending` condition is written and the spec may stay unchanged. The resize subresource only accepts CPU and memory changes to existing containers and pod-level resources. A Pod's QoS class is fixed at creation, and a request or limit that is already set cannot be removed.
+
+| Rule | What Kubernetes v1.38 checks | Where it fails |
+| --- | --- | --- |
+| Pod-level request vs aggregate | `spec.resources.requests` must be `>=` the effective aggregate container request | API validation / admission |
+| Pod-level request vs limit | `spec.resources.requests` must not exceed `spec.resources.limits` for the same resource | API validation |
+| Container limit vs pod limit | Every container limit (regular, init, sidecar) must be `<=` the pod-level limit for cpu and memory | API validation / admission |
+| Sum of container limits | The sum of container cpu or memory limits may exceed the pod-level limit so containers share headroom | Allowed on purpose |
+| Hugepages | `spec.resources.limits.hugepages-*` must be `>=` the aggregate container huge page limit | API validation |
+| QoS class | Guaranteed must keep requests equal to limits; Burstable must not become equal on both CPU and memory; BestEffort cannot add requests or limits | Admission rejects the resize |
+| Resource removal | A pod-level or container request or limit that is set cannot be removed, only changed | Admission rejects the resize |
+
+The effective aggregate request is not a plain sum. Sidecar containers live in `initContainers` with `restartPolicy: Always`, and their order matters. For each init container, add its request to the sidecars listed before it, then take the highest init value. Compare that with the sum of regular containers and sidecars that run after initialization, and take the higher number. Pod-level requests default from the aggregate when omitted, so an explicit pod-level request is what usually breaks the bound.
+
+## What leaves a resize in PodResizePending with reason Infeasible?
+
+`Infeasible` means the kubelet cannot apply the resize on this node and will not retry it. The request stays in the Pod spec until you send another resize. The table below lists the v1.38 trap conditions checked by the linter.
+
+| Node configuration | Resize or condition | Result |
+| --- | --- | --- |
+| LimitedSwap | Resize changes Pod swap eligibility | `PodResizePending` reason `Infeasible` |
+| LimitedSwap | Effective pod memory request changes for a swap-eligible Pod | `Infeasible`, even with `RestartContainer` memory policy |
+| LimitedSwap | Add pod-level `spec.resources` to a running swap-eligible container-only Pod | `Infeasible` |
+| LimitedSwap | CPU-only resize, or memory limit change that keeps eligibility | Allowed |
+| LimitedSwap | Pod-level memory request equals memory limit (v1.38) | No swap at all: `memory.swap.max=0` for Pod and containers |
+| static CPU manager, gate off | CPU resize of a Guaranteed Pod managed by the static policy | `Infeasible` (`Resize is infeasible for Guaranteed Pods`) |
+| static CPU manager, gate on | Integer CPU request to fractional, or fractional to integer, for an exclusive-CPU container | `Infeasible` (pool move) |
+| static CPU manager, gate on | Container CPU request below baseline exclusive CPUs | `Infeasible` |
+| static CPU manager, gate on | Resize a non-restartable init container that uses exclusive CPUs | `Infeasible` |
+| static CPU manager, gate on, pod-level resources | Any pod-level or container CPU request change where the previous or new value is an integer, with both gates enabled | `Infeasible` (2 to 3, 800m to 2, 2 to 1500m fail) |
+| static CPU manager, gate on | Fractional to fractional change (200m to 300m, 800m to 1500m) | Allowed |
+| static CPU manager, `full-pcpus-only` | Integer CPU count is not a multiple of CPUs per physical core | `Infeasible` (SMT Alignment Error) |
+| Any | Total CPU or memory request exceeds node allocatable | Admission rejects the resize |
+| Any | Request fits allocatable but not currently free node capacity | `PodResizePending` reason `Deferred` (retried) |
+
+The v1.38 swap change is easy to miss during an upgrade. On Linux cgroup v2 nodes with `swapBehavior: LimitedSwap`, the kubelet now derives swap limits for Pods that use pod-level resources from the pod-level memory settings. A Pod whose pod-level memory request equals its memory limit receives `memory.swap.max=0` at the Pod level and on every container, even if a container sets a lower memory request.
+
+## 3 edge cases that break checklist reviews
+
+### 1. A sidecar listed before an init container raises the init peak
+
+This Pod has a sidecar proxy of 300m and a setup init container of 800m, with app containers requesting 500m. A quick check sums app containers plus sidecar and gets 800m, so a 1 CPU pod-level request looks safe. It is not: the sidecar runs while `setup` runs, so the init peak is 800m + 300m = 1100m and the pod-level request must be at least 1100m.
+
+```yaml
+spec:
+  initContainers:
+    - name: proxy
+      restartPolicy: Always
+      resources:
+        requests: { cpu: 300m }
+        limits: { cpu: 300m }
+    - name: setup
+      resources:
+        requests: { cpu: 800m }
+        limits: { cpu: 800m }
+  containers:
+    - name: app
+      resources:
+        requests: { cpu: 500m }
+        limits: { cpu: 500m }
+  resources:
+    requests: { cpu: "1" }
+    limits: { cpu: "2" }
+```
+
+Move `proxy` after `setup` in `initContainers` and the init peak drops to 800m, so the same 1 CPU request becomes valid. Reordering init containers changes the effective request, which is why the linter reports the init peak and the post-init sum separately.
+
+### 2. Pod-level memory request equal to limit disables swap on LimitedSwap nodes
+
+In v1.38, this Pod is Burstable because its CPU request is below its limit, yet its pod-level memory request equals its memory limit. It is ineligible for swap and gets `memory.swap.max=0` on every cgroup. Setting a container memory request below its limit does not help.
+
+```yaml
+spec:
+  containers:
+    - name: app
+      resources:
+        requests:
+          cpu: 500m
+          memory: 2Gi
+        limits:
+          cpu: "1"
+          memory: 2Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 2Gi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+```
+
+If you need swap for a workload that uses pod-level resources, leave headroom between the pod-level memory request and limit. Then check that the resize does not change the effective pod memory request for a swap-eligible Pod, because that resize is rejected as `Infeasible` even with `RestartContainer` set for memory.
+
+### 3. The exclusive-CPU integer boundary is directional and per value
+
+A Guaranteed Pod with a CPU request of 200m can resize to 300m in place because both values are fractional and it stays in the shared pool. A resize from 800m to 2 CPUs is `Infeasible` because it would move the container from the shared pool to exclusive CPUs. Without pod-level resources, 2 CPUs to 3 CPUs is allowed as long as 3 CPUs sits above the baseline allocated CPUs. With pod-level resources and both gates enabled, 2 CPUs to 3 CPUs is also `Infeasible`: the kubelet treats any pod-level or container CPU request change where the previous or new value is an integer as infeasible. With `full-pcpus-only` and 4 CPUs per physical core, a target of 3 CPUs fails SMT alignment even when 2 to 3 would otherwise be allowed.
+
+## Generate kubectl patch pod --subresource resize commands safely
+
+Use the resize subresource with kubectl v1.32 or newer. Older clients return an `invalid subresource` error. The patch body carries only `spec.resources` and the changed container resources, so the Pod is not recreated.
+
+```bash
+kubectl patch pod orders-worker -n shop --subresource resize \
+  --patch '{"spec":{"resources":{"requests":{"cpu":"3"},"limits":{"cpu":"3"}}}}'
+```
+
+After the patch, read both conditions. `Infeasible` means the kubelet will not retry; `Deferred` means it will retry when node capacity frees up. For a Deployment or StatefulSet, also update the pod template, or the controller reverts the resize on the next rollout.
+
+```bash
+kubectl get pod orders-worker -n shop -o jsonpath=\
+'{range .status.conditions[?(@.type=="PodResizePending")]}{.type}={.status} reason={.reason} message={.message}{"\n"}{end}'
+```
+
+The [Kubernetes v1.38 Pod Resize Linter](/tools/kubernetes-pod-resize-linter/) produces this command, the Patch JSON, and a lint report with line numbers from your two manifests. It also flags resource removal, QoS class changes, hugepages edits, non-restartable init container resize policies, and Pods with `restartPolicy: Never` that set `RestartContainer`.
+
+## When is PodResizePending Deferred instead of Infeasible?
+
+`Deferred` means the resize is feasible on this node in principle, but the node does not have enough free capacity right now. The kubelet accepts the request and retries later, prioritizing higher `PriorityClass`, then Guaranteed over Burstable, then Pods deferred longest. A request whose total exceeds node allocatable is rejected earlier by admission and does not become `Deferred`. A resize that is impossible on the node, such as a swap or exclusive-CPU rule violation, is `Infeasible` and is not retried until the Pod changes.
+
+## Frequently asked questions
+
+### Why does my Kubernetes v1.38 in-place pod resize stay in PodResizePending?
+
+`Infeasible` means the kubelet cannot apply the resize and will not retry it: LimitedSwap eligibility or memory request changes, exclusive-CPU integer transitions, scaling below baseline CPUs, or a non-restartable init container with exclusive CPUs. `Deferred` means the node lacks free capacity now and the kubelet will retry. Pod-level bounds, container limits, QoS changes, and resource removal are rejected at admission before any condition is written. Use the [linter](/tools/kubernetes-pod-resize-linter/) to check the manifest before patching.
+
+### How does Kubernetes v1.38 calculate the effective aggregate request for pod-level validation?
+
+Take the higher of two values: the sum of regular containers plus sidecars (`initContainers` with `restartPolicy: Always`), and the init peak where each init container is added to sidecars listed before it. The pod-level request must be at least that aggregate. Each container limit must be at most the pod-level limit, but the sum of CPU or memory limits may exceed it. For hugepages, the pod-level limit must cover the aggregate container limit.
+
+### How do I patch pod-level resources in place?
+
+Run `kubectl patch pod <name> -n <namespace> --subresource resize --patch` with kubectl v1.32 or newer and a JSON body that updates `spec.resources` and any changed container resources. Then read the `PodResizePending` and `PodResizeInProgress` conditions. For controllers, update the pod template too. The [JSON Formatter](/tools/json-formatter/) can check the patch body if you edit it by hand.
+
+### What should I check when LimitedSwap or exclusive CPUs block a resize?
+
+On LimitedSwap nodes, do not change swap eligibility, do not change the effective pod memory request of a swap-eligible Pod, and do not add pod-level resources to a swap-eligible container-only Pod. Under the static CPU manager policy, avoid moving between integer and fractional CPU requests, scaling below baseline, resizing non-restartable init containers that use exclusive CPUs, and SMT-misaligned counts with `full-pcpus-only`. Keep the [Terraform Lockfile Verifier](/tools/terraform-lockfile-verifier/) handy if your cluster add-ons are pinned through Terraform.
+
+## Sources
+
+- [Kubernetes v1.38: The Lotus of the Heart (release blog)](https://kubernetes.io/blog/2026/12/16/kubernetes-v1-38-release/)
+- [Resize CPU and Memory Resources assigned to Pods](https://kubernetes.io/docs/tasks/configure-pod-container/resize-pod-resources/)
+- [Resize CPU Resources of Pods with Exclusive CPUs](https://kubernetes.io/docs/tasks/configure-pod-container/resize-exclusive-cpus/)
+- [Resource Management for Pods and Containers](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
+- [Effective Pod requests and limits](https://kubernetes.io/docs/concepts/resource-management/effective-pod-requests-limits/)
+- [Pod Quality of Service Classes](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/)
+- [Swap memory management](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/)
