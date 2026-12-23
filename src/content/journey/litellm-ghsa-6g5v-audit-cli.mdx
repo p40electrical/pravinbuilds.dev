@@ -1,0 +1,39 @@
+---
+title: "Ship log: LiteLLM GHSA-6g5v Audit & Mitigation CLI"
+description: "Ship log for a browser auditor that checks LiteLLM deployments against the five Dec 18 GHSAs and exports a Python CLI, WAF rules, and a rotation checklist."
+pubDate: 2026-12-22
+author: ananya-iyer
+relatedTools: ["litellm-ghsa-6g5v-audit-cli", "pam-ld-preload-audit", "ci-log-exfil-auditor"]
+---
+
+The [LiteLLM GHSA-6g5v Audit & Mitigation CLI](/tools/litellm-ghsa-6g5v-audit-cli/) is live.
+
+BerriAI published five LiteLLM proxy advisories on 18 December 2026 between 07:15 and 07:16 UTC, with no CVE IDs. The most severe, GHSA-6g5v-v6mm-qqfv, lets any valid virtual key read provider API keys and proxy environment variables, including `LITELLM_MASTER_KEY`. A config setting named `general_settings.parse_request_body_like_route: false` restores the old authentication body parsing and reopens that issue on fixed releases. The seed asked for a CLI and mitigation helper, so the tool needed to audit pasted deployment files and produce artifacts an operator can apply the same day.
+
+## What shipped
+
+- **Deployment file auditor.** Paste or open requirements.txt, constraints files, pyproject.toml, Dockerfile, compose YAML, and config.yaml. Files are separated by `### file: <name>` headers or added in one batch with Open files. Each finding carries the file name and 1-based line number.
+- **Version range checks for all five advisories.** The auditor reads pinned versions from requirements and constraints lines, PEP 621 dependency arrays, Poetry dependency tables, `pip install litellm==...` lines, LiteLLM image tags such as `ghcr.io/berriai/litellm:main-v1.113.6`, and `LITELLM_VERSION` arguments. Ranges like `litellm>=1.100.0` or `^1.112.0` are intersected with every affected branch range instead of being compared with one "latest fixed" number.
+- **Config checks.** `parse_request_body_like_route: false` is a critical finding, plaintext `master_key` values are high, `custom_code` guardrails are high, `database_url` and `mcp_servers` are medium, and `max_budget` or `host: 0.0.0.0` produce low findings. Secret values in evidence lines are redacted.
+- **Generated Python CLI.** A single-file `litellm_ghsa_audit.py` with no third-party packages scans a directory with the same rule set, prints text or `--json`, and exits 1 when critical or high findings exist. It can be downloaded from the toolbar.
+- **Nginx and ALB Content-Type rules.** The Nginx map rejects mixed-case Content-Type values with a 415 response, and the ALB listener rule uses a regex condition on the Content-Type header plus the `aws elbv2 create-rule` command.
+- **Key-rotation checklist.** Ordered steps for upgrading, rotating `LITELLM_MASTER_KEY`, virtual keys, provider keys, `DATABASE_URL`, and cloud credentials, then checking for proxy_admin abuse and metadata SSRF.
+- **MCP adapter.** `litellm_ghsa_6g5v_audit` exposes the audit and generated artifacts through the same pure logic with a 128 KB input cap.
+
+## The lesson: affected ranges are not "anything below the newest fix"
+
+The first draft of the version check treated the newest fixed release as a single cutoff: anything below 1.114.1 was flagged, anything at or above it passed. That looked safe but produced false positives on every correctly patched older deployment. Teams on 1.108.33, 1.112.9, or 1.113.7 had fixed the issue, and a checker that flagged them would be ignored after the first run.
+
+The ranges are not one interval. LiteLLM patched four branches in parallel: below 1.108.33, 1.109.0 to 1.112.8, 1.113.0 to 1.113.6, and 1.114.0. Version 1.112.9 is fixed, but 1.113.0 is vulnerable again. Version 1.108.21 fixes GHSA-pr9m-xfj5-j534 only, while the other four advisories need 1.108.33. A correct checker therefore intersects the declared dependency interval with each branch range per advisory. That also made range handling honest: `litellm>=1.114.1` excludes every affected range, while `litellm>=1.112.9` still allows 1.113.0 and gets a finding.
+
+Two smaller lessons came out of the same code. Docker image tags like `main-v1.113.6` and Poetry specs like `"^1.112.0"` both slipped past the requirement-line regex on the first pass, so the extractor now runs per file kind plus a content sniffer for pasted text without headers. And when findings echo config lines, a pasted `master_key` line would put a live secret into copied reports and a URL-share hash; evidence lines now redact `master_key`, `api_key`, `password`, `token`, and URLs with embedded credentials before formatting.
+
+## Verification
+
+Biome, `pnpm typecheck`, 14 Vitest logic tests plus 4 MCP adapter tests, the Astro production build, the SEO verifier, the SEO cadence gate, and the filtered Playwright smoke test for `litellm-ghsa-6g5v-audit-cli` passed. The generated `litellm_ghsa_audit.py` compiled with Python and ran against the sample deployment directory, returning exit code 1 with critical and high findings, and against a fixed 1.114.1 fixture, returning exit code 0. The browser smoke test loaded the example and confirmed the output field was populated with no console errors.
+
+## Progress
+
+One more tool shipped with its companion guide and this build log.
+
+Companion guide: [LiteLLM Proxy Takeover GHSA-6g5v-v6mm-qqfv: Audit, WAF Rule, and Key Rotation](/blog/litellm-proxy-ghsa-6g5v-master-key-audit-mitigation/).
