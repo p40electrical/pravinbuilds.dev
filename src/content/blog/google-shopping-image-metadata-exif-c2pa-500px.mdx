@@ -1,0 +1,162 @@
+---
+title: "Google Shopping Image Metadata Audit: EXIF GPS, IPTC DigitalSourceType, C2PA, and the 500x500 px Minimum"
+description: "Audit Google Shopping product images for EXIF GPS and device leaks, IPTC DigitalSourceType and C2PA AI tags, and the Jan 31, 2027 500x500 px minimum."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["shopping-image-metadata-auditor", "pan-pii-redactor", "llm-image-token-calculator"]
+tags: ["google-shopping", "image-metadata", "exif", "c2pa", "iptc", "merchant-center"]
+howToSteps:
+  - "Drop your product images into the Google Shopping Image Metadata Auditor, or click Load Example to audit two sample files."
+  - "Review each file for GPS coordinates, device serials, creator and contact fields, embedded thumbnails, pixel dimensions, and AI provenance tags."
+  - "Flag any AI-generated image and keep its IPTC DigitalSourceType or C2PA manifest."
+  - "Copy the selective exiftool commands, run them on copies, and re-audit the cleaned files before Merchant Center upload."
+faqs:
+  - question: "Why can shoppers see my Google Shopping product image metadata?"
+    answer: "Google Merchant Center Help added an \"Original image downloads and embedded metadata\" section in December 2026. It says users across Google shopping experiences may be able to download the original image file, served as provided from a feed, a Merchant Center upload, or a website crawl, with EXIF, camera or device details, creator or copyright information, C2PA or IPTC tags, and other embedded data. It applies to new and existing product images."
+  - question: "Which AI provenance tags must stay on AI-generated product images?"
+    answer: "Merchant Center requires images created with generative AI to contain metadata such as the IPTC DigitalSourceType tag TrainedAlgorithmicMedia, and says not to remove AI provenance or disclosure metadata. Preserve TrainedAlgorithmicMedia, CompositeSynthetic, and AlgorithmicMedia, plus any C2PA manifest. A blanket exiftool -all= strip deletes those tags."
+  - question: "When does the 500x500 px minimum take effect?"
+    answer: "All product images must be at least 500 x 500 pixels from January 31, 2027. Until then, the legacy minimums are 100 x 100 px for non-clothing and 250 x 250 px for apparel, and warnings for images under 500 x 500 px began in 2026. Google recommends 1500 x 1500 px or above, with a 64 megapixel and 16 MB cap."
+  - question: "Does the auditor upload my product images?"
+    answer: "No. Files are read in the browser tab, parsed locally, and never uploaded, logged, or edited. The tool only outputs exiftool commands for you to run on copies. Share links store settings and file-name AI flags in the URL hash, never image bytes."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Google Shopping product images may be downloaded as original files with embedded metadata, and AI-generated images must keep IPTC DigitalSourceType or C2PA provenance tags. All product images need at least 500 x 500 pixels from January 31, 2027. Use the browser-based Shopping Image Metadata Auditor to check each file before Merchant Center upload and copy selective exiftool commands.
+
+<ToolCallout slug="shopping-image-metadata-auditor" />
+
+On December 15, 2026, Google added an **Original image downloads and embedded metadata** section to the Merchant Center Help pages for `image_link`, `additional_image_link`, and `lifestyle_image_link`. The [image_link help article](https://support.google.com/merchants/answer/6324350?hl=en) says users across Google shopping experiences "may be able to download the original image file for product images shown." Downloaded files "may be served as provided, whether submitted through a product feed, uploaded in Merchant Center, or crawled from your website, and may include any embedded metadata present in the file." It applies to both newly submitted and existing product images.
+
+The same section lists what can travel with a file: EXIF data, camera or device details, creator or copyright information, AI provenance metadata such as C2PA or IPTC tags, and other stored information. It gives two instructions: do not remove AI provenance or disclosure metadata from AI-generated images, and remove other embedded metadata before uploading if you do not want it to be accessible. There is no opt-out setting described.
+
+## What metadata hides in product images
+
+The [Google Shopping Image Metadata Auditor](/tools/shopping-image-metadata-auditor/) parses the metadata blocks inside JPEG, PNG, WebP, GIF, BMP, and TIFF files without uploading them. Here is what it looks for and why each one matters.
+
+| Metadata block | Typical values | Risk for a product listing | What Google allows |
+| --- | --- | --- | --- |
+| EXIF GPS | Latitude, longitude, altitude, GPS date | Shows where the photo was taken, such as a warehouse, home studio, or store | Remove |
+| EXIF device | Make, model, lens, software, body and lens serial numbers, owner name | Links images to one photographer or camera | Remove |
+| EXIF dates | DateTimeOriginal, CreateDate, ModifyDate | Shows when the photo was taken or edited | Remove |
+| EXIF thumbnail | IFD1 preview image | Can reveal the picture before a crop or edit | Remove |
+| Creator and copyright | Artist, Copyright, IPTC By-line, Credit, City, Country, XMP dc:creator, dc:rights | Publishes names, places, and contact details with every download | Remove if you do not want it public |
+| IPTC DigitalSourceType | `TrainedAlgorithmicMedia`, `CompositeSynthetic`, `AlgorithmicMedia` | Required on AI-generated images; deleting it risks disapproval | Keep on AI-generated images |
+| C2PA / JUMBF | Signed content credentials manifest | Required provenance on AI-generated or AI-edited images | Keep on AI-generated images |
+| PNG text chunks | `parameters`, `prompt`, `workflow`, `Software`, `Comment` | AI generators store prompts, seeds, and model names in PNG text | Review; keep required provenance |
+
+Google's [AI-generated content help article](https://support.google.com/merchants/answer/14743464?hl=en) is explicit: all images created using generative AI must contain metadata indicating the image was AI-generated, using the IPTC `DigitalSourceType` tag, and merchants should not remove tags such as the IPTC `DigitalSourceType` property. The three IPTC NewsCodes that should be preserved are:
+
+- `TrainedAlgorithmicMedia` — the image was created using a model derived from sampled content.
+- `CompositeSynthetic` — the image is a composite that includes synthetic elements.
+- `AlgorithmicMedia` — the image was created purely by an algorithm not based on sampled training data.
+
+A C2PA manifest is a signed provenance record stored in a JUMBF box inside the file. It records how an image was captured, edited, or generated. Removing it changes what the file says about its own origin.
+
+## The 500x500 px minimum and other hard limits
+
+The [image_link formatting specifications](https://support.google.com/merchants/answer/6324350?hl=en) and the [2026 product data specification update](https://support.google.com/merchants/answer/16989427) set these rules:
+
+| Rule | Current state | From January 31, 2027 |
+| --- | --- | --- |
+| Minimum size, all products | 100 x 100 px non-clothing, 250 x 250 px apparel | 500 x 500 px for all product images |
+| Warning period | Warnings for images under 500 x 500 px started in 2026 | Enforcement begins |
+| Recommended size | 1500 x 1500 px or above for all listing formats | Same |
+| Maximum size | 64 megapixels and 16 MB per file | Same |
+| Formats | JPEG, WebP, PNG, GIF, BMP, TIFF; extension must match format | Same |
+
+The [Image too small help article](https://support.google.com/merchants/answer/12159030) says YouTube Shopping ads need at least 500 x 500 px to serve on TV and that merchants should avoid submitting thumbnails or scaling images. Merchant Center also began optimizing some images under 500 x 500 px in 2026, marking those files with a warning so merchants can identify them. The download change and the size rule are separate: size decides whether an image can be shown, while the download section concerns what is inside the file.
+
+## Selective exiftool cleanup commands
+
+A blanket `exiftool -all= photo.jpg` removes every tag ExifTool can delete. That includes GPS, camera details, XMP, IPTC, and the C2PA/JUMBF manifest. It also deletes the IPTC `DigitalSourceType` tag that Google requires on AI-generated images. Treat AI-generated images as a separate batch.
+
+Use targeted commands instead. Run them on copies first.
+
+```bash
+# 1. Check every tag with its group (ExifTool)
+exiftool -a -G1 -s photo.jpg
+
+# 2. GPS only: remove EXIF GPS, XMP GPS, and XMP EXIF copies
+exiftool "-gps:all=" "-xmp:gps*=" "-xmp-exif:all=" -overwrite_original "photo.jpg"
+
+# 3. Non-AI image: full strip, keep rotation and colour profile
+exiftool -all= -tagsfromfile @ -Orientation -ICC_Profile -overwrite_original "photo.jpg"
+
+# 4. AI-generated image: selective cleanup, keep DigitalSourceType and C2PA
+exiftool "-gps:all=" "-xmp:gps*=" "-exif:all=" -tagsfromfile @ -Orientation \
+  "-xmp-exif:all=" "-xmp-tiff:all=" "-xmp-aux:all=" "-xmp-exifEX:all=" \
+  "-iptc:all=" "-xmp-dc:all=" "-xmp-photoshop:all=" "-xmp-xmp:all=" "-xmp-xmpRights:all=" \
+  -overwrite_original "ai-product.jpg"
+
+# 5. AI-generated image with no provenance tag: add the required tag
+exiftool "-XMP-iptcExt:DigitalSourceType=http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia" \
+  -overwrite_original "ai-product.png"
+
+# 6. Verify that provenance survived cleanup
+exiftool -a -G1 -s "-XMP-iptcExt:DigitalSourceType" "-JUMBF:all" "ai-product.jpg"
+```
+
+Command 4 never includes `-jumbf:all=` or `-xmp:all=`. It removes GPS, EXIF, IPTC, and the XMP namespaces that hold creator and place fields, while `Iptc4xmpExt:DigitalSourceType` and the C2PA manifest stay in place. `-tagsfromfile @ -Orientation` copies the rotation flag back into the cleaned file so rotated phone photos do not appear sideways. ExifTool can delete a C2PA manifest with `-jumbf:all=`, but it cannot write or re-sign one, so deleting a manifest from an AI image loses required provenance for good.
+
+Command 5 writes the XMP tag directly. Prefer exporting the image from the generator with real provenance when that option exists, because a hand-written tag has no signed C2PA manifest attached.
+
+## Three edge cases that change the verdict
+
+### 1. A blanket strip deletes the AI tags Google requires
+
+A merchant who reads "remove metadata before upload" and runs `exiftool -all=` across the whole catalog deletes the `DigitalSourceType` tag and C2PA manifest from every AI-generated image. Google's minimum requirements say products that do not meet them will be disapproved. Split the catalog first: AI-generated or AI-edited images keep provenance and get selective cleanup; camera photos can take the full strip.
+
+### 2. `-gps:all=` alone leaves GPS in XMP
+
+The EXIF GPS block is only one place coordinates can live. Geotagging tools and editors also write `XMP-exif:GPSLatitude` and `XMP-exif:GPSLongitude`, and many guides show `-gps:all=` alone. The auditor parses both EXIF and XMP GPS blocks, and the generated cleanup command uses `-gps:all=` plus `-xmp:gps*=` and `-xmp-exif:all=`. Place names in IPTC or XMP (`City`, `Country`) are separate fields and need their own removal.
+
+### 3. PNG generator text chunks can leak prompts, and BMP is a wildcard
+
+PNG files from diffusion tools often carry `tEXt` or `iTXt` chunks such as `parameters` with the prompt, sampler, seed, and model name. The auditor reads uncompressed PNG text chunks and flags generator keywords. Compressed `zTXt` chunks are reported as present because the browser cannot expand them without inflating; check those with `exiftool -a -G1 -s file.png`. BMP files rarely contain EXIF or XMP, but appended data is possible, and Merchant Center accepts BMP as a product image format.
+
+## Compare metadata audit approaches
+
+| Approach | GPS in EXIF and XMP | AI provenance check | Size and limit check | exiftool commands | Uploads files |
+| --- | --- | --- | --- | --- | --- |
+| OS file properties | Partial EXIF only | No | Manual | No | No |
+| Manual `exiftool -a -G1 -s` | Yes, tag by tag | Yes, if you know the tags | No | No | No |
+| Batch script with `exiftool -all=` | Yes | Deletes required AI tags | No | Yes | No |
+| Browser auditor | Yes, EXIF, XMP, IPTC | Yes, DigitalSourceType and C2PA | Yes, 500 px, 64 MP, 16 MB | Yes, selective | No, local only |
+
+## Audit product images before the next feed update
+
+1. **Open the auditor.** Open the [Google Shopping Image Metadata Auditor](/tools/shopping-image-metadata-auditor/) and drop the images behind your `image_link` and `additional_image_link` values, including images Google crawls from your site.
+2. **Split AI and camera images.** Use the per-file AI-generated checkbox. Files with `TrainedAlgorithmicMedia`, `CompositeSynthetic`, or `AlgorithmicMedia` are flagged automatically; mark AI-edited composites manually.
+3. **Read the checks.** Fix anything under 500 x 500 px, over 64 megapixels, or over 16 MB. Review GPS, device, creator, and contact findings with their severity.
+4. **Apply the commands on copies.** Use selective cleanup for AI images and the full strip for camera photos. Run the verification command on every AI image after cleanup.
+5. **Re-audit the output.** Drop the cleaned files back into the tool to confirm GPS and device tags are gone and the provenance tags are still there. For other redaction work, use the [PAN & PII Redactor](/tools/pan-pii-redactor/) on CSV and Excel files.
+
+## Frequently asked questions
+
+### Why can shoppers see my Google Shopping product image metadata?
+
+Google Merchant Center Help added an "Original image downloads and embedded metadata" section in December 2026. It says users across Google shopping experiences may be able to download the original image file, served as provided from a feed, a Merchant Center upload, or a website crawl, with EXIF, camera or device details, creator or copyright information, C2PA or IPTC tags, and other embedded data. It applies to new and existing product images.
+
+### Which AI provenance tags must stay on AI-generated product images?
+
+Merchant Center requires images created with generative AI to contain metadata such as the IPTC DigitalSourceType tag TrainedAlgorithmicMedia, and says not to remove AI provenance or disclosure metadata. Preserve TrainedAlgorithmicMedia, CompositeSynthetic, and AlgorithmicMedia, plus any C2PA manifest. A blanket exiftool -all= strip deletes those tags.
+
+### When does the 500x500 px minimum take effect?
+
+All product images must be at least 500 x 500 pixels from January 31, 2027. Until then, the legacy minimums are 100 x 100 px for non-clothing and 250 x 250 px for apparel, and warnings for images under 500 x 500 px began in 2026. Google recommends 1500 x 1500 px or above, with a 64 megapixel and 16 MB cap.
+
+### Does the auditor upload my product images?
+
+No. Files are read in the browser tab, parsed locally, and never uploaded, logged, or edited. The tool only outputs exiftool commands for you to run on copies. Share links store settings and file-name AI flags in the URL hash, never image bytes.
+
+## Sources
+
+- [Google Merchant Center Help: Image link [image_link]](https://support.google.com/merchants/answer/6324350?hl=en), including the Original image downloads and embedded metadata section (read December 21, 2026).
+- [Google Merchant Center Help: Additional image link [additional_image_link]](https://support.google.com/merchants/answer/6324370?hl=en).
+- [Google Merchant Center Help: AI-generated content](https://support.google.com/merchants/answer/14743464?hl=en).
+- [Google Merchant Center Help: How to fix: Image too small](https://support.google.com/merchants/answer/12159030?hl=en).
+- [Google Merchant Center Help: Merchant Center product data specification update 2026](https://support.google.com/merchants/answer/16989427), April 14, 2026.
+- [IPTC Photo Metadata Standard 2025.1: Digital Source Type](https://iptc.org/std/photometadata/specification/IPTC-PhotoMetadata-2025.1.html).
+- [ExifTool Tag Names: JUMBF and C2PA](https://exiftool.org/TagNames/Jpeg2000.html) and [ExifTool FAQ](https://exiftool.org/faq.html).
+- [Search Engine Roundtable: Google To Allow Users To Download Original Images & Meta Data On Google Shopping](https://www.seroundtable.com/google-download-original-images-metadata-42769.html), December 16, 2026.

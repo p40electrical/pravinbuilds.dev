@@ -1,0 +1,134 @@
+---
+title: "How to Audit All Indexed Pages on Your Site Using sitemap.xml and CSV"
+description: "Turn sitemap.xml into a spreadsheet, reconcile it with Search Console, and find missing, duplicate, and non-indexed URLs with a repeatable audit checklist."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["xml-sitemap-to-csv"]
+tags: ["seo", "sitemap", "csv", "audit"]
+howToSteps:
+  - "Download the sitemap index and every child sitemap it lists, keeping the original .xml file names."
+  - "Open the index and all child files in one batch and extract the page URLs to CSV with the sitemap source and lastmod status columns."
+  - "Remove tracking parameters and duplicate URLs, then group the inventory by the section column to compare directory sizes."
+  - "Export the Search Console Pages report and match its URL column against the sitemap CSV with COUNTIF or XLOOKUP."
+  - "Classify each gap as in both, sitemap-only, Search Console-only, or missing from both, then investigate the largest group before editing anything."
+faqs:
+  - question: "Does the sitemap CSV tell me which pages are indexed?"
+    answer: "No. A sitemap is a list of URLs you want crawled, not a report of what is indexed. Search Console's Pages report shows indexing status, but it is also an aggregate view and can omit URLs. Treat the sitemap CSV as the submitted inventory and Search Console or a crawl as the observed state, then compare them instead of assuming either one is complete."
+  - question: "Why does Search Console show fewer indexed pages than the sitemap URL count?"
+    answer: "Common causes are canonical tags that point elsewhere, noindex directives, redirects, soft 404s, duplicate or parameter URLs in the sitemap, and pages Google has discovered but not yet crawled. A sitemap can also be stale after a migration. Compare a sample of sitemap-only URLs against their rendered HTML and response headers before concluding that Google is ignoring the site."
+  - question: "How do I find pages that are missing from the sitemap?"
+    answer: "Export a crawl or the Search Console Pages report as CSV, then run a COUNTIF against the sitemap URL column. URLs that appear in the crawl or report but not in the sitemap are sitemap gaps. Add only canonical, indexable pages; do not add redirects, 404s, or noindex URLs just to make the counts match."
+  - question: "Can Excel and Google Sheets handle a 50,000-URL sitemap?"
+    answer: "Yes. Google's sitemap limit is 50,000 URLs per file, and Excel supports 1,048,576 rows while Google Sheets supports 10 million cells. A 50,000-row URL inventory is well within both limits. Import as UTF-8, keep the URL column as text, and avoid opening the file by double-clicking if your spreadsheet app guesses delimiters or drops leading zeros in other columns."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A sitemap audit starts with a simple mismatch: the XML file lists URLs you submitted, while Search Console reports what Google actually indexed. Neither list is the truth by itself. The useful artifact is a URL-level spreadsheet where you can see both states side by side and explain every gap.
+
+> Convert sitemap.xml to CSV, then compare that inventory against Search Console's Pages report and a crawl. The browser-based extractor parses the XML locally, so the sitemap never leaves your device. Use it before a migration, a content prune, or any review where you need a URL-level count instead of a dashboard total.
+
+<ToolCallout slug="xml-sitemap-to-csv" />
+
+## The sitemap is a submitted set, not an index report
+
+Search Console's sitemap report counts discovered URLs, and its Pages report groups indexing states. Neither is a complete export of every URL on a large site. A crawl sees what is linked and reachable, but it can miss pages behind authentication or orphaned from internal links. The four sources answer different questions:
+
+| Source | What it contains | What it cannot tell you |
+| --- | --- | --- |
+| `sitemap.xml` | URLs you asked Google to crawl, plus optional `lastmod` values | Whether any URL was indexed, linked, or canonical |
+| Search Console Pages | Indexed, excluded, and discovered URL states | A guaranteed complete list of every URL |
+| A site crawl | Reachable pages, internal links, status codes, canonicals | Pages with no internal links, unless supplied as a list |
+| Server logs or analytics | URLs that received a request or a visit | Pages that exist but received no traffic |
+
+The audit becomes tractable when you stop trying to make the totals equal. A sitemap with 12,000 URLs and a Pages report with 9,400 indexed entries is not automatically a 2,600-page problem. Some of those URLs may be duplicates, redirects, parameter variants, or pages Google chose not to index. The spreadsheet tells you which category each URL belongs to.
+
+## Step 1: collect the full sitemap set
+
+Open `/sitemap.xml` in a browser. If the response is a sitemap index, it contains `<sitemap>` entries whose `<loc>` values point to child sitemap files, not to page URLs. Download every child file and keep its original file name. A common mistake is auditing the index alone and concluding that the site has only a handful of URLs.
+
+If the sitemap is served as `.xml.gz`, unzip it first. A text-based converter should not receive compressed bytes; the browser will either reject the input or produce unreadable characters. The file picker in the tool accepts several `.xml` files at once, which matters when a site splits pages, blog posts, products, and images across separate child sitemaps.
+
+## Step 2: convert the index and children together
+
+Open the index and all child sitemaps in one batch. The converter extracts page `<loc>` values, keeps the source file name in the `sitemap` column, and lists the child sitemaps with a loaded or missing marker. If a child appears as "not loaded", its URLs are absent from the CSV even though the index looks complete.
+
+Turn on duplicate removal and tracking-parameter cleanup for this audit. Campaign URLs such as `?utm_source=newsletter` are not separate pages, and fragments after `#` never reach the server. The first occurrence wins, and the duplicate count tells you how much noise the sitemap contains. If you need to inspect the raw duplicates, turn both options off and compare the row counts.
+
+The resulting CSV has one row per URL and a small set of audit columns:
+
+| Column | Why it matters in a spreadsheet |
+| --- | --- |
+| `url` | The lookup key for Search Console, a crawl, and redirect mapping |
+| `section` | Groups URLs by first path segment so you can compare directory sizes |
+| `depth` | Counts path segments; deep URLs are often the first to be pruned |
+| `lastmod` | Shows whether the sitemap carries a real modification date |
+| `lastmod_status` | Separates valid dates from missing, invalid, future, and date-only values |
+| `sitemap` | Shows which child sitemap supplied the URL |
+
+## Step 3: reconcile against Search Console
+
+Export the Pages report and identify its URL column. The export format changes, so verify the header before writing formulas. In Excel or Google Sheets, add a presence column next to each URL:
+
+```text
+=IF(COUNTIF(Sitemap!$A:$A, A2) > 0, "in sitemap", "missing from sitemap")
+```
+
+For a more useful audit, pull the lastmod status instead:
+
+```text
+=IFERROR(XLOOKUP(A2, Sitemap!$A:$A, Sitemap!$E:$E, "not in sitemap"), "not in sitemap")
+```
+
+The exact column letter depends on the columns you enabled. With the default output, `url` is A, `section` is B, `depth` is C, `lastmod` is D, and `lastmod_status` is E. Keep the URL column as text so the spreadsheet does not try to interpret a path as a number.
+
+### The four reconciliation buckets
+
+Do not stop at a single "missing" count. Every URL belongs in one of four buckets, and each bucket has a different next action:
+
+| Bucket | What it means | First thing to check |
+| --- | --- | --- |
+| In both sitemap and Search Console | The submitted URL is known and indexed | Canonical, title, and content quality |
+| Sitemap-only | Submitted but not indexed, or not present in the report | Status code, `noindex`, canonical target, duplicate intent |
+| Search Console-only | Indexed but absent from the sitemap | Whether the page is canonical and worth adding |
+| In neither | Discovered by a crawl or linked internally, but not submitted | Sitemap omissions and stale child files |
+
+A large sitemap-only bucket is not always a technical emergency. If the sitemap contains 8,000 tag archives with thin content, Google may correctly choose not to index them. The fix is to remove low-value URLs from the sitemap, not to force-index them.
+
+## Step 4: audit by section, not only by total
+
+The `section` column turns the inventory into a shape you can reason about. Pivot the CSV by section and compare the URL count with the indexed count for the same directory. A blog section with 2,400 sitemap URLs and 300 indexed posts usually has a taxonomy or pagination problem. A product section with 1,200 URLs and 1,150 indexed products is healthy.
+
+Depth is the second useful dimension. A page at `/blog/post/` has depth 2; a faceted URL at `/products/shoes/red/wide/` has depth 4. Deep URLs are not automatically bad, but a sudden population of depth-4 URLs often means filters or sort parameters leaked into the sitemap. Those URLs compete with the canonical product page and consume crawl attention.
+
+## Three edge cases that produce false audit results
+
+### 1. The index was audited without its children
+
+This is the most common false negative. The index contains five `<sitemap>` entries, the CSV contains five rows, and the audit concludes that the site has five URLs. The child sitemaps were never loaded. Use the child sitemap panel to confirm that every expected file is marked as loaded before exporting.
+
+### 2. URL normalization breaks the lookup
+
+`https://example.com/blog/post` and `https://example.com/blog/post/` are different strings. So are a URL with a campaign parameter and the same URL without it. If one list uses the raw sitemap value and the other uses a canonicalized crawl value, `COUNTIF` will report false gaps. Normalize both lists the same way, or keep the raw URL in one column and a normalized key in another.
+
+### 3. Search Console's report is not a full export
+
+The Pages report is an index-status summary, not a database of every URL. It can group reasons, omit very new URLs, and lag behind the site. A crawl adds reachability and link data; server logs add requests. Use at least two observed sources before treating a URL as a real omission.
+
+## A repeatable audit checklist
+
+1. Download the sitemap index and every child file; record the download date.
+2. Convert the full set to CSV with duplicate removal and tracking cleanup on.
+3. Confirm that every child sitemap is marked as loaded.
+4. Pivot by `section` and `depth`; flag directories with suspicious URL counts.
+5. Export Search Console Pages and add a presence formula.
+6. Review the sitemap-only bucket for `noindex`, redirects, and canonicals.
+7. Review the Search Console-only bucket for missing canonical pages.
+8. Fix the sitemap first when it contains non-canonical or non-200 URLs.
+9. Re-crawl the changed set and keep the old CSV as the audit trail.
+
+## What to do with the cleaned inventory
+
+A clean URL list is useful beyond the audit. You can load it into a database with the [CSV to SQL INSERT generator](/tools/csv-to-sql-insert/), compare it with a later crawl, or use it as the source list for a redirect map. The [nested JSON to CSV flattener](/tools/nested-json-to-csv/) is the right next step if your CMS exports its page inventory as JSON instead of XML.
+
+Keep the raw sitemap files alongside the CSV. If a count looks wrong three weeks later, the original XML is the only reliable record of what the site submitted on that date.

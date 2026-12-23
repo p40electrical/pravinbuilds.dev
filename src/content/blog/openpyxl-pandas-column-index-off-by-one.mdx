@@ -1,0 +1,180 @@
+---
+title: "Avoiding Off-by-One Column Bugs in OpenPyXL and Pandas Scripts"
+description: "A field guide to column bases in openpyxl, pandas, xlsxwriter, SheetJS, and gspread, with the exact expressions that shift data one column left or right."
+pubDate: 2026-12-13
+author: kabir-nair
+relatedTools: ["excel-column-index", "csv-to-sql-insert", "nested-json-to-csv"]
+tags: ["python", "openpyxl", "pandas", "excel"]
+howToSteps:
+  - "Look up your library in the base table before writing any column arithmetic; openpyxl and gspread are 1-based, xlsxwriter and SheetJS are 0-based."
+  - "Convert letters to a number once with openpyxl.utils.column_index_from_string or a base-26 helper, then keep that number in a named variable."
+  - "Test the first and last column of the sheet, not a middle one, because a single-base error shifts only one edge."
+  - "When columns move, read ws.max_column and the header row at run time instead of hardcoding positions."
+faqs:
+  - question: "Is openpyxl 0-based or 1-based?"
+    answer: "openpyxl is 1-based. ws.cell(row=1, column=1) is A1, ws.max_column on a five-column sheet returns 5, and iter_cols(min_col=1, max_col=5) includes both ends. openpyxl.utils.column_index_from_string(\"AB\") returns 28 and get_column_letter(28) returns \"AB\", so a 0-based index from another library must be increased by 1 before it reaches openpyxl."
+  - question: "Why does pandas read the wrong column from my Excel file?"
+    answer: "Pandas has two column systems at once and they do not match. usecols accepts Excel letters such as \"A:C\" and is 1-based in letter terms, while iloc[:, 0] is a 0-based position and df[\"Name\"] is a name lookup. Mixing a letter-derived number with iloc shifts the result by one, and a missing header makes every positional read silently land on the wrong column."
+  - question: "What is the difference between ws.max_column and the last used column?"
+    answer: "ws.max_column reports the highest column index that has any cell object, including an empty cell that only carries formatting or a stray value that was cleared but kept its style. A sheet that once had data in column H can still report 8 while only A to D hold values. Read the header row and stop at the first empty header when the count looks too large."
+  - question: "How do I convert an Excel column letter to an index in Python without openpyxl?"
+    answer: "Use the bijective base-26 loop: total = 0, then for each character total = total * 26 + (ord(character.upper()) - 64). A gives 1, Z gives 26, and AB gives 28, which is the 1-based column number; subtract 1 for a 0-based index. Do not use int(letters, 36) or a plain base-26 decode, because Excel has no zero digit and both shortcuts are wrong for columns at or after Z."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+
+The bug rarely announces itself. A report is one column off, a currency total lands under the wrong header, and the script runs without an exception because every index was in range. Column base mismatches are the most common cause, and the fix is a table lookup plus one boundary conversion.
+
+> Spreadsheet libraries disagree about column bases: openpyxl and gspread count from 1, xlsxwriter and SheetJS count from 0, and pandas uses both depending on whether you pass a letter or a position. Convert once at the boundary, keep one base in your code, and check the first and last column. The [Excel Column Letter to Number Converter](/tools/excel-column-index/) lists both numbers for any column.
+
+<ToolCallout slug="excel-column-index" />
+
+## The comparison table
+
+| Library or API | Letters accepted | Column base | Row base | Helper calls |
+| --- | --- | --- | --- | --- |
+| openpyxl | Yes, in `ws["AB12"]` | 1 | 1 | `column_index_from_string`, `get_column_letter` |
+| pandas `read_excel` | Yes, in `usecols="A:C"` | 1 for letters, 0 for positions | 0 for `iloc` | `df.columns.get_loc`, `df.iloc` |
+| xlsxwriter | No, only numbers | 0 | 0 | Write your own letter helper |
+| SheetJS (`xlsx`) | Yes, in `decode_cell` | 0 (`.c`) | 0 (`.r`) | `decode_cell`, `encode_cell`, `encode_col` |
+| gspread | Yes, in `worksheet.acell("AB12")` | 1 | 1 | `utils.rowcol_to_a1`, `utils.a1_to_rowcol` |
+| Google Apps Script | Yes, in `getRange("AB12")` | 1 | 1 | None built in |
+| xlrd (legacy `.xls`) | No | 0 | 0 | None |
+
+Two rows in that table do the most damage. **pandas** appears twice because `usecols="A:C"` is letter-based and 1-based, while `iloc` is positional and 0-based. **SheetJS** uses `.c` and `.r`, which are 0-based, so a value copied from openpyxl's `max_column` is one too high.
+
+## Three failures that look like data problems
+
+### 1. The header row is read as data
+
+```python
+from openpyxl import load_workbook
+
+wb = load_workbook("report.xlsx")
+ws = wb.active
+
+# Reading positions from a 0-based list and feeding them to a 1-based API.
+headers = [cell.value for cell in ws[1]]
+position = headers.index("Revenue")   # 0-based, e.g. 3 for column D
+for row in ws.iter_rows(min_row=2, min_col=position, max_col=position):
+    print(row[0].value)                # prints column C, not D
+```
+
+`headers.index` returns 3 for the fourth column, and `min_col=3` is column C. The output is a column of dates instead of revenue, and nothing throws. The corrected version adds 1 at the boundary and names the base:
+
+```python
+header_index = headers.index("Revenue")      # 0-based
+column_number = header_index + 1             # 1-based, for openpyxl
+for row in ws.iter_rows(min_row=2, min_col=column_number, max_col=column_number):
+    print(row[0].value)
+```
+
+### 2. pandas gets a letter where it wanted a position
+
+```python
+import pandas as pd
+
+frame = pd.read_excel("report.xlsx", usecols="C:F")
+# The frame has four columns, but they are C, D, E, F — not A to D.
+frame.iloc[:, 0]   # column C, which is correct here
+frame.iloc[:, 3]   # column F, which is correct here
+```
+
+The trap appears when the code is refactored to `usecols=[2, 3, 4, 5]` "for clarity": positions in `usecols` are 0-based even when the letters were 1-based, so `[2, 3, 4, 5]` selects D to G. Either keep letters and let pandas resolve them, or convert once with a helper and write a comment that states the base.
+
+### 3. The last column is one short
+
+```python
+last = ws.max_column           # 1-based, e.g. 5
+for row in ws.iter_rows(min_row=2, max_col=last - 1):
+    ...                        # silently skips column E
+```
+
+`max_column` already includes the last column, so subtracting 1 drops it. The same expression in a 0-based library (`range(ws.max_column - 1)`) is correct, which is why copying a loop between libraries produces a wrong edge that a middle-column test never catches.
+
+## Convert once, at the boundary
+
+```python
+def column_to_number(label: str) -> int:
+    """1-based column number from letters: A -> 1, Z -> 26, AB -> 28."""
+    total = 0
+    for character in label.strip().upper():
+        if not "A" <= character <= "Z":
+            raise ValueError(f"Not a column letter: {character}")
+        total = total * 26 + (ord(character) - 64)
+    return total
+
+def number_to_column(value: int) -> str:
+    if value < 1:
+        raise ValueError("Column numbers start at 1")
+    out = ""
+    while value > 0:
+        value, remainder = divmod(value - 1, 26)
+        out = chr(65 + remainder) + out
+    return out
+```
+
+openpyxl already ships the same pair, and using it removes a source of divergence:
+
+```python
+from openpyxl.utils import column_index_from_string, get_column_letter
+
+column_index_from_string("AB")   # 28, 1-based
+get_column_letter(28)            # "AB"
+get_column_letter(0)             # raises ValueError, which is the correct behavior
+```
+
+The rule to keep: **a letter is not an index**. Convert it to a number exactly once, keep that number 1-based if it will ever go back into `cell()`, `iter_cols()`, or `getRange()`, and subtract 1 only inside the expression that indexes a Python list or a pandas frame.
+
+## Edge cases in real workbooks
+
+### Merged cells
+
+A merged range reports its value only in the top-left cell. `ws.cell(row=2, column=4).value` is `None` for every cell of a merge except the anchor, so a script that counts non-empty cells by column sees gaps and may misidentify the last used column. Read `ws.merged_cells.ranges` and propagate the anchor value when you need a flat table.
+
+### Styled but empty columns
+
+`ws.max_column` counts any cell object, including one that lost its value but kept a fill. A workbook that once had a note in column P reports 16 even when the data ends at D. Prefer the header row: read row 1 and take the last non-empty label.
+
+### Inserting and deleting columns
+
+Deleting a column shifts every index to its right by one, and hardcoded numbers do not follow. When a script must be rerun after a schema change, resolve columns from headers at run time:
+
+```python
+headers = [cell.value for cell in ws[1]]
+def column_of(name: str) -> int:
+    if name not in headers:
+        raise KeyError(f"Missing column: {name}")
+    return headers.index(name) + 1
+```
+
+### Sheet-qualified references
+
+`'Q3 Report'!$AB$12` has three parts: a quoted sheet name, an anchored column, and a row. A parser that splits on `!` and then strips `$` handles the common case, but the sheet name may itself contain `!`, and an unquoted name with spaces is invalid. Match the sheet name and the cell separately instead of splitting on the first `!`.
+
+## A quick check before the script runs
+
+Run the conversion in a browser tab first. Paste the column letters your script uses, confirm the 1-based number and the 0-based index for each, then hardcode the numbers you verified rather than the letters you assumed. The [converter](/tools/excel-column-index/) accepts a whole list, keeps ranges as ranges, and flags anything past XFD, which is exactly the check that catches a column that does not exist in the target workbook.
+
+## Frequently asked questions
+
+### Is openpyxl 0-based or 1-based?
+
+openpyxl is 1-based. `ws.cell(row=1, column=1)` is A1, `ws.max_column` on a five-column sheet returns 5, and `iter_cols(min_col=1, max_col=5)` includes both ends. `column_index_from_string("AB")` in `openpyxl.utils` returns 28 and `get_column_letter(28)` returns "AB", so a 0-based index from another library must be increased by 1 before it reaches openpyxl.
+
+### Why does pandas read the wrong column from my Excel file?
+
+Pandas has two column systems at once and they do not match. `usecols` accepts Excel letters such as "A:C" and is 1-based in letter terms, while `iloc[:, 0]` is a 0-based position and `df["Name"]` is a name lookup. Mixing a letter-derived number with `iloc` shifts the result by one, and a missing header makes every positional read silently land on the wrong column.
+
+### What is the difference between ws.max_column and the last used column?
+
+`ws.max_column` reports the highest column index that has any cell object, including an empty cell that only carries formatting or a stray value that was cleared but kept its style. A sheet that once had data in column H can still report 8 while only A to D hold values. Read the header row and stop at the first empty header when the count looks too large.
+
+### How do I convert an Excel column letter to an index in Python without openpyxl?
+
+Use the bijective base-26 loop: `total = 0`, then for each character `total = total * 26 + (ord(character.upper()) - 64)`. A gives 1, Z gives 26, and AB gives 28, which is the 1-based column number; subtract 1 for a 0-based index. Do not use `int(letters, 36)` or a plain base-26 decode, because Excel has no zero digit and both shortcuts are wrong for columns at or after Z.
+
+## Next steps
+
+The math behind these numbers is in [how Excel base-26 column numbering works](/blog/excel-column-letter-to-number-algorithm/), and the Apps Script side is covered in [mapping Sheets columns to 0-based indexes](/blog/google-sheets-column-letter-to-index-apps-script/). When the cleaned rows leave Python for a database, the [CSV to SQL INSERT generator](/tools/csv-to-sql-insert/) handles quoting and batch sizing, and the [nested JSON to CSV converter](/tools/nested-json-to-csv/) handles the export in the other direction.
