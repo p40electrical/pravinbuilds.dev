@@ -405,7 +405,8 @@ interface ServiceConfig {
   uts?: string;
   usernsMode?: string;
   cgroupParent?: string;
-  macAddress?: string;
+  /** Value from Docker's --mac-address flag, emitted as Compose mac_address. */
+  hardwareAddress?: string;
   tty?: boolean;
   stdinOpen?: boolean;
   notes: string[];
@@ -1310,7 +1311,7 @@ function applyValueFlag(
           token,
         );
       }
-      service.macAddress = value;
+      service.hardwareAddress = value;
       return;
     case "--dns":
       if (!value) failAt(`Invalid ${flagName} value.`, token);
@@ -1903,7 +1904,9 @@ function emitService(lines: string[], service: ServiceConfig, options: ComposeOp
   if (service.uts) lines.push(`${ind}uts: ${quote(service.uts)}`);
   if (service.usernsMode) lines.push(`${ind}userns_mode: ${quote(service.usernsMode)}`);
   if (service.cgroupParent) lines.push(`${ind}cgroup_parent: ${quote(service.cgroupParent)}`);
-  if (service.macAddress) lines.push(`${ind}mac_address: ${quote(service.macAddress)}`);
+  if (service.hardwareAddress) {
+    lines.push(`${ind}mac_address: ${quote(service.hardwareAddress)}`);
+  }
   if (service.tty) lines.push(`${ind}tty: true`);
   if (service.stdinOpen) lines.push(`${ind}stdin_open: true`);
 }
