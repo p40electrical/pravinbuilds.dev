@@ -1,0 +1,168 @@
+---
+title: "LiteLLM Proxy Takeover GHSA-6g5v-v6mm-qqfv: Audit, WAF Rule, and Key Rotation"
+description: "Audit LiteLLM deployments for the 5 Dec 18 GHSAs, catch parse_request_body_like_route: false, and add an Nginx or ALB Content-Type rule."
+pubDate: 2026-12-22
+author: ananya-iyer
+relatedTools: ["litellm-ghsa-6g5v-audit-cli", "pam-ld-preload-audit", "ci-log-exfil-auditor"]
+tags: ["litellm", "security", "ghsa", "kubernetes", "credential-rotation"]
+howToSteps:
+  - "Paste or open requirements.txt, pyproject.toml, Dockerfile or compose file, and config.yaml in the LiteLLM GHSA-6g5v Audit & Mitigation CLI."
+  - "Check that every litellm version is on a fixed release (1.114.1, 1.113.7, 1.112.9, or 1.108.33) and remove general_settings.parse_request_body_like_route: false."
+  - "Download litellm_ghsa_audit.py and run it in CI or on the deployment directory so new image tags cannot drift back to affected ranges."
+  - "Apply the generated Nginx or ALB rule that rejects mixed-case Content-Type headers while remaining proxies upgrade."
+  - "Work through the key-rotation checklist: LITELLM_MASTER_KEY, virtual keys, provider API keys, DATABASE_URL, and cloud credentials."
+faqs:
+  - question: "Which LiteLLM versions fix GHSA-6g5v-v6mm-qqfv?"
+    answer: "Fixed releases are 1.108.33, 1.112.9, 1.113.7, and 1.114.1. Affected ranges are below 1.108.33, 1.109.0 to 1.112.8, 1.113.0 to 1.113.6, and 1.114.0. A fixed release with general_settings.parse_request_body_like_route set to false is vulnerable again, because that setting restores the old authentication body parsing."
+  - question: "Do these LiteLLM advisories have CVE IDs?"
+    answer: "No. BerriAI published five GitHub Security Advisories on 18 December 2026 with no CVE assigned. Scanners that match only CVE identifiers, and CISA KEV feeds, do not list them. Track the GHSA IDs directly: GHSA-6g5v-v6mm-qqfv, GHSA-pr9m-xfj5-j534, GHSA-w3rf-r5cc-8jcg, GHSA-9wxp-g93x-vmcv, and GHSA-p8hg-wgxh-3m7x."
+  - question: "Why does rejecting mixed-case Content-Type headers help?"
+    answer: "The GHSA-6g5v-v6mm-qqfv bypass sends a form Content-Type in mixed case, such as Multipart/Form-Data; boundary=x. Authentication read the body as empty while the route handler parsed the JSON behind it, so field checks were skipped. Rejecting Content-Type values that contain uppercase characters blocks that request shape while normal application/json clients keep working."
+  - question: "Is a WAF rule enough instead of upgrading LiteLLM?"
+    answer: "No. The Content-Type rule is containment for GHSA-6g5v-v6mm-qqfv only. GHSA-w3rf-r5cc-8jcg, GHSA-pr9m-xfj5-j534, GHSA-9wxp-g93x-vmcv, and GHSA-p8hg-wgxh-3m7x use spend-log injection and MCP OAuth discovery paths that the header rule does not cover. Upgrade to a fixed release, remove risky config, then rotate exposed keys."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The [LiteLLM GHSA-6g5v Audit & Mitigation CLI](/tools/litellm-ghsa-6g5v-audit-cli/) scans requirements.txt, pyproject.toml, Dockerfile, and config.yaml in your browser tab for the five 18 December 2026 LiteLLM proxy GHSAs. It flags affected versions, the parse_request_body_like_route: false regression, and risky config keys, then generates a Python CLI, Nginx and ALB Content-Type rules, and a key-rotation checklist.
+
+<ToolCallout slug="litellm-ghsa-6g5v-audit-cli" />
+
+On 18 December 2026, between 07:15 and 07:16 UTC, BerriAI published five security advisories for the LiteLLM proxy package. Two are rated critical: GHSA-6g5v-v6mm-qqfv at CVSS 9.9 and GHSA-pr9m-xfj5-j534 at CVSS 9.8. The most direct route needs only a valid virtual key, even one limited to a single model, and ends with the caller reading `LITELLM_MASTER_KEY`, `DATABASE_URL`, cloud credentials, and provider API keys. With the master key, the caller has full proxy admin access.
+
+This guide covers what each advisory needs, why CVE-keyed scanners stay green, the upgrade regression trap that reopens the 9.9 issue on a fixed release, and how to audit your deployment and rotate what the proxy could reach.
+
+## The five advisories at a glance
+
+| Advisory | CVSS 3.1 | Prerequisite | Impact | Fixed in |
+| --- | --- | --- | --- | --- |
+| [GHSA-6g5v-v6mm-qqfv](https://github.com/BerriAI/litellm/security/advisories/GHSA-6g5v-v6mm-qqfv) | 9.9 Critical | Any valid virtual key | Provider API key theft, SSRF to internal hosts, read of master key, database URL, and cloud credentials | 1.108.33, 1.112.9, 1.113.7, 1.114.1 |
+| [GHSA-pr9m-xfj5-j534](https://github.com/BerriAI/litellm/security/advisories/GHSA-pr9m-xfj5-j534) | 9.8 Critical | None; database configured | Unauthenticated route into spend-log injection that can create a proxy_admin | 1.108.21, 1.111.1 |
+| GHSA-w3rf-r5cc-8jcg | 8.8 High | Any valid key; database configured; default spend and error logging | Spend-log query injection creates a proxy_admin; custom_code guardrail sandbox escape runs commands in the container | 1.108.33, 1.112.9, 1.113.7, 1.114.1 |
+| GHSA-9wxp-g93x-vmcv | 8.2 High | None; database configured | Forged spend entries; gateway-wide budget denial of service when `max_budget` is set | 1.108.33, 1.112.9, 1.113.7, 1.114.1 |
+| GHSA-p8hg-wgxh-3m7x | 7.5 High | OAuth MCP server using discovery that the attacker operates or has compromised | Unchecked MCP OAuth discovery enables SSRF to internal hosts and cloud metadata | 1.108.33, 1.112.9, 1.113.7, 1.114.1 |
+
+The ghost of the first advisory is a body parsing conflict, tracked as CWE-436. The proxy reads each request body twice: once during authentication, which enforces key restrictions and rejects fields such as `api_base` and `user_config`, and again inside the route handler. A request with a mixed-case form Content-Type header, for example `Content-Type: Multipart/Form-Data; boundary=x`, made authentication read the body as empty while the handler read the same body as JSON. Field checks ran against an empty object, and the handler then used the caller's fields.
+
+Two consequences follow. The caller can point the proxy's provider request at an address of their choosing and receive the configured provider API key for that model. The caller can also use `user_config` with `os.environ/...` references to read environment variables of the proxy process, including `LITELLM_MASTER_KEY`. The [CSA research note on the December advisories](https://labs.cloudsecurityalliance.org/research/csa-research-note-litellm-december-advisories-admin-takeover/) and [The Hacker News coverage](https://thehackernews.com/2026/12/critical-litellm-proxy-flaws-enable.html) both describe the same chain.
+
+## Why CVE-keyed scanners stay green
+
+None of the five advisories has a CVE ID. That breaks the usual triage chain in three places:
+
+- **CVE feeds and KEV lists.** Trivy, Grype, and GitHub Dependabot can display GHSA records from the GitHub Advisory Database, but any internal policy that filters on `CVE-*` identifiers, or a KEV-only escalation rule, sees nothing for LiteLLM on 18 December.
+- **Package pins hide the proxy version.** Many deployments pin `litellm` in requirements.txt for local tools and run the proxy from a container image such as `ghcr.io/berriai/litellm:main-v1.113.6` or `docker.litellm.ai/berriai/litellm`. An image tag is not a pip requirement, so requirement-file scanners can miss the running proxy entirely.
+- **Config reopens the hole.** The fix lives in code, but `general_settings.parse_request_body_like_route: false` restores the old authentication parsing at runtime. A version-only scanner reports 1.114.1 as clean while the deployment is exposed again.
+
+The generated `litellm_ghsa_audit.py` scans all four places: requirements and constraints files, pyproject.toml (PEP 621 arrays and Poetry tables), Dockerfile and compose image tags, and config YAML keys. It embeds the affected ranges for each advisory, not a single "latest safe version" number.
+
+## The parse_request_body_like_route: false trap
+
+The advisory text is explicit: authentication now reads the body the way the route handler does, so both steps see the same fields. Setting `general_settings.parse_request_body_like_route` to `false` restores the old way of reading the body at authentication and reintroduces the issue.
+
+Treat this setting like a vulnerability flag:
+
+```yaml
+general_settings:
+  # Reopens GHSA-6g5v-v6mm-qqfv even on 1.114.1. Remove this line.
+  parse_request_body_like_route: false
+```
+
+Remove the setting or set it to `true`. If your runbook added it to work around a routing bug, fix the route or move that path behind a separate internal proxy instead of restoring the old parser.
+
+## Fixed versions by release line
+
+A single upgrade target does not fit every branch. The five advisories fix different ranges:
+
+| Your current version | Fixed release to deploy | Why |
+| --- | --- | --- |
+| Below 1.108.21 | 1.108.33 | 1.108.21 fixes only GHSA-pr9m-xfj5-j534; the other four need 1.108.33 |
+| 1.108.21 to 1.108.32 | 1.108.33 | Still affected by GHSA-6g5v-v6mm-qqfv and three others |
+| 1.109.0 to 1.111.0 | 1.111.1 or 1.114.1 | 1.111.1 fixes GHSA-pr9m-xfj5-j534 only; the 1.113.7 or 1.114.1 release covers the rest |
+| 1.111.1 to 1.112.8 | 1.112.9 | First fixed release on the 1.112 line |
+| 1.113.0 to 1.113.6 | 1.113.7 | First fixed release on the 1.113 line |
+| 1.114.0 | 1.114.1 | Only fixed release on the 1.114 line |
+
+The 1.108 line is the edge case that trips checklist upgrades. Someone reading "fixed in 1.108.21" patches to 1.108.21 and still runs a build exposed to the 9.9 issue. The audit tool reports every advisory that matches your pinned version so this does not get lost.
+
+## Three real-world deployment edge cases
+
+**1. Image tags that do not look like semver.** Proxy containers often use tags like `main-v1.113.6` or `stable-v1.112.8`. A naive requirement parser reads no version at all. The tool extracts the first `X.Y.Z` sequence from known LiteLLM image names (`ghcr.io/berriai/litellm`, `litellm/litellm`, `docker.litellm.ai/berriai/litellm`, `berriai/litellm`) and Dockerfile `ARG LITELLM_VERSION=...` values, and reports the image line and line number.
+
+**2. Open-ended dependency ranges.** A requirements line like `litellm>=1.100.0` or a Poetry dependency `litellm = "^1.112.0"` is not clean just because a newer release exists. The checker intersects each declared range with every advisory range and flags overlap. For example, `litellm>=1.114.1` excludes all five affected ranges, while `litellm>=1.112.9` still allows 1.113.0, which is vulnerable again.
+
+**3. Mixed versions during a rolling deploy.** Upgrading a Deployment with several replicas leaves old and new pods behind the same load balancer for a time. Any old replica is enough for the advisory chain, so the containment rule matters until the rollout finishes. The generated rules vary by edge:
+
+```nginx
+map $http_content_type $litellm_ct_has_upper {
+    default 0;
+    "~[A-Z]" 1;
+}
+
+server {
+    location / {
+        if ($litellm_ct_has_upper) {
+            return 415 '{"error":"mixed-case Content-Type rejected"}';
+        }
+        proxy_pass http://litellm:4000;
+    }
+}
+```
+
+On AWS, an ALB listener rule with an `http-header` condition can use regex values on the Content-Type header (`.*[A-Z].*`) and return a fixed 415 response. The tool prints both configurations, including the `aws elbv2 create-rule` command. Check that your client libraries send lowercase content types before rollout, because the rule blocks any Content-Type value that contains an uppercase letter, as the bypass request did.
+
+## Audit approaches compared
+
+| Approach | Checks pinned versions | Checks Docker image tags and ranges | Catches parse_request_body_like_route: false | Works with no CVE IDs | Generates WAF rule and rotation steps |
+| --- | --- | --- | --- | --- | --- |
+| CVE-keyed vulnerability scanner | Yes | Depends on image scanning setup | No | No | No |
+| Manual GHSA reading | Slow | No | Only if the reviewer remembers | Yes, by hand | No |
+| `litellm_ghsa_audit.py` from this tool | Yes | Yes | Yes | Yes | No, scans only |
+| This audit page and generated artifacts | Yes | Yes | Yes | Yes | Yes |
+
+The Python CLI is one file with no third-party packages. Run it locally or in CI before building the image:
+
+```bash
+python litellm_ghsa_audit.py .
+# exits 1 when critical or high findings exist
+python litellm_ghsa_audit.py . --json > litellm-audit.json
+```
+
+The browser auditor redacts literal `master_key`, API key, and database URL values before it writes evidence into findings, so a pasted config file does not leak secrets into a shared report or URL hash. Remove or mask `api_key` values before you paste config files anyway, since other tooling may show raw text.
+
+## What to rotate after exposure
+
+If an affected release was reachable by anyone holding a virtual key, treat the proxy environment as read. Work through the order in the generated checklist:
+
+1. **Contain and upgrade.** Move every proxy and worker to 1.114.1, 1.113.7, 1.112.9, or 1.108.33, remove `parse_request_body_like_route: false`, and put the Content-Type rule in front while the rollout finishes.
+2. **Rotate the master key and virtual keys.** Generate a new `LITELLM_MASTER_KEY` in your secret manager, then re-issue or revoke virtual keys you cannot account for.
+3. **Rotate provider keys, database password, and cloud credentials.** Every provider key in `model_list` was reachable through the provider redirect path, and `DATABASE_URL` plus cloud credentials were readable through proxy environment variables.
+4. **Check for admin abuse.** Review proxy_admin accounts, spend logs for forged guardrail cost, and custom_code guardrails. Remove custom_code guardrails; GHSA-w3rf-r5cc-8jcg reaches command execution through them after creating a proxy_admin.
+5. **Review network logs.** Look for requests to internal hosts, `169.254.169.254`, and unusual provider `api_base` values from the proxy.
+
+The tool's rotation tab has the full checklist with checkboxes you can paste into an incident ticket.
+
+## Frequently asked questions
+
+### Which LiteLLM versions fix GHSA-6g5v-v6mm-qqfv?
+
+Fixed releases are 1.108.33, 1.112.9, 1.113.7, and 1.114.1. Affected ranges are below 1.108.33, 1.109.0 to 1.112.8, 1.113.0 to 1.113.6, and 1.114.0. A fixed release with `general_settings.parse_request_body_like_route` set to `false` is vulnerable again, because that setting restores the old authentication body parsing.
+
+### Do these LiteLLM advisories have CVE IDs?
+
+No. BerriAI published five GitHub Security Advisories on 18 December 2026 with no CVE assigned. Scanners that match only CVE identifiers, and CISA KEV feeds, do not list them. Track the GHSA IDs directly: GHSA-6g5v-v6mm-qqfv, GHSA-pr9m-xfj5-j534, GHSA-w3rf-r5cc-8jcg, GHSA-9wxp-g93x-vmcv, and GHSA-p8hg-wgxh-3m7x.
+
+### Why does rejecting mixed-case Content-Type headers help?
+
+The GHSA-6g5v-v6mm-qqfv bypass sends a form Content-Type in mixed case, such as `Multipart/Form-Data; boundary=x`. Authentication read the body as empty while the route handler parsed the JSON behind it, so field checks were skipped. Rejecting Content-Type values that contain uppercase characters blocks that request shape while normal `application/json` clients keep working.
+
+### Is a WAF rule enough instead of upgrading LiteLLM?
+
+No. The Content-Type rule is containment for GHSA-6g5v-v6mm-qqfv only. GHSA-w3rf-r5cc-8jcg, GHSA-pr9m-xfj5-j534, GHSA-9wxp-g93x-vmcv, and GHSA-p8hg-wgxh-3m7x use spend-log injection and MCP OAuth discovery paths that the header rule does not cover. Upgrade to a fixed release, remove risky config, then rotate exposed keys.
+
+## Related tools
+
+- [JSON Formatter](/tools/json-formatter/) formats the `--json` audit output for tickets and reviews.
+- [CI Log Exfiltration Auditor](/tools/ci-log-exfil-auditor/) checks workflows and logs for encoded exfiltration patterns if you suspect the proxy environment leaked further.
+- [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/) checks jump hosts and appliances after a proxy host is suspected of tampering.
+- Build log: [LiteLLM GHSA-6g5v Audit & Mitigation CLI](/journey/litellm-ghsa-6g5v-audit-cli/).
