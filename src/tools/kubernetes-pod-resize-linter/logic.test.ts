@@ -430,9 +430,7 @@ spec:
       cpu: 800m
       memory: 1Gi
 `;
-    const podLevelIntTarget = podLevelPod
-      .replaceAll("cpu: 800m", 'cpu: "2"')
-      .replaceAll("memory: 1Gi", "memory: 1Gi");
+    const podLevelIntTarget = podLevelPod.replaceAll("cpu: 800m", 'cpu: "2"');
     const podInteger = codes(
       lintPodResize({
         manifest: podLevelPod,
