@@ -1,0 +1,127 @@
+---
+title: "Meta Muse Realtime Voice vs Inworld Realtime STT-1.5: Voice Agent Cost, Latency, and session.delegation Setup"
+description: "Compare Meta Muse Realtime Voice ($0.02/min, 880 ms TTFA) vs cascaded Inworld STT-1.5 ($0.10/hr, 58 ms TTFS) on cost, latency, and delegation JSON."
+pubDate: 2026-12-21
+author: aarav-mehta
+relatedTools: ["voice-agent-cost-latency-calculator", "decision-model-schema-cost-calc", "json-formatter"]
+tags: ["voice-ai", "meta-muse", "inworld", "stt", "latency", "cost-calculator"]
+howToSteps:
+  - "Open the Voice Agent Cost & Latency Calculator and enter your monthly calls, average duration, turns per call, silence share, and agent speech share."
+  - "Choose a Meta Muse session.delegation mode (RESPONSES, CLIENT, or NONE), enter your backend token rates, and paste any JSON Schema function tools."
+  - "Configure Inworld Realtime STT-1.5 add-ons (Speaker Diarization, Voice Profile, VAD gating, SAVA endpointing) plus your downstream LLM and TTS rates."
+  - "Compare total monthly cost, break-even LLM+TTS budget per minute, and end-to-end turn latency, then copy the report, CSV, or validated session.delegation JSON."
+faqs:
+  - question: "How do Meta Muse Realtime Voice ($0.02/min) and Inworld Realtime STT-1.5 ($0.10/hr) differ in billing scope?"
+    answer: "Meta Muse Realtime Voice bills $0.02 per minute ($1.20/hr) of connected WebSocket session time—including silence—for end-to-end speech-to-speech I/O, plus separate per-token charges when using RESPONSES delegation. Inworld Realtime STT-1.5 bills $0.10/hr for speech-to-text and built-in SAVA turn detection only; a full cascaded agent still adds downstream LLM, TTS, and optional diarization or Voice Profile fees."
+  - question: "Does Meta Muse's 880 ms TTFA beat Inworld STT-1.5's 58 ms TTFS in real conversations?"
+    answer: "Not directly—TTFA (time to first audio) and TTFS (time to final transcript segment) measure different milestones. Inworld's 58 ms TTFS ends at text; a caller only hears a reply after SAVA endpointing (~180 ms), LLM TTFT (~320 ms), TTS TTFA (~180 ms), and orchestration overhead (~90 ms), totaling roughly 828 ms. Muse's 880 ms TTFA already includes audio generation."
+  - question: "When should you choose session.delegation type RESPONSES instead of CLIENT?"
+    answer: "Use RESPONSES when you want Meta's server-side Muse text model to run JSON Schema function tools or web_search asynchronously in the background while the voice model keeps talking; you pay standard token rates for that backend model. Use CLIENT when your own application owns private databases, credentials, or an existing agent loop—Meta bills only the $0.02/min audio rate."
+  - question: "How do diarization and Voice Profile affect Inworld Realtime STT-1.5 cost?"
+    answer: "Speaker Diarization and Voice Profile (emotion, age, gender, accent, and vocal style confidence scores from 0.0 to 1.0) are billed per second on top of the $0.10/hr STT-1.5 base rate for the audio analyzed. Because exact add-on pricing varies by plan tier, the calculator keeps both $/hr add-on inputs editable so you can plug in your account rate."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Meta Muse Realtime Voice (`$0.02/min`, `880 ms` TTFA) cannot be compared line-for-line against Inworld Realtime STT-1.5 (`$0.10/hr`, `58 ms` TTFS) without adding downstream LLM and TTS costs to the cascaded pipeline. The [Voice Agent Cost & Latency Calculator](/tools/voice-agent-cost-latency-calculator/) runs locally in your browser tab to model full monthly spend, break-even thresholds, end-to-end turn latency, and a validated `session.delegation` JSON template before you commit to a speech stack.
+
+<ToolCallout slug="voice-agent-cost-latency-calculator" />
+
+Comparing a speech-to-speech model against a speech-to-text API is one of the most common pricing mistakes in voice AI architecture reviews. On sticker price alone, `$0.10/hr` looks twelve times cheaper than `$1.20/hr`. In production, a cascaded agent also pays for silence confirmation, a reasoning LLM on every turn, voice synthesis for every spoken minute, and orchestration hops between providers—while Meta Muse bills connected WebSocket time even during silence and bills delegation tokens separately when using server-side `RESPONSES`.
+
+*Source note: pricing and latency anchors reflect Meta Model API documentation for Muse Realtime Voice (`meta/muse-realtime-voice-1.0`, `$0.02/min` connected session time billed per second, asynchronous `session.delegation`) and Inworld Realtime STT-1.5 documentation (`$0.10/hr` base transcription, ~58 ms TTFS, built-in SAVA turn detection, optional per-second Speaker Diarization and Voice Profile add-ons). Exact delegation model token rates and Inworld add-on rates vary by model/tier and are editable in the calculator.*
+
+## Meta Muse Realtime Voice vs Inworld Realtime STT-1.5 at a glance
+
+Muse Realtime Voice is a single-WebSocket speech-to-speech model; Inworld Realtime STT-1.5 is a streaming transcription layer with turn detection meant to feed a cascaded LLM + TTS pipeline.
+
+| Dimension | Meta Muse Realtime Voice (`meta/muse-realtime-voice-1.0`) | Cascaded Inworld Realtime STT-1.5 Pipeline |
+| --- | --- | --- |
+| Base published rate | `$0.02/min` (`$1.20/hr`) connected WebSocket time | `$0.10/hr` STT-1.5 base transcription (all plans) |
+| Billing granularity | Per second, **inclusive of silence** | Per second on streamed/analyzed audio |
+| Optional add-ons | Delegation tokens (`RESPONSES` mode) billed at backend text model rates | Speaker Diarization & Voice Profile billed per second (plan-tier rate) |
+| Headline latency metric | **880 ms TTFA** (time to first audio) | **58 ms TTFS** (time to final segment — text only) |
+| Turn detection | Native endpointing inside the speech model | Built-in **SAVA** turn detector on the STT stream |
+| Tool execution | Async `session.delegation` (`RESPONSES` or `CLIENT`) | Direct function calling in your downstream LLM loop |
+| Hidden cost / latency driver | Silence minutes billed at `$0.02/min` + delegation prompts | Downstream LLM tokens, TTS minutes, and STT -> LLM -> TTS hops |
+| Best fit | Rapid single-socket prototyping, expressive native prosody, async filler UX | Tight unit-economics control, multi-speaker analytics, custom LLM/TTS routing |
+
+## Worked benchmark: 10,000 support calls per month
+
+At 10,000 calls/month averaging 4.5 minutes (`45,000` call minutes / `750` hours), 12 user turns per call (`120,000` turns), 30% silence, and 40% agent speech, the cascaded pipeline costs `$456.60/mo` versus `$941.76/mo` for Meta Muse—even though both use the same editable `$0.50 / $1.50` per-1M token assumption for reasoning.
+
+| Line item | Meta Muse (`RESPONSES`) | Cascaded Inworld STT-1.5 | Notes |
+| --- | --- | --- | --- |
+| Core audio / STT | `$900.00` | `$75.00` | Muse: `45,000 min × $0.02`; STT-1.5: `750 hr × $0.10` |
+| Diarization + Voice Profile | N/A | `$0.00` | Disabled in baseline; billed per second when enabled |
+| Delegation / LLM tokens | `$41.76` | `$111.60` | Muse delegates 40% of turns (`48k` calls); cascade runs LLM on `120k` turns |
+| Downstream TTS | Included | `$270.00` | `18,000` agent-spoken minutes (`40%`) × `$0.015/min` |
+| **Total monthly cost** | **`$941.76`** | **`$456.60`** | Cascade saves `$485.16/mo` (`51.5%`) in this baseline |
+| **Effective cost / call** | **`$0.0942`** | **`$0.0457`** | Break-even cascade LLM+TTS budget: `$0.0193/call-min` |
+| **End-to-end turn latency** | **`880 ms`** | **`828 ms`** | SAVA `180` + STT `58` + LLM `320` + TTS `180` + hop `90` |
+
+Two takeaways stand out immediately from this reproducible baseline:
+
+1. **TTS—not STT—dominates the cascaded bill.** Inworld STT-1.5 is only 16% of the cascaded total (`$75` out of `$456.60`), while TTS is 59% (`$270`). Switching to a pricier `$0.05/min` TTS voice quickly closes the gap with Muse.
+2. **Latency flips depending on blocking waits and endpointing.** At `180 ms` SAVA endpointing and `320 ms` LLM TTFT, the cascaded stack finishes ~52 ms ahead of Muse's `880 ms` TTFA. If your downstream LLM takes `700 ms` TTFT instead, Muse pulls ahead by ~328 ms on conversational turns—especially because async filler speech hides background delegation time.
+
+## How to configure `session.delegation` cleanly
+
+Meta Muse Realtime Voice does not execute function calls inside the audio model itself; instead, you pass `session.delegation` inside the initial WebSocket session frame. Choose `RESPONSES` for managed backend execution on a Muse text model, or `CLIENT` to route tool calls to your own server:
+
+```json
+{
+  "model": "meta/muse-realtime-voice-1.0",
+  "session": {
+    "instructions": "You are a concise, natural voice support assistant. Acknowledge briefly before delegating live lookups.",
+    "voice": "rain",
+    "delegation": {
+      "type": "RESPONSES",
+      "model": "muse-ember-1.0-max",
+      "instructions": "Handle tool calls accurately and return concise factual summaries suitable for spoken replies.",
+      "tools": [
+        {
+          "type": "function",
+          "name": "lookup_order_status",
+          "description": "Fetch live shipment tracking status and ETA for a customer order ID.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "order_id": { "type": "string", "description": "Order identifier such as ORD-10482." },
+              "include_events": { "type": "boolean" }
+            },
+            "required": ["order_id"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "parallel_tool_calls": true,
+      "max_tool_calls_per_answer": 3,
+      "responses": {
+        "include_input_audio": false
+      }
+    }
+  }
+}
+```
+
+If you omit `session.delegation` entirely, the speech model answers strictly from internal weights and will hallucinate live order statuses, prices, or policies. Use the calculator's **Delegation JSON** tab to validate custom tool schemas with line and column feedback before sending them over the WebSocket.
+
+## Three real-world edge cases that skew voice-agent budgets
+
+### 1. Connected silence billing vs client-side VAD gating
+
+Meta bills `$0.02/min` continuously while the WebSocket is open, regardless of who is talking. On a `4.5`-minute call with `50%` silence across `10,000` calls, **`$450/mo`** goes strictly to silence. In a cascaded Inworld STT-1.5 setup, adding client-side VAD to suppress silence cuts billed STT, diarization, and Voice Profile hours in half—saving `375` billed hours/month in our example—at the cost of careful pre-roll buffering so you do not clip initial syllables or delay SAVA end-of-turn cues.
+
+### 2. Enabling Speaker Diarization and Voice Profile on multi-speaker calls
+
+Inworld's Speaker Diarization and Voice Profile add-ons run alongside STT-1.5 and bill per second on analyzed audio, even when an utterance returns an empty attribute set. On a sales discovery queue with both add-ons enabled, effective STT-only cost climbs above `$0.10/hr` (for instance, `+$0.04/hr` diarization and `+$0.06/hr` Voice Profile doubles the STT line to `$0.20/hr`, still far below LLM and TTS spend). Toggle them on only for queues where speaker labels or emotion/accent/style scores actually drive routing or QA.
+
+### 3. `responses.include_input_audio: true` and blocking tool waits
+
+Setting `responses.include_input_audio` to `true` forwards the caller's latest raw audio buffer alongside the transcript to the backend Muse text model. That helps when prosody, hesitation, or background noise matters for downstream classification, but it increases backend input token spend beyond transcript-only estimates. Likewise, async filler speech keeps perceived latency at `880 ms`, whereas forcing the caller to wait for a synchronous database lookup adds `delegationBlockingWaitMs` straight onto perceived turn latency.
+
+## Related tools in this cluster
+
+- Compare structured routing costs across generative baselines with the [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/).
+- Validate or reformat exported `session.delegation` payloads in the [JSON Formatter](/tools/json-formatter/) via the calculator's one-click **Send to JSON Formatter** button.

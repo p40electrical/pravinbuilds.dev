@@ -1,0 +1,35 @@
+---
+title: "Voice Agent Cost & Latency Calculator"
+description: "Ship log: comparing Meta Muse Realtime Voice ($0.02/min) against cascaded Inworld Realtime STT-1.5 ($0.10/hr) with a validated session.delegation JSON builder."
+pubDate: 2026-12-21
+author: aarav-mehta
+relatedTools: ["voice-agent-cost-latency-calculator", "decision-model-schema-cost-calc", "json-formatter"]
+---
+
+The Voice Agent Cost & Latency Calculator is live: [Voice Agent Cost & Latency Calculator](/tools/voice-agent-cost-latency-calculator/).
+
+Teams evaluating real-time voice stacks keep comparing two numbers that do not measure the same thing: Meta Muse Realtime Voice at `$0.02/min` (`$1.20/hr`, `880 ms` TTFA) against Inworld Realtime STT-1.5 at `$0.10/hr` (`58 ms` TTFS). This tool puts both architectures on an apples-to-apples monthly budget, breaks down end-to-end turn latency, and emits a validated `session.delegation` WebSocket JSON template in the same tab.
+
+## What shipped
+
+- **Apples-to-apples cost model.** Pure TypeScript math in `logic.ts` compares Meta Muse (`$0.02/min` connected WebSocket time inclusive of silence + `RESPONSES` delegation tokens) against a complete cascaded Inworld STT-1.5 pipeline (base `$0.10/hr`, optional per-second Speaker Diarization and Voice Profile add-ons, downstream LLM tokens, and agent-spoken TTS minutes).
+- **End-to-end latency bars.** Side-by-side proportional segments contrast Muse TTFA (+ optional blocking delegation wait) against SAVA endpointing + STT-1.5 TTFS + LLM TTFT + TTS TTFA + orchestration hop overhead.
+- **Break-even and silence accounting.** Reports how much Muse spend pays for connected silence, the maximum cascaded `LLM + TTS` budget per call-minute that still matches Muse, and the delegation turn percentage where Muse crosses cascaded cost.
+- **Validated `session.delegation` JSON template.** Generates `RESPONSES`, `CLIENT`, or `NONE` handshake payloads with custom JSON Schema tool validation, `Line X, Col Y` error reporting, `web_search`, `parallel_tool_calls`, and `responses.include_input_audio`.
+- **Presets, exports, sharing, and MCP.** Includes four one-click call-center presets, Report / Delegation JSON / CSV / JSON output tabs, URL-hash sharing, a handoff to JSON Formatter, and a `remote-and-stdio` MCP adapter (`voice_agent_cost_latency_calculator`).
+
+## One technical lesson: do not invent unpublished plan-tier rates
+
+The initial sketch tried to hardcode fixed presets for Meta backend delegation token prices and Inworld's per-second diarization and Voice Profile add-ons. Checking the current documentation showed that while the anchor rates (`$0.02/min` and `880 ms` TTFA for Muse Realtime Voice; `$0.10/hr` and `58 ms` TTFS for Inworld STT-1.5) are clearly published, delegation tokens follow whichever backend text model you pick in `RESPONSES` mode and Inworld add-on fees vary by plan tier.
+
+Instead of pretending a single hardcoded dollar figure is universal, the calculator loads the published anchor rates as defaults, marks every add-on and backend token rate as editable, and emits an explicit modeling note whenever diarization, Voice Profile, `CLIENT` compute, or `responses.include_input_audio` is turned on. That keeps the default benchmark reproducible without hiding the variables that change between accounts.
+
+## Verification
+
+Verified with Biome formatting/linting, `pnpm typecheck`, Vitest unit and MCP adapter tests, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop and `375px` mobile widths.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guide: [Meta Muse Realtime Voice vs Inworld Realtime STT-1.5: Voice Agent Cost, Latency, and session.delegation Setup](/blog/meta-muse-realtime-voice-vs-inworld-stt-cost-latency/).
