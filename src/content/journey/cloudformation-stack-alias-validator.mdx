@@ -1,0 +1,41 @@
+---
+title: "CloudFormation Stack Alias & IAM Validator"
+description: "Ship log: a browser validator for CloudFormation alias rules and collisions that catches alias-in-Resource IAM traps and exports set-alias and drift scripts."
+pubDate: 2026-12-22
+author: kabir-nair
+relatedTools: ["cloudformation-stack-alias-validator", "terraform-lockfile-verifier", "json-formatter"]
+---
+
+The CloudFormation stack alias validator is live: [CloudFormation Stack Alias & IAM Validator](/tools/cloudformation-stack-alias-validator/).
+
+AWS shipped stack aliases on 17 December 2026. The command is small, but three rules around it are easy to get wrong: a stack holds one alias, alias names collide with existing stack names under a different error than with other active aliases, and IAM policies that name the alias in `Resource` never match because CloudFormation resolves the alias before authorization. The tool checks all of that in the browser and exports the two scripts I actually want during a rename.
+
+## What shipped
+
+The tool is a two-panel workspace with four output tabs and no server calls:
+
+- **Alias rules and collision report.** Checks `^[A-Za-z][A-Za-z0-9-]{0,127}$` with a specific reason for each failure (leading digit, underscore, Unicode character, over 128 characters), then maps collisions to `ValidationError`, `AlreadyExistsException`, and `LimitExceededException`. Alias versus existing stack name uses case-sensitive comparison.
+- **Two-step limit handling.** If the stack already has an alias, the report explains that `SetAlias` returns `LimitExceededException` and the generated script removes the current alias first. If the desired alias matches the current alias, the script skips the change and verifies instead.
+- **Stack ARN handling.** A pasted stack ARN supplies its partition, Region, account, and stack name, and the script targets the ARN. Mismatches between the ARN, the region or account fields, or the stack name become warnings or errors instead of silently generating the wrong pattern.
+- **IAM alias trap audit.** Paste an existing policy and the audit flags any statement that names the alias in `Resource`, for `Allow` and `Deny`, with the stack ARN pattern to use instead. It also catches stack ARNs missing the unique ID part, actions aimed at other stacks, wildcard actions, and `Resource: "*"` on actions that support stack scoping.
+- **Least-privilege IAM JSON.** The generated policy scopes `SetAlias`, `RemoveAlias`, `DescribeStacks`, drift detection, and drift listing to the stack ARN with `/*`. `DescribeStackDriftDetectionStatus` and `BatchDescribeTypeConfigurations` sit in a separate statement with `Resource: "*"` because those actions do not support resource-level permissions.
+- **Two Bash scripts.** `set-alias.sh` removes an existing alias first when needed, sets the new alias, and verifies with `describe-stacks --query` so you see the real stack name beside the alias. `detect-stack-drift.sh` starts drift detection through the alias, polls the status up to 30 times, then lists drifted resources. If validation has an error, `set-alias.sh` becomes a blocked stub that exits 1, and the drift script targets the stack name instead of the unusable alias.
+- **MCP adapter and sharing.** The same logic powers a `cloudformation_stack_alias_validator` adapter with a 128 KB input cap, and inputs can be shared in the URL hash.
+
+## The lesson: two IAM details that are not in the happy-path example
+
+My first generated drift policy looked cleaner than the one that shipped. It put every CloudFormation action, `DescribeStackDriftDetectionStatus` included, on the stack ARN wildcard. Then I checked the service authorization reference for that action: it does not support resource-level permissions at all. The same is true for `BatchDescribeTypeConfigurations`, which drift detection also needs. A policy that scopes those actions to the stack ARN blocks the very script it was generated for. Splitting them into a statement with `Resource: "*"` is required; the tool now explains why that wildcard exists and its own audit accepts `"*"` only when a statement contains nothing but actions that cannot be scoped.
+
+The second detail is that drift detection reads resources with the caller's credentials. Granting the CloudFormation drift actions is not enough if the caller cannot describe the resources in the stack, such as EC2 instances. The generated policy cannot know which resource types a stack contains, so the drift script and validation report say plainly that read permissions for those resource types are also needed. Drift detection also does not inspect nested stacks from the parent, so the script prints that reminder when it finishes.
+
+The IAM alias trap got a similar correction of my own mental model. I assumed a `Deny` naming the alias would at least fail closed. It does not: CloudFormation resolves the alias to the stack ARN before evaluating IAM, so both `Allow` and `Deny` statements that name the alias never match. The audit message and the guide both say that out loud now.
+
+## Verification
+
+I checked the tool with Biome, `pnpm typecheck`, Vitest logic and MCP tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the output was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+A companion guide shipped with this tool: [Renaming Legacy CloudFormation Stacks Without Recreating Stateful Databases or Breaking IAM](/blog/cloudformation-stack-alias-rename-iam-policy/).

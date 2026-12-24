@@ -1,0 +1,234 @@
+---
+title: "Renaming Legacy CloudFormation Stacks Without Recreating Stateful Databases or Breaking IAM"
+description: "Rename legacy CloudFormation stacks with aliases, validate naming and collision errors, and avoid the IAM trap where an alias in Resource grants zero access."
+pubDate: 2026-12-22
+author: kabir-nair
+relatedTools: ["cloudformation-stack-alias-validator", "terraform-lockfile-verifier", "json-formatter"]
+tags: ["aws", "cloudformation", "iam", "devops", "infrastructure-as-code"]
+howToSteps:
+  - "Pick an alias that matches ^[A-Za-z][A-Za-z0-9-]{0,127}$ and does not match any existing stack name or another active alias in the same account and Region."
+  - "Paste the legacy stack name, the alias, the stack ARN, the existing alias, and your stack and alias inventory into the CloudFormation Stack Alias & IAM Validator to check collisions."
+  - "Paste the IAM policy used by your pipeline and confirm no statement names the alias in Resource; scope stack actions to the stack ARN with the /* suffix instead."
+  - "Review the generated least-privilege IAM policy, then run the generated set-alias script, which removes the existing alias first when the stack already has one, and verify with describe-stacks."
+  - "Update automation to use the alias where it is supported, run the generated detect-stack-drift script, and remember to run drift detection on each nested stack separately."
+faqs:
+  - question: "How do I rename a CloudFormation stack without recreating its resources?"
+    answer: "Set an alias on the existing stack with aws cloudformation set-alias --stack-name OLD_NAME --alias-name NEW_NAME. The alias becomes a second name for the same stack. The stack ARN, stack ID, physical resource IDs, deployed resources, and deployment history do not change, so stateful resources such as databases are not recreated. Both names work while the alias is set, and there is no extra cost."
+  - question: "Why does putting a stack alias in an IAM Resource element grant zero access?"
+    answer: "CloudFormation resolves an alias to the stack ARN before it evaluates IAM permissions, so authorization always compares the request with the resolved stack ARN, never with the alias name. A statement whose Resource is the alias never matches and grants no access, and a Deny that names the alias never restricts access either. Scope stack actions to arn:partition:cloudformation:region:account:stack/stack-name/* instead. A Deny on the stack ARN still applies when the caller passes the alias."
+  - question: "Which CloudFormation errors mean the alias name is unusable?"
+    answer: "SetAlias returns ValidationError when the alias matches the name of an existing stack in the same account and Region. It returns AlreadyExistsException when the alias matches another active alias, and CreateStack returns AlreadyExistsException while an active alias reserves that name. It returns LimitExceededException when the stack already has an alias: a stack can hold only one, so run remove-alias first, then set-alias with the new name."
+  - question: "Which CloudFormation operations accept a stack alias, and what still needs the old name?"
+    answer: "Describe, update, change set, delete, policy, template, and drift operations accept the alias in place of the stack name, including detect-stack-drift and describe-stack-resource-drifts. CreateStack always needs a real new stack name, and StackSets operations use stack set names. The stack ARN always keeps the original stack name, and aliases resolve only inside the calling account. Parent stack drift detection does not inspect nested stacks."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A CloudFormation stack alias is a second name for an existing stack. Set it with `aws cloudformation set-alias --stack-name OLD_NAME --alias-name NEW_NAME`; the stack ARN, physical resource IDs, and deployment history stay unchanged. IAM policies must reference the stack ARN, never the alias, because CloudFormation resolves the alias before authorization and an alias in `Resource` grants zero access.
+
+<ToolCallout slug="cloudformation-stack-alias-validator" />
+
+## What stack aliases shipped on 17 December 2026
+
+AWS added **stack aliases** to CloudFormation on 17 December 2026. Before that, the only way to change a stack name was to delete the stack and recreate it, which is a non-starter when the stack owns an RDS instance, an S3 bucket with data, or an EFS file system. Stack refactoring moves resources between stacks; it does not rename a stack. A stack alias fills that gap without touching resources.
+
+Here is what the feature does and does not do:
+
+- **One extra name, not a new stack.** Both the original stack name and the alias work while the alias is set. There is no extra cost.
+- **One alias per stack.** Setting a second alias returns `LimitExceededException` until you remove the existing one. `remove-alias --alias-name <alias>` succeeds even when the alias does not exist, and a removed alias name is reusable immediately.
+- **The ARN does not change.** The stack ARN still ends with `stack/<original-name>/<unique-id>`, and stack outputs, exports, and resource physical IDs keep their old values. Anything that grants or checks IAM against the stack ARN keeps working unchanged.
+- **The alias name is reserved.** While an alias is active, `CreateStack` with that name returns `AlreadyExistsException`. Deleting the stack removes its alias when the delete completes.
+- **Resolution order is name first, then alias.** If a stack exists with that name, the name wins. Aliases resolve only inside the calling account and Region, so a cross-account caller cannot use another account's alias.
+- **Supported operations.** The CLI and API accept an alias wherever a stack name is accepted for cancel-update-stack, continue-update-rollback, change set operations, delete-stack, describe-stack-resources, describe-stack-resource-drifts, the describe operations, execute-change-set, get-template, get-stack-policy, rollback-stack, set-stack-policy, update-stack, update-termination-protection, signal-resource, detect-stack-drift, and detect-stack-resource-drift. `CreateStack` does not accept an alias for the stack being created, and StackSets operations use stack set names.
+
+## Alias naming rules and the collision error table
+
+Alias names follow the same character rules as stack names:
+
+```text
+^[A-Za-z][A-Za-z0-9-]{0,127}$
+```
+
+That means:
+
+1. The first character must be an ASCII letter (`A` to `Z` or `a` to `z`). A leading digit or hyphen fails.
+2. The remaining characters can be ASCII letters, digits, and hyphens only. Underscores, dots, spaces, slashes, and Unicode characters such as `é` fail.
+3. The maximum length is 128 characters, so one letter plus 127 more characters passes and 129 fails.
+4. Comparison is case-sensitive. `Prod-Orders` and `prod-orders` are different names.
+
+Before you reach naming, understand what each collision error means. The fix differs for each:
+
+| Error or condition | When CloudFormation returns it | What to do |
+| --- | --- | --- |
+| `ValidationError` | `SetAlias` alias matches the name of an existing stack in the same account and Region | Pick an alias that no existing stack uses; check case-sensitively |
+| `AlreadyExistsException` from `SetAlias` | Alias matches another active alias in the same account and Region | Remove the alias from the other stack first, or choose a different alias |
+| `AlreadyExistsException` from `CreateStack` | Alias is active, so the name is reserved even though the alias is not a stack | Wait for the alias to be removed, or create the stack with a different name |
+| `LimitExceededException` from `SetAlias` | The stack already has an alias | Run `remove-alias` for the old alias, then `set-alias` with the new name |
+| No error, but nothing resolves | Alias was removed, mistyped, or the caller is in another account | Check `describe-stacks --stack-name <alias>` in the same account and Region |
+
+The two-step limit is the one that bites during a rename. When `poc-orders-db` already carries `legacy-orders-db` and you want `prod-orders-db`, the sequence is `remove-alias --alias-name legacy-orders-db`, then `set-alias --stack-name <stack> --alias-name prod-orders-db`. There is a short window with no alias between the two calls, and the old name still works the whole time because the stack name never changes.
+
+## The silent IAM trap: an alias in Resource grants zero access
+
+This is the part that breaks pipelines quietly. AWS added two independent IAM actions for managing aliases, `cloudformation:SetAlias` and `cloudformation:RemoveAlias`, and documented an example policy that scopes them to the stack ARN:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ManageStackAlias",
+      "Effect": "Allow",
+      "Action": ["cloudformation:SetAlias", "cloudformation:RemoveAlias"],
+      "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/poc-orders-db/*"
+    }
+  ]
+}
+```
+
+Notice the resource: the stack ARN for the original stack name, ending in `/*`. The wildcard matches the unique stack ID part of the ARN and does not widen access to other stacks.
+
+Now consider what happens when someone writes the policy with the new name instead, because the alias is the name the pipeline now uses:
+
+| Statement | Effect at authorization time |
+| --- | --- |
+| `Allow` on `...:stack/prod-orders-db/*` (the alias) | Never matches; grants zero access; API calls fail with `AccessDenied` |
+| `Deny` on `...:stack/prod-orders-db/*` (the alias) | Never matches; does not restrict anything |
+| `Allow` on `...:stack/poc-orders-db/*` (the stack ARN) | Matches whether the caller passes the old name, the alias, or the full ARN |
+| `Deny` on `...:stack/poc-orders-db/*` (the stack ARN) | Applies whether the caller passes the old name, the alias, or the full ARN |
+
+The root cause is the order of operations: CloudFormation resolves a stack name or alias to the stack ARN first, then asks IAM whether the caller can perform the action on that ARN. The alias never reaches the policy evaluation, so an alias in `Resource` is inert for both `Allow` and `Deny`. No alias-specific permission is needed to use the alias with supported operations; grant the same action on the stack ARN as before.
+
+Two related mistakes come from the same feature:
+
+- **Stack ARN without the unique ID or wildcard.** `...:stack/poc-orders-db` is not a stack ARN that matches; real stack ARNs end with `stack/<name>/<unique-id>`, so use `...:stack/poc-orders-db/*`.
+- **Over-broad wildcards instead of a fix.** Widening `Resource` to `"*"` or granting `cloudformation:*` makes the `AccessDenied` go away while granting far more than the alias migration needs. Scope stack actions to the stack ARN and keep `"*"` only where AWS does not support resource-level permissions.
+
+The [CloudFormation Stack Alias & IAM Validator](/tools/cloudformation-stack-alias-validator/) audits a pasted policy for exactly these patterns. Paste the policy your pipeline uses and it flags every statement that names the alias in `Resource`, with the resolved stack ARN pattern to use instead. It also flags stack ARNs missing the unique ID, wildcard actions, and `Resource: "*"` on actions that support stack scoping.
+
+## Worked example: renaming `poc-orders-db` to `prod-orders-db`
+
+Take a stack whose logical purpose changed and whose name no longer fits. It owns a production RDS instance, so delete-and-recreate is out of the question.
+
+| Input | Value |
+| --- | --- |
+| Current stack name | `poc-orders-db` |
+| Desired alias | `prod-orders-db` |
+| Stack ARN | `arn:aws:cloudformation:us-east-1:123456789012:stack/poc-orders-db/abc9dbf0-43c2-11e3-a6e8-50fa526be49c` |
+| Existing alias | `legacy-orders-db` |
+| Other stack names in the account | `legacy-vpc`, `test-vpc-final` |
+| Other active aliases | `prod-orders-db-v1` on `orders-api` |
+
+The validator checks the alias pattern, finds no existing stack or active alias with the desired name, and reports `limit-exceeded-two-step` because the stack already has `legacy-orders-db`. The generated `set-alias.sh` removes the current alias, sets the new one, and verifies it with `describe-stacks`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+REGION='us-east-1'
+STACK_NAME='poc-orders-db'
+STACK_REF='arn:aws:cloudformation:us-east-1:123456789012:stack/poc-orders-db/abc9dbf0-43c2-11e3-a6e8-50fa526be49c'
+ALIAS_NAME='prod-orders-db'
+CURRENT_ALIAS='legacy-orders-db'
+
+if [ "$CURRENT_ALIAS" = "$ALIAS_NAME" ]; then
+  echo "Alias $ALIAS_NAME is already set on $STACK_NAME; nothing to change."
+else
+  if [ -n "$CURRENT_ALIAS" ]; then
+    aws cloudformation remove-alias --alias-name "$CURRENT_ALIAS" --region "$REGION"
+  fi
+  aws cloudformation set-alias --stack-name "$STACK_REF" --alias-name "$ALIAS_NAME" --region "$REGION"
+fi
+
+aws cloudformation describe-stacks \
+  --stack-name "$ALIAS_NAME" \
+  --region "$REGION" \
+  --query 'Stacks[0].{StackName:StackName,AliasName:AliasName,StackId:StackId,StackStatus:StackStatus}' \
+  --output table
+```
+
+The `describe-stacks` response shows the real `StackName` (`poc-orders-db`) beside `AliasName` (`prod-orders-db`), which is how you confirm the alias points at the stack you meant. The stack ID stays the same. The validator produces a blocked stub with `exit 1` instead of a script whenever an error is present, so a `ValidationError`, `AlreadyExistsException`, or naming problem cannot turn into a failed production run.
+
+Drift detection needs a second script because it is asynchronous. You start it with `detect-stack-drift`, poll `describe-stack-drift-detection-status` until it returns `DETECTION_COMPLETE`, then list drifted resources with `describe-stack-resource-drifts --stack-resource-drift-status-filters MODIFIED DELETED ADDED`. Both `detect-stack-drift` and `describe-stack-resource-drifts` accept the alias. The validator exports that script too.
+
+IAM for the rename and the drift check fits in three statements:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ManageStackAlias",
+      "Effect": "Allow",
+      "Action": ["cloudformation:SetAlias", "cloudformation:RemoveAlias"],
+      "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/poc-orders-db/*"
+    },
+    {
+      "Sid": "VerifyAliasAndDrift",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStacks",
+        "cloudformation:DetectStackDrift",
+        "cloudformation:DetectStackResourceDrift",
+        "cloudformation:DescribeStackResourceDrifts"
+      ],
+      "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/poc-orders-db/*"
+    },
+    {
+      "Sid": "DriftStatusGlobalActions",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:DescribeStackDriftDetectionStatus",
+        "cloudformation:BatchDescribeTypeConfigurations"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The third statement is not laziness. `DescribeStackDriftDetectionStatus` and `BatchDescribeTypeConfigurations` do not support resource-level permissions, so scoping them to the stack ARN would break the drift script. Everything else stays on the stack ARN. Drift detection also uses the caller's credentials to read resources in the stack, so the caller needs the relevant read permissions, such as `ec2:DescribeInstances`, for whichever resource types the stack contains.
+
+## Three edge cases that decide whether the rename is safe
+
+### 1. The alias works, then the pipeline's `AccessDenied` does not go away
+
+This is the IAM trap in production form. The alias resolves, the CLI works for an administrator, but the pipeline role still gets `AccessDenied` because its policy grants `cloudformation:UpdateStack` on `...:stack/prod-orders-db/*`. Updating every stack name in the automation to the alias is a valid migration step for CLI calls and change sets, but policies, permission boundaries, SCPs, and resource tags that contain the stack ARN must keep using the original stack name, because the ARN never changes. Audit the policy before you cut over; the validator's IAM tab shows each offending statement with its Sid. If your policy carries a `Deny` on the alias while hoping to protect the stack, the stack is not protected at all, because that Deny never matches.
+
+### 2. Stateful resources survive, but the stack ARN still carries the old name
+
+Renaming `poc-orders-db` to `prod-orders-db` does not rewrite exports, cross-stack references, resource tags, or CloudTrail events that embed `poc-orders-db`. Exports keep their original names, which is good for consumers that import them, but any human-facing runbook, dashboard, or tag-based cost allocation that keys on the old name keeps working against the old name. Plan the alias as a naming layer: automation written for engineers uses the alias, while resources and policies that depend on the stack ARN or on exports stay on the original name. Also watch the reserved-name rule: while the alias is active, `CreateStack` with `prod-orders-db` returns `AlreadyExistsException`, even on a fresh stack with no resources.
+
+### 3. An alias rename that still needs delete-and-recreate
+
+Some renames cannot be solved with an alias. If the stack is managed by a tool that does not accept aliases, or you need the stack ID, exports, or the ARN prefix itself to change, an alias is only a second name. In that case the safe pattern is add the alias for the cutover path, keep the old stack alive, and use stack refactoring or a new stack plus import where the old stack's resources can be adopted. `CreateStack` never takes an alias for the new stack, and aliases cannot cross accounts, so a move to another account is a separate migration. For drift detection, remember that parent stack drift detection does not inspect nested stacks; run `detect-stack-drift` against each nested stack separately, using the alias where it has one. Reusable workflows, CDK, SAM, and Terraform stacks also vary in how they pass the stack name through; verify each tool's behavior before you change your deployment entrypoints.
+
+## Related workflow
+
+Stack aliases change the name you call the stack, not the resources or the IAM resource ARN. Two other browser tools cover the adjacent checks: the [Terraform Lockfile Verifier](/tools/terraform-lockfile-verifier/) checks dependency lock consistency when infrastructure definitions change, and the [JSON Formatter](/tools/json-formatter/) validates and formats the IAM policy JSON before you paste it into the validator or attach it in AWS.
+
+## Frequently asked questions
+
+### How do I rename a CloudFormation stack without recreating its resources?
+
+Set an alias on the existing stack with `aws cloudformation set-alias --stack-name OLD_NAME --alias-name NEW_NAME`. The alias becomes a second name for the same stack. The stack ARN, stack ID, physical resource IDs, deployed resources, and deployment history do not change, so stateful resources such as databases are not recreated. Both names work while the alias is set, and there is no extra cost.
+
+### Why does putting a stack alias in an IAM Resource element grant zero access?
+
+CloudFormation resolves an alias to the stack ARN before it evaluates IAM permissions, so authorization always compares the request with the resolved stack ARN, never with the alias name. A statement whose `Resource` is the alias never matches and grants no access, and a `Deny` that names the alias never restricts access either. Scope stack actions to `arn:aws:cloudformation:region:account:stack/stack-name/*` instead. A `Deny` on the stack ARN still applies when the caller passes the alias.
+
+### Which CloudFormation errors mean the alias name is unusable?
+
+`SetAlias` returns `ValidationError` when the alias matches the name of an existing stack in the same account and Region. It returns `AlreadyExistsException` when the alias matches another active alias, and `CreateStack` returns `AlreadyExistsException` while an active alias reserves that name. It returns `LimitExceededException` when the stack already has an alias: a stack can hold only one, so run `remove-alias` first, then `set-alias` with the new name.
+
+### Which CloudFormation operations accept a stack alias, and what still needs the old name?
+
+Describe, update, change set, delete, policy, template, and drift operations accept the alias in place of the stack name, including `detect-stack-drift` and `describe-stack-resource-drifts`. `CreateStack` always needs a real new stack name, and StackSets operations use stack set names. The stack ARN always keeps the original stack name, and aliases resolve only inside the calling account. Parent stack drift detection does not inspect nested stacks.
+
+## Sources
+
+- [AWS CloudFormation User Guide: Stack aliases](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stack-aliases.html)
+- [AWS DevOps Blog: CloudFormation stack aliases to rename stacks without recreating them](https://aws.amazon.com/blogs/devops/aws-cloudformation-now-supports-stack-aliases-to-rename-stacks-without-recreating-them)
+- [AWS What's New: CloudFormation stack aliases (17 December 2026)](https://aws.amazon.com/about-aws/whats-new/2026/12/cloudformation-stack-aliases)
+- [AWS CloudFormation User Guide: Identity-based policy examples, including stack aliases](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/security_iam_id-based-policy-examples.html#iam-policy-example-for-stack-aliases)
+- [AWS CloudFormation User Guide: Detecting unmanaged configuration changes to stacks and resources](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html)
+- [AWS CloudFormation User Guide: Control access with IAM](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/control-access-with-iam.html)
