@@ -1,0 +1,31 @@
+---
+title: "Shipping the Kubernetes v1.38 Pod Resize Linter: Bounds, Swap, and Exclusive-CPU Traps"
+description: "Build log for the Kubernetes v1.38 pod resize linter: effective aggregate bounds, LimitedSwap rules, exclusive-CPU traps, and a line-aware YAML parser."
+pubDate: 2026-12-23
+author: kabir-nair
+relatedTools: ["kubernetes-pod-resize-linter", "terraform-lockfile-verifier", "ci-log-exfil-auditor"]
+---
+
+The [Kubernetes v1.38 Pod Resize Linter](/tools/kubernetes-pod-resize-linter/) is live. Kubernetes v1.38 shipped on 16 December 2026 with pod-level resources and in-place Pod-level resize both Stable. The release also changed swap behavior for Pods that use pod-level resources on `LimitedSwap` nodes, and gave the `InPlacePodVerticalScalingExclusiveCPUs` gate real kubelet behavior. Most "my resize is stuck in PodResizePending" reports come from those two areas plus the pod-level bounds that admission checks before a condition is ever written.
+
+## What shipped
+
+The tool is one page with two manifest inputs, node assumptions, and three output tabs. Everything runs in the browser tab.
+
+- **Line-aware YAML lint.** A small YAML subset parser reads Pods and Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, and CronJob pod templates. It reports malformed indentation, tabs, duplicate keys, and multi-document files with line and column, and it tracks manifest lines on container and resource mappings so findings point at the right place.
+- **Pod-level bounds.** Requests are checked against the effective aggregate container request: regular containers plus sidecars, and the init peak where sidecars listed before an init container count toward it. Container limits must stay at or below the pod-level limit for cpu and memory; hugepages must cover the aggregate container limit; unknown pod-level resources are rejected.
+- **Resize checks.** With a target manifest, the linter flags pod-level or container resource removal, container addition or removal, QoS class changes, and hugepages edits. It also warns when a memory decrease runs with `NotRequired` and when a container with no explicit limit inherits a changed pod-level limit under `RestartContainer`.
+- **LimitedSwap rules.** The linter checks swap eligibility from QoS, critical priority classes, and effective pod memory, then flags eligibility changes, effective pod memory request changes on swap-eligible Pods, and adding pod-level resources to a swap-eligible container-only Pod. It also warns when pod-level memory request equals its limit, which gives the Pod `memory.swap.max=0` in v1.38.
+- **Exclusive-CPU rules.** With the static CPU manager policy, the linter flags CPU resizes when the feature gate is off, pool moves between integer and fractional CPU requests, scaling below baseline, non-restartable init container resizes, SMT misalignment with `full-pcpus-only`, and the v1.38 pod-level rule where any pod-level or container CPU request change with an integer previous or new value is Infeasible when both gates are on.
+- **Patch and command output.** Patch JSON only carries changed CPU and memory values. The kubectl script uses `--subresource resize`, exits with status 1 when a lint error blocks the plan, and includes the condition checks for `PodResizePending` and `PodResizeInProgress`.
+- **Shareable state and MCP.** Inputs and node assumptions go into the URL hash. The same pure `logic.ts` backs a `kubernetes_pod_resize_linter` MCP adapter with a 128 KB combined input cap.
+
+## The lesson: aggregate requests depend on sidecar order, not just totals
+
+The first draft of the aggregate calculation summed regular containers and sidecars, then took the largest init container request on its own. That misses the v1.38 rule that sidecars already running count toward each init container's peak. A Pod with a 300m sidecar listed before an 800m init container and 500m of app containers has a post-init request of 800m, but an init peak of 1100m. A 1 CPU pod-level request looks valid if you only sum the steady-state containers and fails admission in the real cluster.
+
+I rewrote the calculation to walk `initContainers` in order, keeping a running total of sidecars seen so far. Each init container is scored as its own request plus the sidecars before it, and a sidecar entry is added to the running total after it is scored. The linter now reports the post-init sum and the init peak in the finding message, so the reason for a rejected pod-level request is visible instead of a bare comparison. A unit test covers the 300m sidecar plus 800m init case and checks that the message contains the 1100m peak.
+
+The second detail was baseline CPUs. The kubelet compares an exclusive-CPU scale-down against the CPUs allocated when the container started, not against the current manifest value if a resize is already pending. Without reading `status.containerStatuses[*].allocatedResources`, the linter assumes current requests match allocated baseline CPUs and says so in the report. That assumption is safe for a Pod with no pending resize, and it is the difference between a useful warning and a false promise.
+
+The companion guide covers the full bounds table, the `LimitedSwap` and exclusive-CPU failure matrix, and three edge cases: [5 Validation Traps That Leave Kubernetes v1.38 In-Place Pod Resizes Stuck in PodResizePending](/blog/kubernetes-pod-resize-pending-validation-traps/).

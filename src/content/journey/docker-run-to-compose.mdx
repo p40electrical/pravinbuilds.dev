@@ -1,0 +1,43 @@
+---
+title: "Docker Run to Compose Converter"
+description: "Ship log: a browser converter that turns long docker run commands into a clean Compose Spec file, with multi-service paste, flag notes, and an MCP adapter."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["docker-run-to-compose", "curl-to-javascript-fetch", "yaml-frontmatter-to-json"]
+---
+
+The Docker Run to Compose Converter is live: [Docker Run to Compose Converter](/tools/docker-run-to-compose/).
+
+The seed was simple: take a ten-line `docker run` command copied from a README or a legacy server and emit a clean `docker-compose.yml`. The interesting part is not the basic flag table. It is everything that breaks when a command is real: multi-line continuations, several containers pasted together, Windows bind paths, named volumes, `$` interpolation, and flags such as `--rm` and `--link` that have no honest one-to-one Compose key.
+
+## What shipped
+
+- **A real shell tokenizer.** Single quotes, double quotes with backslash escapes, `$'...'` strings, comments, and backslash-newline continuations are parsed with line and column positions. Unterminated quotes and malformed values report an exact line and column instead of producing broken YAML.
+- **Multiple services from one paste.** Each `docker run`, `docker container run`, or `podman run` command becomes a service. Service names come from `--name` or from the image, with numeric suffixes on collisions, and duplicate container names are rejected.
+- **Broad flag coverage.** `-p`, `--expose`, `-v`, `--mount`, `-e`, `--env-file`, `--restart`, `--network` and aliases, `--hostname`, `--add-host`, `-u`, `-w`, `--entrypoint`, `--cap-add`/`--cap-drop`, `--security-opt`, `--privileged`, `--read-only`, `--tmpfs`, `--shm-size`, `-m`/`--memory`, `--cpus`, `--pids-limit`, `--ulimit`, `--health-*`, `--log-driver`/`--log-opt`, `--gpus`, `--pull`, `--platform`, `--stop-signal`, `--stop-timeout`, and short flag clusters such as `-itd` and `-p8080:80`.
+- **Honest notes instead of invented keys.** `--rm`, `-P`, `--link`, `--volumes-from`, `--ip`, and unknown flags are listed with line numbers and practical alternatives. Custom networks become `external: true` and explain the `docker network create` step, because `docker run` never creates networks.
+- **Two output switches.** Long volume syntax emits `type`, `source`, `target`, `read_only`, `consistency`, `selinux`, and `nocopy` entries. Legacy version key adds `version: "3.8"` with a comment that Compose v2 treats it as obsolete; it is off by default.
+- **Local-only UI.** The tool converts as you type, shows service/line/note counts, keeps the generated YAML in `#tool-output`, shares input and options through a compressed URL hash up to 12,000 characters, and marks every input and output container `ph-no-capture`.
+- **MCP and API ready.** `logic.ts` is pure TypeScript, and `docker_run_to_compose` exposes the same converter with a 64 KB input cap and structured `{ yaml, notes }` output.
+
+## The lesson: a colon is not a separator you can split blindly
+
+Volume flags look like `source:target:mode`, so the first version of the parser split `-v` values on `:` and took the first three pieces. That broke immediately on Windows hosts: `C:\Users\ada\site:/usr/share/nginx/html:ro` has a drive-letter colon before the real separator, so the parser saw the source as `C` and the target as `\Users\ada\site`. It also had no way to tell a named volume from a bind mount, so it could not decide whether an entry belonged in the top-level `volumes:` block.
+
+The fix was to stop splitting and scan with context. A leading drive letter (`C:\` or `C:/`) skips the first colon, then the source, target, and mode are parsed from what follows. A source that starts with `/`, `./`, `../`, `~/`, or a drive letter is a bind mount; anything else without a slash is a named volume and must match Docker's volume-name rules, otherwise the tool returns an error with the line and column. The same helper feeds both short syntax, which preserves the original string, and long syntax, which needs the parsed fields.
+
+The second surprise was the dollar sign. A value copied from a shell like `-e API_URL="http://localhost:${PORT}"` arrives with the `$` still in the token when the user copied the command before the shell expanded it. Compose interpolates `$` values from the shell or `.env` at `up` time, which is often what the user wants, but it is not what a naive "make it literal" converter should silently decide. The tool keeps the value unchanged and adds a note explaining Compose interpolation and the `$$` escape, so the user can choose. Tests cover the Windows bind path, named volumes, `nocopy`, combined `-itd`, `--mount` with tmpfs, and dollar values.
+
+## Verification
+
+I ran Biome, `pnpm typecheck`, Vitest logic and MCP tests, the production build, the SEO verifier, the cadence gate, and the Playwright smoke suite. The smoke test loads the example and confirms `#tool-output` is non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guides:
+
+- [Turning Ugly 10-Line docker run Commands into Clean docker-compose.yml](/blog/convert-docker-run-to-docker-compose-yaml/)
+- [Docker Compose v2 Best Practices: Why the version Key Is Now Obsolete](/blog/docker-compose-version-key-obsolete/)
+- [Migrating Self-Hosted Side Projects from Raw Docker CLI to Compose](/blog/migrate-docker-run-to-compose-production/)

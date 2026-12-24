@@ -1,0 +1,224 @@
+---
+title: "Turning Ugly 10-Line docker run Commands into Clean docker-compose.yml"
+description: "Map every docker run flag (-p, -v, -e, --restart, --network) to docker-compose.yml, convert long commands and multiple services, and avoid Compose traps."
+pubDate: 2026-12-21
+author: kabir-nair
+relatedTools: ["docker-run-to-compose", "curl-to-javascript-fetch", "yaml-frontmatter-to-json"]
+tags: ["docker", "docker-compose", "devops", "containers", "yaml"]
+howToSteps:
+  - "Copy the full docker run command, including backslash line continuations, into the converter's input pane."
+  - "Check the generated services block: -p values appear under ports, -v and --mount entries under volumes, and -e entries under environment."
+  - "Review the conversion notes for flags that have no direct Compose key, especially --rm, --link, and custom networks marked external."
+  - "Copy the YAML into docker-compose.yml and run docker compose config to validate it before starting containers."
+  - "Start the stack with docker compose up -d and confirm the container state with docker compose ps and docker compose logs."
+faqs:
+  - question: "How do I convert a long docker run command into docker-compose.yml?"
+    answer: "Paste the command into a converter that maps each flag to a Compose Spec key, then copy the YAML. -p becomes ports, -v or --mount becomes volumes, -e becomes environment, --name becomes the service name and container_name, and --restart becomes restart. Backslash continuations are joined automatically, and several docker run commands in one paste become separate services."
+  - question: "What is the Compose equivalent of docker run -p 8080:80 and -e KEY=value?"
+    answer: "-p 8080:80 becomes ports: - \"8080:80\". Use the same host:container form, including an IP prefix or /udp suffix. -e KEY=value becomes an entry under environment: - \"KEY=value\". A bare -e KEY has no value and becomes environment: - \"KEY\", which tells Compose to pass the value through from the shell or .env file."
+  - question: "Why does docker run --rm have no direct Compose setting?"
+    answer: "Compose containers persist after exit by default, and there is no service-level restart value that deletes a container automatically. Use docker compose run --rm <service> for one-off commands, or keep the service and stop it with docker compose down. The converter keeps your input intact and lists --rm in the notes instead of inventing a restart policy."
+  - question: "How are -v volumes converted when the source is a folder versus a named volume?"
+    answer: "Sources that start with /, ./, ../, ~/, or a Windows drive letter become bind mounts and keep their path. A short source such as inventory-cache:/app/.cache is a named volume and gets a top-level volumes entry with an empty mapping so Compose creates it even with volumes: {}."
+  - question: "Can one docker-compose.yml hold several docker run commands?"
+    answer: "Yes. Paste each command on its own lines, separated by a blank line if you like. Each becomes a service keyed by its --name value or its image name, and duplicate derived names get a numeric suffix. Named volumes and external networks are merged into shared top-level sections."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A ten-line `docker run` command is easy to paste from a README and painful to maintain on a server. Each flag carries one setting, and one typo in a mount path or port mapping only shows up after a restart. Compose turns those flags into named YAML keys that can be reviewed in a pull request and restarted with one command.
+
+> Converting a docker run command to docker-compose.yml means mapping each CLI flag to a Compose Spec key: `-p` becomes `ports`, `-v` or `--mount` becomes `volumes`, `-e` becomes `environment`, `--name` becomes `container_name`, and `--restart` becomes `restart`. The [Docker Run to Compose Converter](/tools/docker-run-to-compose/) performs that mapping in your browser tab, including multi-line commands and multiple services, without uploading the command.
+
+<ToolCallout slug="docker-run-to-compose" />
+
+## The complete docker run to Compose mapping
+
+Most real commands use the same fifteen flags. This table shows the exact Compose Spec key for each one and the detail that trips people up.
+
+| docker run flag | docker-compose.yml key | Example output | Watch out for |
+| --- | --- | --- | --- |
+| `-d`, `--detach` | none | omitted | Compose starts detached with `docker compose up -d` |
+| `--name web` | service key plus `container_name` | `web:` and `container_name: "web"` | `container_name` blocks scaling; remove it if you need replicas |
+| `--restart unless-stopped` | `restart` | `restart: "unless-stopped"` | Quote `"no"` so YAML does not read it as a boolean |
+| `-p 8080:80` | `ports` | `- "8080:80"` | Put the string in quotes; ranges and `/udp` pass through |
+| `-v ./site:/usr/share/nginx/html:ro` | `volumes` | `- "./site:/usr/share/nginx/html:ro"` | Relative paths resolve from the compose file folder |
+| `-v cache:/data` | `volumes` plus top-level `volumes` | `- "cache:/data"` and `cache: {}` | No slash means a named volume, not a bind mount |
+| `--mount type=bind,...` | `volumes` | short or long syntax | `--mount` itself is converted, not copied verbatim |
+| `-e NODE_ENV=production` | `environment` | `- "NODE_ENV=production"` | `$` triggers Compose variable interpolation |
+| `-e MY_VAR` | `environment` | `- "MY_VAR"` | Passes the value through from the host or `.env` |
+| `--env-file .env` | `env_file` | `- ".env"` | Compose reads the file at `up` time and does not inline values |
+| `--network host` | `network_mode` | `network_mode: "host"` | `host` and `none` replace the Compose network |
+| `--network backend` | `networks` plus top-level `networks` | `- "backend"` with `external: true` | `docker run` does not create networks; Compose can |
+| `--health-cmd`, `--health-interval`, `--health-retries` | `healthcheck` | `test: ["CMD-SHELL", "..."]` | Timing flags alone inherit the image healthcheck test |
+| `--log-driver`, `--log-opt` | `logging` | `driver: "json-file"`, `options.max-size` | Rotate logs or a busy container fills the disk |
+| `-m 512m`, `--cpus 1.5` | `mem_limit`, `cpus` | `mem_limit: "512m"`, `cpus: 1.5` | Compose v2 supports these service-level keys without Swarm |
+| `--cap-add`, `--cap-drop`, `--read-only`, `--privileged` | `cap_add`, `cap_drop`, `read_only`, `privileged` | lists or `true` | Prefer adding one capability to `--privileged` |
+| `-it` | `stdin_open`, `tty` | `stdin_open: true`, `tty: true` | Long-running services rarely need a TTY |
+| `--rm` | none | note only | Use `docker compose run --rm` for one-off commands |
+| `-P`, `--publish-all` | none | note only | List the published ports explicitly under `ports` |
+
+The mapping follows the [docker container run reference](https://docs.docker.com/reference/cli/docker/container/run/) and the [Compose services reference](https://docs.docker.com/reference/compose-file/services/).
+
+## Worked example: from one long command to two services
+
+Start with a typical legacy app command and its database sidecar:
+
+```bash
+docker run -d \
+  --name inventory-api \
+  --restart unless-stopped \
+  -p 127.0.0.1:8080:3000 \
+  -e NODE_ENV=production \
+  -e TZ=Asia/Kolkata \
+  -v ./uploads:/app/uploads \
+  -v inventory-cache:/app/.cache \
+  --health-cmd "curl -fsS http://localhost:3000/health || exit 1" \
+  --health-interval 30s \
+  --health-timeout 5s \
+  --health-retries 3 \
+  --log-driver json-file \
+  --log-opt max-size=10m \
+  --memory 512m \
+  --cpus 1.5 \
+  inventory-api:2.4.1
+
+docker run -d \
+  --name inventory-db \
+  --restart unless-stopped \
+  -e POSTGRES_DB=inventory \
+  -e POSTGRES_USER=inventory \
+  -e POSTGRES_PASSWORD=change-me \
+  -v inventory-db:/var/lib/postgresql/data \
+  postgres:16-alpine
+```
+
+The converter emits a Compose Spec file with two services and two named volumes. Abridged output:
+
+```yaml
+services:
+  inventory-api:
+    image: "inventory-api:2.4.1"
+    container_name: "inventory-api"
+    restart: "unless-stopped"
+    ports:
+      - "127.0.0.1:8080:3000"
+    environment:
+      - "NODE_ENV=production"
+      - "TZ=Asia/Kolkata"
+    volumes:
+      - "./uploads:/app/uploads"
+      - "inventory-cache:/app/.cache"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "curl -fsS http://localhost:3000/health || exit 1"
+      interval: "30s"
+      timeout: "5s"
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+    mem_limit: "512m"
+    cpus: 1.5
+
+  inventory-db:
+    image: "postgres:16-alpine"
+    container_name: "inventory-db"
+    restart: "unless-stopped"
+    environment:
+      - "POSTGRES_DB=inventory"
+      - "POSTGRES_USER=inventory"
+      - "POSTGRES_PASSWORD=change-me"
+    volumes:
+      - "inventory-db:/var/lib/postgresql/data"
+
+volumes:
+  inventory-cache: {}
+  inventory-db: {}
+```
+
+There is intentionally no `version:` line. Compose v2 implements the Compose Specification and ignores it; see [why the version key is obsolete](/blog/docker-compose-version-key-obsolete/) for the details and the one exception to keep in mind.
+
+## Three edge cases that break naive conversions
+
+### 1. A volume spec can contain colons in the source, target, and mode
+
+Splitting `-v` values on `:` looks easy until a command contains a Windows path such as `C:\Users\ada\site:/usr/share/nginx/html:ro`. The drive letter looks like another field, so a naive split produces the wrong source and target. The same parser also has to separate a bind mount (`./uploads:/app/uploads`) from a named volume (`inventory-cache:/app/.cache`), because only named volumes belong in the top-level `volumes:` block.
+
+The Compose file format has the same rule: a source with no slash is a named volume, and a bind mount starts with `/`, `./`, `../`, or `~`. Docker's [volumes reference](https://docs.docker.com/reference/compose-file/volumes/) explains the short and long forms. When you need explicit types or read-only flags in a reviewable form, switch the converter to Long volume syntax:
+
+```yaml
+volumes:
+  - type: "bind"
+    source: "./uploads"
+    target: "/app/uploads"
+    read_only: true
+  - type: "volume"
+    source: "inventory-cache"
+    target: "/app/.cache"
+```
+
+### 2. Dollar signs mean something different in Compose
+
+In a shell, `-e DATABASE_URL="$DATABASE_URL"` expands on the host before `docker run` sees it. In Compose, values inside `docker-compose.yml` are interpolated at `up` time from your shell and from the `.env` file next to the Compose file. That is why the converter keeps `$` characters unchanged and adds a note: paste `-e API_URL="http://localhost:${PORT}"` and Compose reads `PORT` from `.env`.
+
+If you need a literal dollar sign in a password, write `$$` in the Compose file. Compose interpolation is documented in [Environment variables in Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). Also remember that literal values in `-e` become plaintext in the generated YAML, so move real passwords to `env_file` or `.env` before you commit the file.
+
+### 3. Custom networks are external by default
+
+`docker run --network backend` attaches to a network that must already exist; `docker run` never creates it. Compose behaves differently: `docker compose up` creates every network listed under top-level `networks:` unless you mark it `external: true`. To keep the original command's behavior, the converter emits:
+
+```yaml
+services:
+  api:
+    networks:
+      - "backend"
+
+networks:
+  backend:
+    external: true
+```
+
+Either run `docker network create backend` first, or remove `external: true` and let Compose manage the network and its name. Built-in modes are simpler: `--network host`, `--network none`, and `--network container:name` map to `network_mode` and skip the top-level block entirely.
+
+## Convert with this tool vs. the alternatives
+
+| Approach | Where parsing happens | Multi-command paste | Flag notes | Effort |
+| --- | --- | --- | --- | --- |
+| This browser converter | Your browser tab | Yes, one service per command | Lists unsupported flags, external networks, and interpolation | Paste and copy |
+| Rewriting by hand | Your editor | Manual | Depends on your knowledge | Several minutes per command |
+| Server-backed converter | A third-party server | Usually one command | Varies | Command and env values leave your machine |
+| `docker run` forever | Your shell | Not applicable | None | Every restart repeats the full command |
+
+A command carrying `-e POSTGRES_PASSWORD=...` or private registry credentials should not be pasted into a server-backed converter. Local conversion avoids that network call entirely. The YAML still contains whatever literal values you passed, so treat `docker-compose.yml` like a config file that may hold secrets.
+
+## Frequently asked questions
+
+### How do I convert a long docker run command into docker-compose.yml?
+
+Paste it into the [converter](/tools/docker-run-to-compose/) and copy the YAML. Each flag maps to one Compose key: `-p` to `ports`, `-v` or `--mount` to `volumes`, `-e` to `environment`, `--name` to `container_name`, and `--restart` to `restart`. Backslash continuations are joined automatically, and multiple commands become multiple services.
+
+### What is the Compose equivalent of docker run -p 8080:80 and -e KEY=value?
+
+`-p 8080:80` becomes `ports: - "8080:80"`. Keep the host:container form, with an optional IP prefix or `/udp` suffix. `-e KEY=value` becomes `environment: - "KEY=value"`. A bare `-e KEY` becomes `environment: - "KEY"`, which passes the value through from the shell or `.env`.
+
+### Why does docker run --rm have no direct Compose setting?
+
+Compose containers persist after exit, and no service-level restart value deletes a container automatically. Use `docker compose run --rm <service>` for one-off commands, or stop the stack with `docker compose down`. The converter records `--rm` in the notes instead of inventing a restart policy.
+
+### How are -v volumes converted when the source is a folder versus a named volume?
+
+Sources starting with `/`, `./`, `../`, `~/`, or a Windows drive letter become bind mounts and keep their path. A short source such as `inventory-cache:/app/.cache` becomes a named volume with a matching top-level `volumes:` entry, so Compose creates it even when it is empty.
+
+### Can one docker-compose.yml hold several docker run commands?
+
+Yes. Paste each command on its own lines. Each becomes a service named after `--name` or the image, duplicate derived names get a numeric suffix, and named volumes and external networks merge into shared top-level sections.
+
+## Sources
+
+- [Docker Docs: docker container run reference](https://docs.docker.com/reference/cli/docker/container/run/)
+- [Docker Docs: Compose services reference](https://docs.docker.com/reference/compose-file/services/)
+- [Docker Docs: Compose volumes reference](https://docs.docker.com/reference/compose-file/volumes/)
+- [Docker Docs: Environment variables in Compose](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+- [Docker Docs: Version and name top-level elements](https://docs.docker.com/reference/compose-file/version-and-name/)

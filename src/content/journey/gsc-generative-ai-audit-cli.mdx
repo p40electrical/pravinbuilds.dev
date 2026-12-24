@@ -1,0 +1,32 @@
+---
+title: "GSC generativeAi Audit CLI"
+description: "Build log: a browser generator and analyzer for single-file Python audits of Search Console scope=generativeAi low-CTR pages."
+pubDate: 2026-12-21
+author: aarav-mehta
+relatedTools: ["gsc-generative-ai-audit-cli", "dark-traffic-link-builder", "json-formatter"]
+---
+
+The [GSC generativeAi Audit CLI](/tools/gsc-generative-ai-audit-cli/) is live.
+
+The task was to build a single-file Python CLI (`gsc_genai_audit.py`) with an offline `--demo` mode that queries the Google Search Console Search Analytics API using `scope=generativeAi` and exports high-impression, low-CTR AI-answered pages. Wrapping it as a browser generator plus local JSON response analyzer turns a one-off script into something an SEO engineer can configure, validate against real API rules, and test before touching credentials.
+
+## What shipped
+
+- **Validated `scope=generativeAi` configuration.** Supports `sc-domain:`, URL-prefix (`https://.../`), and linked platform (`sc-creator-profile:`) properties. Validates calendar dates, `rowLimit` bounds (`1–25,000`), `web` / `webMultimodal` / `discover` search types, and ReDoS-safe page regex filters.
+- **May 18, 2026 history floor guard.** Enforces the `generativeAi` retention floor with either automatic clamping (default, with warning) or strict failure so scheduled audits never average empty pre-floor days as zero demand.
+- **API rule checks.** Blocks the unsupported `query` dimension, catches `aggregationType: "byProperty"` combined with `page` (which returns HTTP 400), and notes that average `position` is omitted.
+- **Single-file Python 3.10+ script (`gsc_genai_audit.py`).** Includes `--demo` offline mode, `startRow` pagination, exponential backoff on HTTP `429`/`5xx`, `metadata.first_incomplete_date` logging for `dataState="all"`, optional `--compare-overall` join, UTF-8 BOM output, and CSV formula-injection neutralization.
+- **In-browser Preview Analyzer.** Parses pasted Search Console JSON responses (or `{ generativeAi, overall }` wrappers) with exact line/column syntax errors, flags unexpected `position` keys or `ai > overall` mismatches, ranks rows by click opportunity, and downloads formula-safe CSV locally.
+- **MCP adapter.** Exposes `gsc_generative_ai_audit_cli` (`remote-and-stdio`, 128 KB cap) reusing the exact same pure `logic.ts` module.
+
+## The lesson: keep `--demo` dependency-free and prevent silent double-counting
+
+The first draft imported `google.oauth2` and `googleapiclient.discovery` at the top of `gsc_genai_audit.py`. That meant `python3 gsc_genai_audit.py --demo` crashed with `ModuleNotFoundError` on a fresh machine, defeating the point of an offline demo mode. Moving those imports inside `build_service()` (and `HttpError` inside `fetch_scope_rows()`) made `--demo` run on pure Python stdlib while keeping live mode unchanged.
+
+The second trap was metric math. Because `scope="overall"` already includes generative AI features, summing `overall` and `generativeAi` rows double-counts traffic. Both the Python script and the browser analyzer join the two responses by dimension key tuple and compute `ai_impression_share_pct = ai / overall`, warning explicitly whenever AI impressions exceed overall impressions due to mismatched query parameters.
+
+## Verification
+
+Passed Biome formatting/lint, `pnpm typecheck`, Vitest unit and MCP contract tests, Python syntax compilation (`py_compile`) and live offline `--demo` execution of the generated `gsc_genai_audit.py`, production Astro build with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright E2E checks across desktop and `375px` mobile viewports.
+
+Companion guide: [Search Console generativeAi Scope: Export High-Impression, Low-CTR AI Pages](/blog/gsc-scope-generative-ai-python-export/).
