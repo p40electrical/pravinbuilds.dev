@@ -1,0 +1,41 @@
+---
+title: "GitHub App OIDC Migrator & Policy Budgeter"
+description: "Ship log: a browser migrator that upgrades create-github-app-token to v3.5.0 OIDC, budgets 10 workload federation policies, and debugs 401s."
+pubDate: 2026-12-22
+author: kabir-nair
+relatedTools: ["github-app-oidc-migrator", "github-pr-artifacts-report-builder", "ci-log-exfil-auditor"]
+---
+
+The GitHub App OIDC migrator is live: [GitHub App OIDC Migrator & Policy Budgeter](/tools/github-app-oidc-migrator/).
+
+GitHub shipped workload federation for GitHub Apps in public preview on 18 December 2026, and `actions/create-github-app-token` v3.5.0 added OIDC support the same day. The workflow change is small: `client-id` instead of `app-id`, no `private-key`, `id-token: write`, and an action reference at v3.5.0 or later. The app side is the hard part. Each app gets 10 policies, each policy trusts one workflow file in one repository on one branch, and a 401 from the action only tells you the token matched nothing.
+
+## What shipped
+
+The tool is a two-panel workspace that runs in the browser tab with no server calls:
+
+- **Line-preserving YAML migration.** Finds every `actions/create-github-app-token` step, upgrades the ref to v3.5.0 unless it is already at or above v3.5.0, keeps SHA pins with a warning, swaps `app-id` to `client-id`, removes `private-key`, and adds `id-token: write` per job. Comments and formatting outside edited lines stay as they were.
+- **Client ID fixes with reasons.** A numeric `app-id` is an app ID, not a client ID, so the migrator writes the `APP_CLIENT_ID` variable and says why. An `app-id` expression such as `vars.APP_ID` gets the same treatment; an unknown variable is kept with a warning to confirm it holds the client ID.
+- **Permission safety.** When a job has no `permissions` block, the tool inserts `contents: read` and `id-token: write` and explains that unlisted `GITHUB_TOKEN` scopes become `none`. If the workflow sets permissions at workflow level, it copies them into the job before adding `id-token: write`. Inline flow maps are updated in place.
+- **Enterprise guard.** Steps with the `enterprise` input keep their `private-key`, because the action's README says enterprise installations still need one. The step is counted as blocked and the 401 report calls it out.
+- **Policy budget.** Existing policies are entered as `repository | workflow file | branch | events` lines. The budget tab reports covered branches, event mismatches, branches that need a new policy, the running total against 10, and copy-ready policy lines for the ones still to create.
+- **401 debug report.** Combines the migrated workflow, the policy inventory, and an optional pasted log. It checks `id-token: write` per job, compares branches and events with the policies, flags reusable callers and SHA pins, and matches the log against the three documented troubleshooting errors plus claim output.
+- **MCP adapter.** The same pure logic powers a `github_app_oidc_migrator` adapter with a 128 KB input cap, plus URL-hash sharing of the inputs.
+
+## The lesson: adding `id-token: write` can break a job that used to work
+
+My first permissions pass was the obvious one: find the job's `permissions` block and add `id-token: write`, or create `permissions: { id-token: write }` if none existed. That breaks real workflows. Once a workflow or job sets `permissions`, every scope you do not list becomes `none`. A job that previously relied on the default `GITHUB_TOKEN` and ran `actions/checkout` would suddenly have no `contents` access, and the failure would look unrelated to the OIDC migration.
+
+The fix has two parts. A new job-level block gets `contents: read` beside `id-token: write`, with a warning telling the user to add any other scopes the job needs. When permissions are inherited from a workflow-level mapping, the tool copies that mapping into the job and then adds `id-token: write`, so the job keeps what it had and other jobs in the workflow are not widened with OIDC. I also had to keep `read-all` and `write-all` shorthands honest: `read-all` is converted to explicit `contents: read` plus `id-token: write`, while `write-all` is left alone with a warning because the tool cannot enumerate every scope the job might use.
+
+The second part of the lesson is about the enterprise input. My first draft removed `private-key` from every token step, including steps with `enterprise`. The action would then have tried OIDC and failed, because enterprise installations are not federated in the preview. Keeping the private key on those steps and reporting them as blocked is the only honest behavior.
+
+## Verification
+
+I checked the tool with Biome, `pnpm typecheck`, Vitest logic and MCP tests (26 tests), a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite at desktop and 375px widths. The Playwright check loaded the example and confirmed the output was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+A companion guide shipped with this tool: [Eliminating Static GitHub App Private Keys in Actions Without Hitting the 10-Policy Ceiling](/blog/github-app-oidc-actions-migration-10-policy-cap/).

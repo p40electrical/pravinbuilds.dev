@@ -1,0 +1,192 @@
+---
+title: "Eliminating Static GitHub App Private Keys in Actions Without Hitting the 10-Policy Ceiling"
+description: "Migrate actions/create-github-app-token to v3.5.0 OIDC: remove private-key, add client-id and id-token: write, budget 10 policies, and fix 401s."
+pubDate: 2026-12-22
+author: kabir-nair
+relatedTools: ["github-app-oidc-migrator", "github-pr-artifacts-report-builder", "ci-log-exfil-auditor"]
+tags: ["github-actions", "oidc", "github-apps", "ci-cd", "security"]
+howToSteps:
+  - "Check that the GitHub App is private and owned by the organization, and copy its client ID into an Actions variable such as APP_CLIENT_ID."
+  - "Paste the workflow into the GitHub App OIDC Migrator, then confirm the action is upgraded to v3.5.0, app-id and private-key are removed, and id-token: write is added to the job."
+  - "Ask an organization owner or app manager to create one workload federation policy per repository, workflow file, and branch, with only the trigger events the workflow uses."
+  - "Paste the existing policies and the failing log into the tool to compare claims and decode 401 Federated credential authentication failed."
+  - "After every workflow that needs the app runs without the key, delete the APP_PRIVATE_KEY secret from Actions."
+faqs:
+  - question: "How do I move actions/create-github-app-token from a private key to OIDC?"
+    answer: "Reference the action at v3.5.0 or later, pass client-id instead of app-id, remove the private-key input, and grant id-token: write in the job permissions. Create a workload federation policy for the exact repository, workflow file, branch, and trigger events. Keep other scopes the job needs, such as contents: read, because a permissions block makes unlisted scopes none."
+  - question: "Why does GitHub return 401 Federated credential authentication failed?"
+    answer: "The run's OIDC token matched no policy on the app. Version 3.5.0 and later print the token claims on failure. Compare repository, workflow_ref (the top-level caller workflow), ref (the branch), event_name, and any optional claim such as environment with every condition in the policy. A missing branch policy or an event the policy does not select is the usual cause."
+  - question: "How many workload federation policies can a GitHub App have?"
+    answer: "Ten in the public preview. Each policy trusts one workflow file in one repository on one branch, and selected events live in that same policy. Each caller workflow of a reusable workflow needs its own policy because workflow_ref is always the top-level workflow. An app with policies cannot be made public or transferred until those policies are deleted."
+  - question: "Can I keep the private key while I migrate?"
+    answer: "Yes, but a supplied private-key input still wins over OIDC, so a half-migrated step keeps using the key. Move one workflow at a time, confirm it gets a token without the secret, then delete the secret. The enterprise input still needs a private key, and the preview only covers private apps owned by an organization with workflows in that same organization."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Workload federation lets a GitHub Actions job authenticate as a GitHub App with its OIDC token instead of a stored private key. Use `actions/create-github-app-token` v3.5.0 or later with `client-id`, no `private-key`, and `id-token: write`, then create one policy per workflow file, repository, and branch. The migrator runs in your browser and budgets all of it against the 10-policy cap.
+
+<ToolCallout slug="github-app-oidc-migrator" />
+
+## What GitHub shipped on 18 December 2026
+
+GitHub put **workload federation for GitHub Apps** into public preview on 18 December 2026. An organization owner or app manager can add workload federation policies to a GitHub App, and a trusted Actions workflow can trade its OIDC token for an installation access token. The matching action release, `actions/create-github-app-token` v3.5.0, shipped the same day with OIDC support in PR #434.
+
+The preview is narrow on purpose:
+
+- **Private, organization-owned apps only.** The app must be owned by an organization and installable only on that account, and the workflows must live in the same organization. Public apps and personal-account apps are excluded.
+- **GitHub Actions is the only issuer.** More issuers and more flexible policies are planned.
+- **Ten policies per app.** Each policy trusts one workflow file in one repository on one branch. Extra events for that workflow sit in the same policy's selected events list.
+- **Only token creation is federated.** Five REST endpoints accept the OIDC token with a `client_id` query parameter: creating an installation access token, getting the authenticated app, and looking up an organization, repository, or user installation. Anything else that needs an app JWT still needs the private key.
+- **Policies pin the app.** An app with workload federation policies cannot be made public or transferred until its policies are deleted.
+
+## How the two authentication paths compare
+
+| Item | Private-key JWT flow | Workload federation (OIDC) |
+| --- | --- | --- |
+| Action version | Any release, including v1 and v2 | v3.5.0 or later |
+| App identifier input | `app-id` or `client-id` | `client-id` only; `app-id` does not support OIDC |
+| `private-key` input | Required | Omitted |
+| Extra job permission | None | `id-token: write` |
+| App type | Private or public, personal or organization | Private, owned by an organization, workflows in the same organization |
+| Supported issuers | Not applicable | GitHub Actions only |
+| Credential lifetime | Private key until rotated | OIDC token per job, exchanged for a short-lived installation token |
+| Policy budget | None | 10 policies per app, one workflow file + repository + branch each |
+| Enterprise installations | Supported | Not federated; the `enterprise` input still needs a private key |
+
+## Before and after YAML
+
+The migration changes three things: the action version, the identity inputs, and the job permissions. A supplied `private-key` keeps winning, so remove the input rather than leaving it beside the new configuration.
+
+Before:
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+```
+
+After:
+
+```yaml
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - id: app-token
+        uses: actions/create-github-app-token@v3.5.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: write
+```
+
+Three details in the after block catch people:
+
+1. **The numeric app ID is not a client ID.** App IDs are numbers; client IDs look like `Iv23li...` or `Iv1....`. Renaming the key is not enough if the value stays numeric.
+2. **`id-token: write` belongs in job or workflow permissions.** When a `permissions` block exists, every scope you do not list becomes `none`. Add back what the job needs, such as `contents: read` for `actions/checkout`.
+3. **Job `permissions` do not limit the app token.** They only apply to `GITHUB_TOKEN`. To narrow the installation token, add `permission-*` inputs such as `permission-contents: read` and a `repositories` list to the action step.
+
+The [GitHub App OIDC Migrator & Policy Budgeter](/tools/github-app-oidc-migrator/) performs these edits line by line in your browser, preserves comments and formatting elsewhere, and shows each change in the migrated YAML. It also copies inherited workflow-level permissions into the job before adding `id-token: write`, so other jobs are not widened and the migrated job does not lose its existing scopes.
+
+## The 10-policy budget, with real arithmetic
+
+Each policy trusts exactly one workflow file in one repository on one branch. Events do not multiply policies: a policy can select several events. Branches, repositories, and caller workflows do multiply them.
+
+Here is a planning example for one app, based on the cap GitHub documents:
+
+| Workflow set | Policies needed | Running total |
+| --- | --- | --- |
+| 4 single-branch workflows in one repository | 4 (one each) | 4 |
+| 1 workflow triggered on `main` and `release/v2` | 2 (one per branch) | 6 |
+| 1 reusable workflow called by 3 caller workflows | 3 (one per caller) | 9 |
+| Remaining budget | 1 | 9 of 10 |
+
+One more caller workflow pushes the app to 10 of 10. A second branch on the release workflow puts it over. That is the practical failure mode of this feature: the workflow file in a policy is matched against the `workflow_ref` claim, which is always the top-level workflow that started the run. A reusable workflow cannot cover its callers, so every caller file needs its own policy. To pin the reusable workflow itself as well, add `job_workflow_ref` as an optional claim in the caller's policy.
+
+The [migrator](/tools/github-app-oidc-migrator/) has a Policy budget tab. Paste the app's existing policies as `repository | workflow file | branch | events` lines, set the workflow's trusted branches, and it shows which branches are covered, which need a new policy, the running total against 10, and copy-ready lines for the policies still to create. When the total would go over, it says so before you create the policies, and suggests splitting workflows onto another private organization-owned app, which gets its own cap of 10.
+
+Wildcard branches such as `release/**` do not count as one policy. A policy names one concrete branch, so count each branch you intend to trust.
+
+## Decoding 401 Federated credential authentication failed
+
+A 401 from the action almost always means the OIDC token matched no policy. Every condition in at least one policy must match the token claims. Version 3.5.0 and later print the claims on failure so you can compare them directly.
+
+| Error or symptom | Likely cause | Fix |
+| --- | --- | --- |
+| `401 Federated credential authentication failed` | No policy matches the token claims | Compare the printed `repository`, `workflow_ref`, `ref`, `event_name`, and optional `environment` claims with every condition in the policy |
+| 401 only on one branch | The branch has no policy, or the policy names another branch | Create one policy per concrete trusted branch; branch is matched against the `ref` claim as `refs/heads/<branch>` |
+| 401 only on one trigger | The event is not in the policy's selected events | Add the event to the policy, or remove the trigger from the workflow |
+| 401 from a reusable workflow | The policy names the called workflow file | Use the top-level caller workflow file instead; add `job_workflow_ref` only to enforce the called workflow |
+| The workflow can't get an OIDC token | The job lacks `id-token: write` | Add `id-token: write` to job permissions and keep the other scopes the job needs |
+| The action asks for a private key | `app-id` is used, the action is older than v3.5.0, or `private-key` is still present | Use `client-id`, pin v3.5.0 or later, and remove `private-key` |
+| Still asks for a key with `enterprise` | Enterprise installations are not federated in the preview | Keep the private key for that step, or move to a GitHub.com organization app |
+
+The migrator's 401 debug tab combines the migrated workflow, the policy inventory, and any log you paste. It checks `id-token: write` per job, compares trusted branches and events with the existing policies, flags reusable callers and SHA pins, and matches the log against the documented error signatures. All matching happens in the tab.
+
+## Three edge cases that decide whether the migration works
+
+### 1. A leftover private key silently keeps the old path
+
+The action uses OIDC automatically only when no private key is provided. If `private-key` stays in `with`, the step keeps using it, even at v3.5.0. Migrating and then leaving the `APP_PRIVATE_KEY` secret in place removes none of the risk. Move apps one at a time, verify the workflow runs with the key input gone, then delete the secret. GitHub will not delete an app's last private key, but it only stores the public half, so once nobody keeps a copy the key cannot authenticate.
+
+### 2. One branch per policy, and one policy per caller
+
+A push trigger on `main` and `release/v2` needs two policies for that workflow. Reusable workflows need one policy for each caller file. GitHub's own guidance is to trust as few workflows as possible, restrict the trigger events to the ones the workflow actually uses, and keep apps small and single-purpose so the 10-policy budget goes further.
+
+### 3. Events and apps outside the preview
+
+`pull_request_target`, `issue_comment`, and `workflow_run` can be triggered by users without write access, and a branch condition does not exclude them. Select only the events the workflow needs, protect trusted branches with rulesets that require review, and consider adding the `environment` claim plus deployment protection rules for sensitive apps. Also confirm the app is private and owned by the organization: public apps, personal-account apps, enterprise installations, and workflows in other organizations cannot use the preview flow at all.
+
+## Security checklist from GitHub's guidance
+
+- Trust as few workflows as possible. Anyone who can edit a trusted workflow, or code it runs, can act as the app.
+- Protect trusted branches with rulesets that require pull request reviews and block force pushes.
+- Restrict trigger events instead of leaving "All events" selected.
+- Limit the app's permissions and repositories, and request only the `permission-*` and `repositories` inputs each job needs.
+- Guard trusted workflows against script injection and running untrusted pull request code.
+- Lock action dependencies to commit SHAs so a moved tag cannot change what runs.
+- Use the `environment` claim in the policy with deployment protection rules for sensitive apps.
+- Start with one low-risk workflow, confirm the policy and protections work, then add more.
+
+## Related workflow
+
+The migrator shares its companion workflow with [GitHub PR Artifact Benchmark & Diff Reports](/blog/github-pr-artifacts-html-benchmark-diff-reports/) when a release workflow needs review evidence, and the [CI Log Exfil Auditor](/tools/ci-log-exfil-auditor/) helps check whether logs leak sensitive values while you harden Actions. For a diff of two migrated workflows, paste them into the [JSON API Diff](/tools/json-api-diff-ignore-keys/) after converting their structure.
+
+## Frequently asked questions
+
+### How do I move actions/create-github-app-token from a private key to OIDC?
+
+Reference the action at v3.5.0 or later, pass `client-id` instead of `app-id`, remove the `private-key` input, and grant `id-token: write` in the job permissions. Create a workload federation policy for the exact repository, workflow file, branch, and trigger events. Keep other scopes the job needs, such as `contents: read`, because a permissions block makes unlisted scopes `none`.
+
+### Why does GitHub return 401 Federated credential authentication failed?
+
+The run's OIDC token matched no policy on the app. Version 3.5.0 and later print the token claims on failure. Compare `repository`, `workflow_ref` (the top-level caller workflow), `ref` (the branch), `event_name`, and any optional claim such as `environment` with every condition in the policy. A missing branch policy or an event the policy does not select is the usual cause.
+
+### How many workload federation policies can a GitHub App have?
+
+Ten in the public preview. Each policy trusts one workflow file in one repository on one branch, and selected events live in that same policy. Each caller workflow of a reusable workflow needs its own policy because `workflow_ref` is always the top-level workflow. An app with policies cannot be made public or transferred until those policies are deleted.
+
+### Can I keep the private key while I migrate?
+
+Yes, but a supplied `private-key` input still wins over OIDC, so a half-migrated step keeps using the key. Move one workflow at a time, confirm it gets a token without the secret, then delete the secret. The `enterprise` input still needs a private key, and the preview only covers private apps owned by an organization with workflows in that same organization.
+
+## Sources
+
+- [GitHub Changelog: GitHub Apps now trust Actions workflows as credentials](https://blog.github.com/changelog/2026-12-18-github-apps-now-trust-actions-workflows-as-credentials/)
+- [GitHub Docs: Configuring workload federation for GitHub Apps](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/workload-federation-in-github-apps)
+- [GitHub Docs: Creating a workload federation policy for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app)
+- [actions/create-github-app-token v3.5.0 release](https://github.com/actions/create-github-app-token/releases/tag/v3.5.0)
+- [actions/create-github-app-token PR #434: support GitHub Actions OIDC authentication](https://github.com/actions/create-github-app-token/pull/434)
