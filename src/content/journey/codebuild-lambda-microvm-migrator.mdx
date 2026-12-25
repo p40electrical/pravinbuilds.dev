@@ -1,0 +1,40 @@
+---
+title: "AWS CodeBuild Lambda MicroVM Migrator"
+description: "Ship log: a browser validator for all 10 CodeBuild ARM_LAMBDA_MICROVM rejection rules with migrated create-project JSON and BUILD_MICROVM_* commands."
+pubDate: 2026-12-25
+author: aarav-mehta
+relatedTools: ["codebuild-lambda-microvm-migrator", "terraform-lockfile-verifier", "cloudformation-stack-alias-validator"]
+---
+
+The AWS CodeBuild Lambda MicroVM Migrator is live: [AWS CodeBuild Lambda MicroVM Migrator](/tools/codebuild-lambda-microvm-migrator/).
+
+AWS CodeBuild added Lambda MicroVM compute on 14 December 2026. Each build gets its own isolated MicroVM, can run Docker with privileged mode, and can run for up to 480 minutes. The catch is that CodeBuild rejects a project or build that uses any of 10 unsupported features: x86, timeouts over 480 minutes, custom images, private registry credentials, `SERVICE_ROLE` image pulls, VPC, EFS, fleets, `computeConfiguration`, batch builds, local cache, a Docker image server, `hostKernel`, or Session Manager debugging. The rules are documented, but a real project carries them across CodeBuild JSON, CloudFormation, and Terraform in different field names, so checking them by hand is slow and easy to get wrong.
+
+## What shipped
+
+The tool is a two-panel workspace that runs entirely in the browser tab:
+
+- **One analyzer for three formats.** It accepts a single CodeBuild project JSON, BatchGetProjects output, CloudFormation JSON or YAML with `AWS::CodeBuild::Project` resources, Terraform `aws_codebuild_project` resources, and arrays of projects. The YAML parser handles mappings, sequences, inline lists and maps, quoted strings, comments, block scalars, and tags such as `!Ref` and `!GetAtt`. The HCL parser reads nested blocks, multi-line lists and objects, and heredoc buildspecs.
+- **All 10 rejection rules with fixes.** Every project gets a PASS or FAIL on each rule, the found value, the source line where the parser has one, and a specific fix. Rule 2 checks both ends of the 5 to 480 minute range. Rule 3 checks the image repository, the runtime tag, `imagePullCredentialsType`, and `registryCredential` together.
+- **Migrated CreateProject JSON.** Unsupported fields are removed, `environment.type` becomes `ARM_LAMBDA_MICROVM`, the compute type and managed image are normalized, `imagePullCredentialsType` becomes `CODEBUILD`, the timeout is clamped to 480, and `cache.type: LOCAL` becomes `NO_CACHE` (or `S3` when a bucket location is present). Source, artifacts, environment variables, logs config, tags, and `privilegedMode` are preserved.
+- **Ready-to-run CLI commands.** For the selected tier and runtime, the CLI tab generates an `aws codebuild create-project` command, a `--cli-input-json` variant for the full JSON, a tier table for all five `BUILD_MICROVM_*` sizes, and a `start-build --compute-type-override` example. Existing projects can swap `create-project` for `update-project`.
+- **Batch checks and placeholders.** Every project in a template or BatchGetProjects export is checked in one pass, with separate file names for each CLI JSON. CloudFormation intrinsics and Terraform references become explicit `<REPLACE:...>` placeholders, are listed under warnings, and are counted in the summary.
+- **Extras.** URL-hash sharing of the config and options, a JSON Formatter handoff, and a `remote-and-stdio` MCP adapter (`codebuild_lambda_microvm_migrator`) with a 131,072-byte input cap.
+
+## One technical lesson: keep what you cannot resolve
+
+My first pass at turning CloudFormation and Terraform resources into a CreateProject payload read `ServiceRole` and `service_role` as plain strings. In JSON project configs those fields are literal ARNs, so that worked. In a CloudFormation template the value is usually `!GetAtt CodeBuildRole.Arn` or `{"Fn::GetAtt": ["CodeBuildRole", "Arn"]}`, and in Terraform it is `aws_iam_role.codebuild.arn`. The first version either dropped the value or serialized the raw object, which produced a command that looked complete but was not runnable, and the report still said READY.
+
+That is the worst failure mode for a migration tool: silently guessing a value the user must supply. The fix was to make unresolved values explicit everywhere. Every parser now funnels unknown values through one placeholder helper, so a CFN tag, an intrinsic object, a Terraform reference, and a `${...}` interpolation all become `<REPLACE:...>` strings in the migrated JSON and shell-quoted in the CLI command. Placeholders are collected from the final payload, added to the warnings list, and counted in the report summary and the preview card. A project can still pass all 10 rules with a placeholder service role, but the user sees exactly what must be replaced before running the command.
+
+The HCL side had a related bug. Brace counting for nested blocks walked straight into heredoc buildspec content, so a buildspec containing `{` or `}` closed a Terraform block early and corrupted every rule after it. The parser now tracks heredoc markers and skips lines until the terminator before counting braces. Both fixes are pinned by unit tests: one checks that Terraform references and CloudFormation `!GetAtt` stay as placeholders, and one checks that a heredoc buildspec survives the Terraform parse.
+
+## Verification
+
+I checked the tool with Biome formatting and linting, `pnpm typecheck`, Vitest logic, MCP adapter, and boundary tests, a production build with Pagefind indexing, the SEO verifier, the cadence gate, and Playwright smoke tests for the tool with `TOOLS_FILTER=codebuild-lambda-microvm-migrator`. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guide: [Auditing the 10 Blockers That Break AWS CodeBuild ARM_LAMBDA_MICROVM Migrations](/blog/audit-codebuild-arm-lambda-microvm-rejection-rules/).
