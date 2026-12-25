@@ -1,0 +1,41 @@
+---
+title: "Ship log: OpenSSH 10.6 ssh-mldsa44-ed25519 Migration Auditor"
+description: "Ship log for a browser auditor that checks ssh -V, ssh -Q key, and SSH files for OpenSSH 10.6 ssh-mldsa44-ed25519 migration traps and exports a fix script."
+pubDate: 2026-12-24
+author: kabir-nair
+relatedTools: ["openssh-post-quantum-migration-auditor", "post-quantum-godebug-builder", "pam-ld-preload-audit"]
+---
+
+The [OpenSSH 10.6 ssh-mldsa44-ed25519 Migration Auditor](/tools/openssh-post-quantum-migration-auditor/) is live.
+
+OpenSSH 10.6 enabled the hybrid `ssh-mldsa44-ed25519` signature on 6 October 2026, and dropped the `@openssh.com` suffix that the 10.4/10.5 experimental implementation used. GitLab 19.7 added support on 17 December, and Hugging Face rotated its host keys to include the hybrid key on 9 December, then corrected its own guide after a reader found that `ssh-keygen -R` refuses a `known_hosts` file with `ssh-mldsa44-ed25519` lines on OpenSSH older than 10.6. The seed asked for a local `~/.ssh` auditor, so the tool had to audit pasted version and algorithm output plus the common SSH files, and produce a safe recovery script.
+
+## What shipped
+
+- **Version and algorithm checks.** Paste `ssh -V` and `ssh -Q key` output. The auditor compares the client version with 10.6, detects an experimental-only `@openssh.com` listing, flags a version that says 10.6+ while `ssh -Q key` lacks `ssh-mldsa44-ed25519`, and notes `ssh-dss` listings.
+- **`known_hosts` checks.** Parses host patterns, `@cert-authority` and `@revoked` markers, hashed entries, duplicate lines, and malformed lines. Standard `ssh-mldsa44-ed25519` lines on a pre-10.6 client (or an unknown client) are flagged high or medium because `ssh-keygen -R` refuses the whole file and still exits 0. Experimental `@openssh.com` lines are flagged high.
+- **`authorized_keys` checks.** Flags experimental `@openssh.com` keys and DSA as high, a classical-only Ed25519 file as a medium fallback warning, `no-touch-required` as medium, and `ssh-rsa` as information about `rsa-sha2-512` and `rsa-sha2-256`. A hybrid user key alongside Ed25519 produces an informational finding instead.
+- **`ssh_config` and `sshd_config` checks.** Flags experimental names, unknown algorithm tokens, explicit lists that omit `ssh-mldsa44-ed25519`, `HostKeyAlgorithms` with `ssh-ed25519` before the hybrid key, removals with `-ssh-mldsa44-ed25519`, `ssh-rsa` listed without `rsa-sha2-512`/`rsa-sha2-256`, and explicit `HostKey` lines that omit `ssh_host_mldsa44_ed25519_key`.
+- **Private key privacy.** Private key files (`id_ed25519`, and similar) and PEM/OpenSSH private key headers are flagged without parsing or printing the key body. The report, JSON, and fix script never include it.
+- **Dry-run fix script.** A bash script checks `ssh -Q key`, classifies the client, removes experimental lines on any client and standard `ssh-mldsa44-ed25519` lines only on clients without support, and writes only with `--apply` after making a timestamped backup. It prints the key generation commands for hosts that used the experimental name.
+- **UI, sharing, and MCP adapter.** Inputs cover `ssh -V`, `ssh -Q key`, and multi-file pasted or opened files separated by `### file: <name>` headers. Tabs show findings, the fix script, and JSON. The URL hash keeps the inputs up to 16,000 characters, and the JSON report chains to the JSON Formatter. The MCP adapter `openssh_post_quantum_migration_auditor` exposes the same pure logic with a 128 KB cap.
+
+## The lesson: a limit above the input cap can never trigger
+
+The auditor has three bounds: a total input limit, a per-file byte limit, and a per-file key line limit that adds a "truncated" finding. The first tests passed except the truncation test. Building a 4,100-line `known_hosts` failed earlier than expected because the combined input character cap rejected the payload before the line scanner ran. The line limit was 4,000 lines, and at roughly 100 characters per key line that is about 400 KB, above the 262,144-character input cap. The truncation branch was unreachable for normal key files.
+
+Lowering the key line limit to 2,000 lines puts it inside the input budget, and the test now builds a 2,100-line file that reaches the line scanner. The same check also confirmed that a 500-line file of malformed entries caps at 300 findings and reports the omitted count instead of dropping findings silently.
+
+Two parser fixes came from the same test pass. Hashed `known_hosts` host names begin with `|1|` and include base64 `=` and `+` characters, which the first host pattern rejected as invalid. And the `ssh -Q key` parser split on whitespace, so a junk line like `not valid` entered the algorithm list as two tokens; it now accepts one token per line only, matching the command's real output.
+
+A manual dry run of the generated fix script caught one more bug that the string assertions missed. The first branch logic kept standard `ssh-mldsa44-ed25519` lines on pre-10.6 clients and stripped them on 10.6+, the reverse of the safe behavior. On a pre-10.6 client it removed only the experimental line, so `ssh-keygen -R` would still refuse the file. The script now keeps the standard name on 10.6+ and strips both names on pre-10.6 clients. The test asserts both branches, and I ran the script in dry-run and `--apply` modes against a temporary `known_hosts`: the pre-10.6 path removed both PQ lines, kept the `ssh-ed25519` line, and wrote a timestamped backup.
+
+## Verification
+
+I ran Biome, `pnpm typecheck`, the 18 Vitest logic tests and 3 MCP adapter tests, the Astro production build, `pnpm test:seo`, `SEO_BASE_REF=origin/main pnpm seo:cadence`, and the filtered Playwright smoke test for `openssh-post-quantum-migration-auditor`. I also checked that the built HTML contains the `FAQPage` and `SoftwareApplication` JSON-LD. I viewed the built page at 1440x900 and 375x812 in light and dark mode: there is no horizontal overflow, Load Example fills the findings, the Fix script and JSON tabs switch correctly, and the file input has an accessible name. The findings list originally joined the code and title with no space; that was fixed before this log was written.
+
+## Progress
+
+One more tool shipped with its companion guide and this build log.
+
+Companion guide: [4 Post-Quantum SSH Migration Traps in OpenSSH 10.6, GitLab 19.7, and Hugging Face](/blog/openssh-10-6-post-quantum-ssh-migration-traps/).
