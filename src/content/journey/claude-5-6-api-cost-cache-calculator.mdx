@@ -1,0 +1,37 @@
+---
+title: "Claude 5.6 API Cost, Prompt-Cache & 100k-Cliff Calculator"
+description: "Ship log: modeling Opus 5.6, Sonnet 5.6, Fable 5.2, and Haiku 5.5 agent-loop costs with 5m vs 1h cache break-even, Batch stacking, and Haiku's 5x cliff."
+pubDate: 2026-12-24
+author: ananya-iyer
+relatedTools: ["claude-5-6-api-cost-cache-calculator", "voice-agent-cost-latency-calculator", "decision-model-schema-cost-calc", "json-formatter"]
+---
+
+The Claude 5.6 API Cost & Cache Calculator is live: [Claude 5.6 API Cost & Cache Calculator](/tools/claude-5-6-api-cost-cache-calculator/).
+
+Agent-loop budgets are not a single input rate times token count. A multi-turn run resends a shared prefix on every request, grows its transcript turn by turn, and pays different multipliers depending on whether that prefix sits in a 5-minute cache (1.25x write), a 1-hour cache (2x write), or nowhere at all. On top of that, Haiku 5.5 jumps 5x on any request whose prompt exceeds 100,000 tokens, and the 50% Batch discount and 1.1x US-only inference residency stack multiplicatively with cache rates. This calculator simulates all of it turn by turn, compares the four models on the same workload, and surfaces the cliff before it shows up on an invoice.
+
+## What shipped
+
+- **Turn-by-turn cache engine.** Pure TypeScript in `logic.ts` simulates every request in a run, billing uncached transcript growth at base input, the static prefix as cache writes and reads when cached, and output per turn. Four models are modeled from published rates: Opus 5.6 (`$4/$20` per MTok), Sonnet 5.6 (`$2/$10`), Fable 5.2 (`$8/$40`, 0.025x cache hits), and Haiku 5.5 (`$0.10/$0.50`).
+- **5m vs 1h break-even and auto selection.** Reports exact minimum cache reads and total requests before each mode beats no caching, plus the staggered-gap case where 1-hour caching beats repeated 5-minute writes. Auto mode simulates off, 5m, and 1h for the actual workload and picks the cheapest, so two-turn runs and single-request loops stay uncached instead of paying for a write they never read.
+- **Haiku 5.5 100k cliff alert.** Counts all prompt tokens per request, including cache reads and cache writes, flags a request that crosses 100,000 tokens on its own, and prices that turn at 5x while leaving earlier turns at standard rates. The alert quantifies the cliff premium per run and per month.
+- **Stacking modifiers.** The 50% Batch API discount and 1.1x US-only inference residency apply to input, output, cache writes, and cache hits, so Batch plus US residency is 0.55x standard rates and a 5m cache write in that configuration is `1.25 × 0.55 = 0.6875x` base input.
+- **Presets, exports, sharing, and MCP.** Four one-click scenarios (Opus 5.6 agent loop, Haiku 5.5 100k cliff, Sonnet 5.6 Batch + 1h pause, Fable 5.2 US burst), Report and JSON output tabs, URL-hash sharing, a JSON Formatter handoff, and a `remote-and-stdio` MCP adapter (`claude_5_6_api_cost_cache_calculator`).
+
+## One technical lesson: "caching off" still bills the static prefix
+
+The bug was in the cached-mode shortcut. When a prefix is cached, the prefix tokens are covered by cache writes and cache reads, so the uncached input for a turn is only the new transcript growth: `(turn - 1) × historyGrowthTokensPerTurn`. That formula is correct for 5m and 1h mode, and the simulator initially reused it for `off` mode too.
+
+It is wrong there. With caching turned off, the API has no cached prefix to bill; every request pays base input for the entire prompt, `prefixTokens + (turn - 1) × historyGrowthTokensPerTurn`. Dropping the prefix made uncached runs look artificially cheap, which distorted the savings-vs-off percentage, the monthly comparison, and could even steer auto mode toward "off" on long-prefix workloads where caching genuinely wins.
+
+The fix was a single branch in the per-turn billing loop: `off` bills total prompt tokens as uncached input, while cached modes bill only transcript growth as uncached input alongside writes and reads. The unit tests now pin off-mode totals to `R × full prompt` and verify that the default Opus 5.6 loop's uncached baseline is `$7,020/month`, not the `$4,140/month` the missing-prefix bug produced.
+
+## Verification
+
+Verified with Biome formatting/linting, `pnpm typecheck`, 23 Vitest unit tests plus MCP adapter and boundary tests, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop and `375px` mobile widths.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guide: [Modeling Claude 5.6 Agent-Loop Cost: Opus, Sonnet, Fable, Prompt-Cache Break-Even, and Haiku 5.5's 100k Cliff](/blog/claude-5-6-agent-loop-cost-prompt-cache-100k-cliff/).

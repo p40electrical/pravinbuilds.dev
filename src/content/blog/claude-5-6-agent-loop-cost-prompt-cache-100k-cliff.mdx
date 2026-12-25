@@ -1,0 +1,175 @@
+---
+title: "Modeling Claude 5.6 Agent-Loop Cost: Opus, Sonnet, Fable, Prompt-Cache Break-Even, and Haiku 5.5's 100k Cliff"
+description: "Model Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and Haiku 5.5 agent-loop spend: 5m vs 1h cache break-even, Batch discounts, and Haiku's 100k 5x cliff."
+pubDate: 2026-12-24
+author: ananya-iyer
+relatedTools: ["claude-5-6-api-cost-cache-calculator", "voice-agent-cost-latency-calculator", "decision-model-schema-cost-calc", "json-formatter"]
+tags: ["claude", "api-pricing", "prompt-caching", "batch-api", "agent-loops", "cost-calculator"]
+howToSteps:
+  - "Open the Claude 5.6 API Cost & Cache Calculator and choose Opus 5.6, Sonnet 5.6, Fable 5.2, or Haiku 5.5, or load a scenario preset."
+  - "Enter your cacheable prefix tokens, turns per run, transcript growth per turn, output tokens per turn, monthly runs, and the gap in seconds between turns."
+  - "Choose auto, off, 5m, or 1h cache mode, then toggle the 50% Batch API discount and 1.1x US-only inference residency to match your deployment."
+  - "Review the monthly cost split, 5m vs 1h break-even request counts, four-model comparison, and Haiku 5.5 100k cliff alert, then copy the report or JSON."
+faqs:
+  - question: "How much does a Claude Opus 5.6 or Sonnet 5.6 agent loop cost per month?"
+    answer: "It depends on turns, prefix size, transcript growth, and cache hit rate rather than input rate alone. On a 12-turn loop with a 12,000-token cacheable prefix, 2,500 tokens of growth per turn, 700 output tokens per turn, 25-second gaps, and 5,000 runs per month, Opus 5.6 costs $0.9144 per run ($4,572/month) and Sonnet 5.6 costs $0.4572 per run ($2,286/month) with 5-minute caching; the same workload without caching costs $7,020/month on Opus and $3,510/month on Sonnet."
+  - question: "What is the prompt-cache break-even for Claude 5.6 models (5m vs 1h)?"
+    answer: "A 5-minute cache write bills 1.25x base input and a 1-hour write bills 2x base input, while cache reads bill 0.05x on Opus 5.6 and Sonnet 5.6, 0.025x on Fable 5.2, and 0.1x on Haiku 5.5. One 5-minute write pays for itself on the next read (2 requests total); one 1-hour write needs two reads (3 requests total) to beat no caching. If turns are more than 5 minutes apart but within 1 hour, 1-hour caching beats repeated 5-minute writes from request 2 and beats uncached from request 3."
+  - question: "When does Claude Haiku 5.5 switch to 5x pricing above 100,000 tokens?"
+    answer: "Each Haiku 5.5 request is priced on its own prompt length, counting all input tokens including cache reads and cache writes. A prompt of 100,000 tokens or less stays at standard rates ($0.10 input, $0.50 output, $0.01 cache hit per MTok); at 100,001 tokens or more the entire request moves to 5x rates ($0.50 input, $2.50 output, $0.05 cache hit, $0.625 5m write, $1.00 1h write per MTok). Earlier turns in the same run keep standard rates."
+  - question: "Does the 50% Batch API discount stack with prompt caching and US-only inference?"
+    answer: "Yes. Batch pricing halves input, output, and cache token rates, and US-only inference residency multiplies all token pricing by 1.1x. Both stack multiplicatively with each other and with prompt-cache multipliers: Batch plus US residency is 0.55x standard rates, and a 5-minute cache write in that configuration bills at 1.25 x 0.55 = 0.6875x base input."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Claude 5.6 agent-loop cost hinges on cacheable prefix size, turn count, and gap length: 5-minute cache writes cost 1.25x input and pay off from the first cache read (2 requests), while 1-hour writes cost 2x and pay off from the second read (3 requests). Haiku 5.5 stays at standard rates up to 100,000 prompt tokens per request, then jumps 5x.
+
+<ToolCallout slug="claude-5-6-api-cost-cache-calculator" />
+
+The [Claude 5.6 API Cost & Cache Calculator](/tools/claude-5-6-api-cost-cache-calculator/) simulates these rules turn by turn in your browser tab, so you can compare Opus 5.6, Sonnet 5.6, Fable 5.2, and Haiku 5.5 on the same workload before you commit to a model or cache TTL.
+
+*Source note: rates and cache multipliers reflect Anthropic's published [Claude API pricing documentation](https://platform.claude.com/docs/en/about-claude/pricing), checked 2026-12-24. USD estimates exclude taxes, negotiated discounts, web search tool fees ($10 per 1,000 searches), and Fast mode premiums.*
+
+## Claude 5.6 API pricing at a glance
+
+Opus 5.6, Sonnet 5.6, and Fable 5.2 keep flat per-token pricing across their context windows, while Haiku 5.5 is the only model in this set with a long-context cliff. Prompt caching multiplies base input rates uniformly across models (1.25x for 5-minute writes, 2x for 1-hour writes), but the cache-hit discount differs by model.
+
+| Model | Input ($/MTok) | Output ($/MTok) | 5m cache write (1.25x) | 1h cache write (2x) | Cache hit | Hit multiplier | Cliff above 100k prompt |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Claude Opus 5.6 | $4.00 | $20.00 | $5.00 | $8.00 | $0.20 | 0.05x | None, flat rates |
+| Claude Sonnet 5.6 | $2.00 | $10.00 | $2.50 | $4.00 | $0.10 | 0.05x | None, flat rates |
+| Claude Fable 5.2 | $8.00 | $40.00 | $10.00 | $16.00 | $0.20 | 0.025x | None, flat rates |
+| Claude Haiku 5.5 (≤100k) | $0.10 | $0.50 | $0.125 | $0.20 | $0.01 | 0.1x | Standard rates |
+| Claude Haiku 5.5 (over 100k) | $0.50 | $2.50 | $0.625 | $1.00 | $0.05 | 0.1x | 5x all token rates |
+
+## How does 5-minute vs 1-hour prompt-cache break-even math work?
+
+The break-even calculation compares a shared prefix across `R` sequential requests: uncached billing costs `R` units of base input, while cached billing costs one write multiplier plus `R - 1` cache reads at the model's hit multiplier. Setting cached cost below uncached cost gives the minimum number of requests before caching saves money.
+
+For a prefix sent across `R` requests:
+
+- **No caching:** `R × 1.00` input units.
+- **5-minute cache:** `1.25 + (R - 1) × h` input units, where `h` is the hit multiplier.
+- **1-hour cache:** `2.00 + (R - 1) × h` input units.
+
+Because `h` ranges from 0.025 to 0.1 across these four models, the break-even request counts are identical for every model even though the dollar savings differ:
+
+| Cache mode | Write multiplier | Minimum cache reads to save | Minimum total requests | Opus 5.6 / Sonnet 5.6 savings at break-even | Fable 5.2 savings at break-even | Haiku 5.5 savings at break-even |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5-minute cache | 1.25x | 1 read | 2 requests | 35.00% | 36.25% | 32.50% |
+| 1-hour cache | 2.00x | 2 reads | 3 requests | 30.00% | 31.67% | 26.67% |
+
+The asymmetry between write multipliers explains why "always use 1-hour caching for agents" is poor default advice. A single 5-minute write with no read costs 25% more than uncached input and pays back as soon as one later request hits the cache. A single 1-hour write with no read costs 100% more, and after just one read it still costs 2.5% more than uncached on Opus 5.6 and Sonnet 5.6 (1.25% on Fable 5.2, 5% on Haiku 5.5). It takes a second read for the 1-hour cache to pull ahead of no caching at all.
+
+There is one important case where the 1-hour cache wins earlier: gaps longer than 300 seconds but at most 3,600 seconds. If every turn is 7 minutes apart, a 5-minute cache expires every time, so you pay the 1.25x write on every request (`1.25 × R` input units). A 1-hour cache stays warm and costs `2.00 + (R - 1) × h`. At `R = 2`, that is 2.05 vs 2.50 input units on Opus 5.6 and Sonnet 5.6, so the 1-hour cache beats repeated 5-minute writes from request 2, and beats no caching from request 3.
+
+## Worked benchmark: a 12-turn Opus 5.6 agent loop
+
+Take a typical tool-calling agent loop: 12 turns per run, a 12,000-token cacheable prefix (system prompt plus tool schemas), 2,500 new transcript tokens between turns, 700 output tokens per turn, 25 seconds between turns, and 5,000 runs per month (60,000 requests). Prompt length grows from 12,000 to 39,500 tokens, totaling 309,000 prompt tokens per run.
+
+| Cost component | No caching ($/run) | 5m cache ($/run) | 1h cache ($/run) |
+| --- | ---: | ---: | ---: |
+| Uncached input | $1.2360 (309,000 tokens) | $0.6600 (165,000 growth tokens) | $0.6600 (165,000 growth tokens) |
+| Cache writes | $0.0000 | $0.0600 (12,000 × $5/MTok) | $0.0960 (12,000 × $8/MTok) |
+| Cache reads | $0.0000 | $0.0264 (132,000 × $0.20/MTok) | $0.0264 (132,000 × $0.20/MTok) |
+| Output | $0.1680 (8,400 tokens) | $0.1680 (8,400 tokens) | $0.1680 (8,400 tokens) |
+| **Total per run** | **$1.4040** | **$0.9144** | **$0.9504** |
+| **Monthly (5,000 runs)** | **$7,020.00** | **$4,572.00** | **$4,752.00** |
+
+The 5-minute cache saves `$2,448.00/month` (34.9%) on this workload, and auto mode selects it because every gap is 25 seconds, well inside the 300-second TTL. The 1-hour cache is still cheaper than no caching, but costs `$180/month` more than the 5-minute cache because the 2x write premium buys no extra hits when turns are already inside the 5-minute window.
+
+Running the same workload across all four models shows how much the agent-loop bill is driven by the output rate and the cache-hit discount:
+
+| Model | Selected mode | Monthly cost | vs Opus 5.6 |
+| --- | --- | ---: | ---: |
+| Claude Opus 5.6 | 5m cache | $4,572.00 | 0.0% |
+| Claude Sonnet 5.6 | 5m cache | $2,286.00 | −50.0% |
+| Claude Fable 5.2 | 5m cache | $9,012.00 | +97.1% |
+| Claude Haiku 5.5 | 5m cache | $117.60 | −97.4% |
+
+Haiku 5.5 is dramatically cheaper at 39,500 peak prompt tokens because its 0.1x hit multiplier is the most generous in the set and its base rates are far lower. The picture changes quickly once prompts grow past 100,000 tokens.
+
+## Do the 50% Batch discount and 1.1x US-only residency stack with prompt caching?
+
+Yes. Every modifier multiplies every token category: Batch halves input, output, cache writes, and cache hits; US-only inference residency multiplies all of them by 1.1x; prompt-cache multipliers apply on top of the modified base input rate. Batch and US residency together therefore equal `0.5 × 1.1 = 0.55x` standard pricing.
+
+| Model | Standard input / output | Batch input / output | Standard cache hit | Batch cache hit |
+| --- | --- | --- | ---: | ---: |
+| Claude Opus 5.6 | $4.00 / $20.00 | $2.00 / $10.00 | $0.20 | $0.10 |
+| Claude Sonnet 5.6 | $2.00 / $10.00 | $1.00 / $5.00 | $0.10 | $0.05 |
+| Claude Fable 5.2 | $8.00 / $40.00 | $4.00 / $20.00 | $0.20 | $0.10 |
+| Claude Haiku 5.5 (≤100k) | $0.10 / $0.50 | $0.05 / $0.25 | $0.01 | $0.005 |
+| Claude Haiku 5.5 (over 100k) | $0.50 / $2.50 | $0.25 / $1.25 | $0.05 | $0.025 |
+
+Cache writes follow the same 50% Batch cut: Opus 5.6 5-minute writes drop from `$5.00` to `$2.50` per MTok and 1-hour writes from `$8.00` to `$4.00`. Adding US-only residency multiplies those figures by 1.1x, so an Opus 5.6 Batch + US 5-minute cache write costs `$2.50 × 1.1 = $2.75` per MTok (which is `1.25 × 0.55 = 0.6875x` base input). Haiku 5.5's 5x cliff rates stack with both modifiers too: over 100,000 prompt tokens with Batch and US residency, Haiku input effectively bills at `$0.50 × 0.55 = $0.275` per MTok.
+
+## Why does Claude Haiku 5.5 jump 5x above 100,000 prompt tokens?
+
+Haiku 5.5 prices each request independently based on its prompt length, counting every input token on that request, including cache reads and cache writes. At 100,000 prompt tokens or fewer, standard rates apply. At 100,001 prompt tokens or more, that request's input, output, cache reads, and cache writes all move to 5x rates; earlier turns in the same run keep standard rates because they were under the threshold when sent.
+
+That creates a sharp step function in multi-turn loops: the turn that crosses 100k can cost several times more than the turn immediately before it, even though only a few thousand tokens were added.
+
+### Edge case 1: the turn that crosses 100,000 prompt tokens
+
+Consider a Haiku 5.5 loop with a 20,000-token cacheable prefix, 5,200 new transcript tokens per turn, 800 output tokens per turn, 30-second gaps, 18 turns per run, and 2,000 runs per month. Prompt length grows by 5,200 tokens per turn:
+
+- Turn 16: `20,000 + 15 × 5,200 = 98,000` prompt tokens, still standard rates.
+- Turn 17: `20,000 + 16 × 5,200 = 103,200` prompt tokens, billed at 5x on all tokens in the request, including the 20,000-token cached prefix read.
+- Turn 18: `20,000 + 17 × 5,200 = 108,400` prompt tokens, also at 5x.
+
+With 5-minute caching, this loop costs `$0.1661/run` or `$332.20/month`. Without the cliff, the same run would cost `$0.09266/run` or `$185.32/month`. The two over-cliff requests add `$0.07344/run` and `$146.88/month`, a 79.3% premium over the standard-rate Haiku baseline. Even so, `$332.20/month` is far below the same workload on Sonnet 5.6 (`$3,638.40/month`) or Opus 5.6 (`$7,276.80/month`), so the cliff matters most when a workload sits near the 100k boundary and could be trimmed back under it.
+
+The practical fix is to keep each request at 100,000 prompt tokens or fewer by trimming tool outputs, summarizing old transcript turns, shortening the prefix, or splitting long sessions so history resets before turn 17.
+
+### Edge case 2: Batch plus 1-hour cache on 7-minute pauses
+
+Change the workload to an overnight Sonnet 5.6 Batch job: 40,000-token prefix, 8 turns, 3,000 new transcript tokens per turn, 600 output tokens per turn, 7-minute gaps (420 seconds), 800 runs per month, and the 50% Batch discount enabled. Because 420 seconds exceeds the 300-second 5-minute TTL, repeated 5-minute writes expire between every turn, while a 1-hour cache stays warm.
+
+| Strategy (Sonnet 5.6 + Batch) | Cost per run | Monthly (800 runs) | vs uncached |
+| --- | ---: | ---: | ---: |
+| No caching | $0.4280 | $342.40 | Baseline |
+| 5m cache (expires every turn) | $0.5080 | $406.40 | +18.7% |
+| 1h cache (stays warm) | $0.2020 | $161.60 | −52.8% |
+
+Auto mode selects the 1-hour cache, saving `$180.80/month` versus no caching and `$244.80/month` versus a naive 5-minute cache configuration. If US-only inference residency is also required, multiply the 1-hour figure by 1.1x: `$0.2222/run` and `$177.76/month`.
+
+### Edge case 3: two-turn runs and single-request runs
+
+The "cache everything" default fails in two common cases:
+
+1. **Single-request runs.** When `turnsPerRun = 1`, the cache write is never read. A 5-minute write costs 25% more than uncached input; a 1-hour write costs 100% more. Auto mode correctly keeps caching off.
+2. **Two-request runs with gaps over 5 minutes.** With two requests spaced 7 minutes apart, the 1-hour cache writes the prefix once at 2x input and reads it once at 0.05x, totaling 2.05 input units versus 2.00 uncached. On Opus 5.6 and Sonnet 5.6 that is 2.5% more expensive than no caching; on Fable 5.2 it is 1.25% more, and on Haiku 5.5 it is 5% more. Auto mode keeps caching off here as well, while a manual 1-hour setting is flagged with a modeling warning.
+
+## How to model your own Claude 5.6 agent loop
+
+1. Open the [Claude 5.6 API Cost & Cache Calculator](/tools/claude-5-6-api-cost-cache-calculator/) and pick a starting preset: the Opus 5.6 agent loop, the Haiku 5.5 100k cliff, a Batch + 1h pause workload, or a Fable 5.2 US burst.
+2. Enter the tokens you can actually cache in `prefixTokens` (system prompt, tool schemas, fixed instructions), then `turnsPerRun`, `historyGrowthTokensPerTurn`, `outputTokensPerTurn`, `taskRunsPerMonth`, and the real `gapBetweenTurnsSec` between requests.
+3. Start with `cacheMode` set to auto to see which of off, 5m, or 1h is cheapest for your gap pattern, then compare against forcing 5m or 1h if your production client fixes a TTL.
+4. Toggle Batch and US-only residency to match your deployment. The calculator reports per-run and monthly cost, a cost split across uncached input, cache writes, cache reads, and output, exact break-even counts, a four-model comparison, and a cliff alert when Haiku 5.5 crosses 100,000 prompt tokens.
+5. Copy the text report for a design review or copy the JSON output and reformat or diff it in the [JSON Formatter](/tools/json-formatter/) before sharing.
+
+## Frequently asked questions
+
+### How much does a Claude Opus 5.6 or Sonnet 5.6 agent loop cost per month?
+
+On a 12-turn loop with a 12,000-token cacheable prefix, 2,500 tokens of growth per turn, 700 output tokens per turn, 25-second gaps, and 5,000 runs per month, Opus 5.6 costs `$0.9144/run` (`$4,572/month`) and Sonnet 5.6 costs `$0.4572/run` (`$2,286/month`) with 5-minute caching. Without caching, the same workload costs `$7,020/month` on Opus and `$3,510/month` on Sonnet.
+
+### What is the prompt-cache break-even for Claude 5.6 models (5m vs 1h)?
+
+A 5-minute cache write bills 1.25x base input and breaks even after one cache read (2 requests total). A 1-hour write bills 2x base input and breaks even after two cache reads (3 requests total). With gaps between 300 and 3,600 seconds, 1-hour caching beats repeated 5-minute writes from request 2 and beats uncached from request 3.
+
+### When does Claude Haiku 5.5 switch to 5x pricing above 100,000 tokens?
+
+When a single request's prompt exceeds 100,000 tokens, counting all input tokens including cache reads and cache writes. At 100,000 tokens or fewer, standard rates apply ($0.10 input, $0.50 output, $0.01 cache hit per MTok); at 100,001 tokens or more, that request bills at 5x ($0.50 input, $2.50 output, $0.05 cache hit per MTok). Other requests in the run keep their own tier.
+
+### Does the 50% Batch API discount stack with prompt caching and US-only inference?
+
+Yes, multiplicatively. Batch halves input, output, and cache token rates; US-only inference residency multiplies all token pricing by 1.1x; prompt-cache write and hit multipliers apply on top of base input. Batch plus US residency equals 0.55x standard rates, so a 5-minute cache write costs `1.25 × 0.55 = 0.6875x` base input.
+
+## Related tools in this cluster
+
+- Estimate real-time speech-to-speech versus cascaded STT, LLM, and TTS budgets with the [Voice Agent Cost & Latency Calculator](/tools/voice-agent-cost-latency-calculator/).
+- Compare structured routing and schema costs across model baselines with the [Decision Model Schema & Cost Calculator](/tools/decision-model-schema-cost-calc/).
+- Validate, format, or diff the calculator's exported JSON payload in the [JSON Formatter](/tools/json-formatter/).
+- Read the build log for this calculator in the [Claude 5.6 API Cost & Cache Calculator journey entry](/journey/claude-5-6-api-cost-cache-calculator/).
