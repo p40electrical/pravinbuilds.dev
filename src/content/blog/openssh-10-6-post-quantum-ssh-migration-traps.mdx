@@ -1,0 +1,186 @@
+---
+title: "4 Post-Quantum SSH Migration Traps in OpenSSH 10.6, GitLab 19.7, and Hugging Face"
+description: "4 OpenSSH 10.6 post-quantum SSH traps: ssh-mldsa44-ed25519 known_hosts lines break ssh-keygen -R on pre-10.6 clients; 10.5 @openssh.com keys; Ed25519 fallback."
+pubDate: 2026-12-24
+author: kabir-nair
+relatedTools: ["openssh-post-quantum-migration-auditor", "post-quantum-godebug-builder", "pam-ld-preload-audit"]
+tags: ["openssh", "post-quantum", "ssh", "known_hosts", "gitlab", "hugging-face"]
+howToSteps:
+  - "Run ssh -V and ssh -Q key on the oldest client that shares the SSH files, including CI images."
+  - "Paste the version and algorithm outputs plus known_hosts, authorized_keys, ssh_config, and sshd_config into the OpenSSH 10.6 ssh-mldsa44-ed25519 Migration Auditor."
+  - "Fix high findings first: remove ssh-mldsa44-ed25519 lines from known_hosts on pre-10.6 clients and regenerate any @openssh.com experimental keys."
+  - "Keep classical Ed25519 lines as the fallback until every client lists ssh-mldsa44-ed25519, then prefer the hybrid host key with HostKeyAlgorithms."
+  - "Run the generated fix script in dry-run mode, review its output, then pass --apply to edit known_hosts with a timestamped backup."
+faqs:
+  - question: "Why does ssh-keygen -R say not a valid known_hosts file after a post-quantum host key rotation?"
+    answer: "OpenSSH clients older than 10.6 do not recognize the ssh-mldsa44-ed25519 key type. They still connect when those lines are in known_hosts, but ssh-keygen -R and ssh-keygen -H refuse the whole file and leave it unchanged for every host, and ssh-keygen -R exits 0. Remove the ssh-mldsa44-ed25519 lines from pre-10.6 clients, or upgrade them to OpenSSH 10.6 or later."
+  - question: "Which OpenSSH 10.5 keys are rejected by OpenSSH 10.6?"
+    answer: "OpenSSH 10.4 introduced the hybrid signature as an experimental algorithm named ssh-mldsa44-ed25519@openssh.com, and some 10.5 packages such as Ubuntu 26.10's 10.5p1 still use that name. OpenSSH 10.6 enabled the standard name ssh-mldsa44-ed25519 without the vendor suffix. Keys and known_hosts, authorized_keys, or ssh_config entries that use the @openssh.com name must be regenerated or removed."
+  - question: "Does OpenSSH 10.6 prefer ssh-mldsa44-ed25519 by default?"
+    answer: "No. OpenSSH 10.6 lists ssh-mldsa44-ed25519 last in the default HostKeyAlgorithms and PubkeyAcceptedAlgorithms lists, and a client that already has the host's Ed25519 key in known_hosts uses that key. To prefer the hybrid host key, add HostKeyAlgorithms ^ssh-mldsa44-ed25519 (or put ssh-mldsa44-ed25519 first) only after every client supports 10.6 or later."
+  - question: "Is ssh-mldsa44-ed25519 available in FIPS mode and on macOS?"
+    answer: "No for FIPS mode: GitLab's documentation and merge request state that ssh-mldsa44-ed25519 is forbidden in FIPS mode because the FIPS OpenSSL provider cannot load ML-DSA-44 and FIPS builds of gitlab-sshd omit ML-DSA. On the client side, GitLab's December 2026 guidance notes that the OpenSSH build shipped with macOS is older than 10.6, so macOS users need a newer client before using the hybrid key."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The [OpenSSH 10.6 Post-Quantum Migration Auditor](/tools/openssh-post-quantum-migration-auditor/) checks ssh -V, ssh -Q key, known_hosts, authorized_keys, and ssh_config for post-quantum migration traps. All text stays in your browser tab and nothing is uploaded. Use it before rotating host keys or upgrading to OpenSSH 10.6.
+
+<ToolCallout slug="openssh-post-quantum-migration-auditor" />
+
+Post-quantum SSH stopped being a preview in late 2026. OpenSSH 10.6 enabled the hybrid `ssh-mldsa44-ed25519` signature on 6 October 2026. GitLab 19.7 shipped support on 17 December 2026, and GitLab.com announced post-quantum SSH keys on 18 December. Hugging Face rotated the host keys of `hf.co`, `ssh.hf.space`, and `ssh.hf.jobs` on 9 December and handed out `known_hosts` lines that include the hybrid key.
+
+That speed created four traps. Two of them fail silently, one lets you think you are post-quantum when you are still using Ed25519, and one breaks authentication or server startup after an upgrade.
+
+## The four traps at a glance
+
+| Trap | What happens | Who hits it | Fix |
+| --- | --- | --- | --- |
+| `ssh-mldsa44-ed25519` line in `known_hosts` on a pre-10.6 client | `ssh` still connects, but `ssh-keygen -R` and `ssh-keygen -H` refuse the whole file for every host; `ssh-keygen -R` exits 0 | Debian 12 (9.2p1), Ubuntu 24.04 (9.6p1), Ubuntu 26.04 LTS, macOS, older CI images | Remove those lines on pre-10.6 clients, or upgrade the client to 10.6+ |
+| Experimental `@openssh.com` ML-DSA keys | OpenSSH 10.6 removed the vendor suffix, so the old name is ignored or rejected; keys made with the experimental code must be regenerated | Anyone who tried the 10.4/10.5 experimental name, including Ubuntu 26.10's 10.5p1 package | Regenerate keys with `ssh-keygen -t mldsa44-ed25519` on 10.6+, replace `known_hosts`, `authorized_keys`, and `ssh_config` lines |
+| Hybrid host key enabled but not preferred | 10.6 puts `ssh-mldsa44-ed25519` last in its default algorithm lists; a client that knows the host's Ed25519 key keeps verifying Ed25519 | Clients that already have the host's classical key in `known_hosts` | After all clients are 10.6+, set `HostKeyAlgorithms ^ssh-mldsa44-ed25519` or keep only the hybrid key for that host |
+| Classical Ed25519 fallback left in place | `authorized_keys` only has `ssh-ed25519`, or `sshd_config` sets `HostKey` explicitly and omits `ssh_host_mldsa44_ed25519_key` | Servers that kept old keys and restricted `HostKey` paths | Add a hybrid user key, keep Ed25519 as fallback until old clients are gone, and add the ML-DSA host key path to `HostKey` |
+
+## Trap 1: ssh-keygen -R fails on known_hosts with ssh-mldsa44-ed25519
+
+This is the trap that bit Hugging Face. Its 8 December post told readers to append host key lines that included `ssh-mldsa44-ed25519`. A reader reported that `ssh-keygen -R` refused the file on older clients, and Hugging Face added a correction on 9 December: with OpenSSH older than 10.6, do not add the `ssh-mldsa44-ed25519` lines, because `ssh-keygen -R` and `ssh-keygen -H` then refuse the whole `known_hosts` file, for every host.
+
+Three details make this worse than a normal error:
+
+- **`ssh` itself still connects.** Old clients ignore the unknown key type when reading `known_hosts`, so the host key rotation appears to work. Hugging Face's reviewer confirmed the claim only for connecting and `ssh-keygen -l`; it is false for `ssh-keygen -R`.
+- **`ssh-keygen -R` still exits 0.** A cleanup script such as `ssh-keygen -R hf.co && ssh -T git@hf.co` moves on without an error, while the old host key stays in the file.
+- **It breaks every host, not one.** The file is rejected as a whole, so removing another host's key also fails.
+
+Hugging Face's fix is the guard that now appears in its documentation:
+
+```bash
+if ssh -Q key | grep -qx ssh-mldsa44-ed25519; then
+  cat >> ~/.ssh/known_hosts
+else
+  grep -v ssh-mldsa44-ed25519 >> ~/.ssh/known_hosts
+fi <<'EOF'
+<paste the known_hosts lines here>
+EOF
+```
+
+### ssh-keygen -R failure table
+
+| Client | In `known_hosts` | `ssh` connects | `ssh-keygen -R <host>` | `ssh-keygen -H` | Exit code |
+| --- | --- | --- | --- | --- | --- |
+| OpenSSH 9.2p1 (Debian 12) | `ssh-mldsa44-ed25519` line | Yes, ignores it | Refuses whole file, leaves unchanged | Refuses whole file | 0 (silent failure) |
+| OpenSSH 9.6p1 (Ubuntu 24.04) | `ssh-mldsa44-ed25519` line | Yes, ignores it | Refuses whole file, leaves unchanged | Refuses whole file | 0 (silent failure) |
+| OpenSSH 10.5p1 (pre-rename package) | Standard `ssh-mldsa44-ed25519` line | Yes, ignores it | Refuses whole file, leaves unchanged | Refuses whole file | 0 (silent failure) |
+| OpenSSH 10.5p1 with `@openssh.com` key | `ssh-mldsa44-ed25519@openssh.com` line | Yes, experimental | Works on that client, but the key is rejected by 10.6 peers | Works on that client | 0 |
+| OpenSSH 10.6p1 or 10.6p2 | `ssh-mldsa44-ed25519` line | Yes, uses it if no Ed25519 key exists for that host | Removes the line | Rewrites the file | 0, file updated |
+| OpenSSH 10.6+ | `@openssh.com` line | Ignored or rejected as unknown | May strip an unknown type; authentication with that key fails | Depends on unknown line | Not a supported path |
+
+The recovery steps are simple once you know the cause. On each client older than 10.6, back up `known_hosts`, delete the `ssh-mldsa44-ed25519` lines (and any experimental `@openssh.com` lines), and confirm `ssh-keygen -F hf.co` still finds the classical key. Alternatively, give old clients their own `known_hosts` through `UserKnownHostsFile` and keep the hybrid lines in the main file for 10.6+ clients.
+
+## Trap 2: experimental OpenSSH 10.4/10.5 @openssh.com keys are rejected by 10.6
+
+OpenSSH 10.4 (6 July 2026) added the hybrid ML-DSA-44 and Ed25519 signature as an experimental, off-by-default algorithm named `ssh-mldsa44-ed25519@openssh.com`. On 2 September 2026, IANA allocated a non-vendor codepoint and OpenSSH's development tree switched to the plain name. OpenSSH 10.6 (6 October 2026) enabled `ssh-mldsa44-ed25519` by default and no longer uses the `@openssh.com` suffix. The release notes say keys generated with the previous experimental support "must be regenerated and/or removed".
+
+That leaves three concrete problems:
+
+- **Distro packages in the gap.** Ubuntu 26.10's `10.5p1` package predates the rename and still generates or expects the `@openssh.com` names. A user key or host key made there will not authenticate to an OpenSSH 10.6 server, GitLab 19.7, or Hugging Face after the change.
+- **Config and `known_hosts` entries stick around.** `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, `CASignatureAlgorithms`, `known_hosts`, and `authorized_keys` may all carry the old name. OpenSSH 10.6 ignores or rejects those entries.
+- **FIPS mode never gets the algorithm.** GitLab's merge request for `ssh-mldsa44-ed25519` notes that the key type is always forbidden in FIPS mode: the FIPS OpenSSL provider cannot load ML-DSA-44, and FIPS 140 builds of `gitlab-sshd` omit ML-DSA.
+
+The check is one command on each client:
+
+```bash
+ssh -Q key | grep -E '^ssh-mldsa44-ed25519($|@)'
+# Good on 10.6+:        ssh-mldsa44-ed25519
+# Experimental 10.4/10.5: ssh-mldsa44-ed25519@openssh.com
+```
+
+If only the `@openssh.com` name appears, upgrade the client to OpenSSH 10.6 or later, generate new keys with `ssh-keygen -t mldsa44-ed25519`, and replace the old lines everywhere.
+
+## Trap 3: the hybrid host key is enabled but not preferred
+
+OpenSSH 10.6 adds `ssh-mldsa44-ed25519` to the defaults, but it puts it last in `HostKeyAlgorithms`, `PubkeyAcceptedAlgorithms`, and `CASignatureAlgorithms`. SSH picks the first algorithm in the client's list that the server also supports. Two more rules interact with that ordering:
+
+- A client that already has a host key for that server in `known_hosts` moves that key's algorithm to the front of its list.
+- With `UpdateHostKeys=yes`, a 10.6 client learns the hybrid host key and adds it to `known_hosts`, but it still verifies Ed25519 on the next connection while the Ed25519 line is present.
+
+The result: a server can offer `ssh-mldsa44-ed25519`, the client can support it, and the session still authenticates the server with classical Ed25519. GitLab's own instructions account for this by combining a new `IdentityFile` with explicit preferences:
+
+```sshconfig
+Host gitlab.com
+  IdentityFile ~/.ssh/id_mldsa44_ed25519
+  HostKeyAlgorithms ^ssh-mldsa44-ed25519
+  KexAlgorithms ^mlkem768x25519-sha256
+```
+
+The `^` prefix moves the listed algorithm to the front without removing the defaults. Use that only after every client that connects to the host runs OpenSSH 10.6 or later. Until then, keep classical host keys on the server and let old clients fall back to them.
+
+GitLab 19.7 (17 December 2026) accepts `ssh-mldsa44-ed25519` keys for Git over SSH, commit signing, and group SSH certificate authorities on GitLab.com, Self-Managed, and Dedicated. Server-side support comes from OpenSSH 10.6+ or `gitlab-sshd` with the new key type, and administrators can forbid the key type with the `mldsa44_ed25519_key_restriction` setting.
+
+## Trap 4: classical Ed25519 fallback paths in authorized_keys and sshd_config
+
+Most migrations keep the old host keys and user keys so that older clients keep working. That is the correct move, but it hides incomplete migration in two places:
+
+- **`authorized_keys` with only `ssh-ed25519` keys.** Logins succeed from 10.6 clients, because `ssh-ed25519` is still in `PubkeyAcceptedAlgorithms`. No one notices that no hybrid user key is deployed. Add a `ssh-mldsa44-ed25519` key from a 10.6 client and keep the Ed25519 line as the fallback until old clients are gone.
+- **Explicit `HostKey` lines in `sshd_config`.** OpenSSH 10.6 loads `/etc/ssh/ssh_host_mldsa44_ed25519_key` by default and `ssh-keygen -A` creates it when missing. If `sshd_config` sets `HostKey` explicitly, those defaults no longer apply. The server starts correctly and simply never offers the hybrid key. Add `HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key`, run `sshd -t`, then reload.
+
+Other server-side details from the OpenSSH 10.6 release notes and the GitLab 19.7 change:
+
+- `sshd` gained `WarnWeakCrypto`, enabled by default, and logs clients whose key agreement is not post-quantum safe. Key exchange is further along than host keys because many systems already enable `mlkem768x25519-sha256` by default.
+- `ssh-mldsa44-ed25519` is a composite signature: one ML-DSA-44 signature and one Ed25519 signature must both verify over the same message. An attacker has to break both schemes, not just one.
+- OpenSSH 10.6p2 (5 November 2026) also enables `ssh-mldsa44-ed25519` as an allowed CA signature algorithm.
+- GitLab.com and Hugging Face refuse `ssh-rsa` SHA-1 signatures. RSA keys still work through `rsa-sha2-512` and `rsa-sha2-256`, which are selected by default when the algorithm list is not restricted to `ssh-rsa`.
+
+## Three real-world edge cases
+
+### 1. Hugging Face's rotation and CI images
+
+Hugging Face rotated the host keys of `hf.co`, `ssh.hf.space`, and `ssh.hf.jobs` on 9 December 2026 at 09:00 UTC and started refusing `ssh-rsa` (SHA-1). Its original post gave CI users a single `known_hosts` snippet with 8 lines, 3 of them `ssh-mldsa44-ed25519`. After the correction, the same snippet adds 5 lines on OpenSSH 9.2 and 9.6 and all 8 lines on 10.6. CI images built on `debian:12` or `ubuntu:24.04` are the common failure point: they pass the clone step, then the post-rotation cleanup step silently does nothing.
+
+### 2. Ubuntu 26.10's 10.5p1 package between the two names
+
+A package built from the 10.5 line can already include the hybrid signature under the experimental `ssh-mldsa44-ed25519@openssh.com` name while reporting a version below 10.6. Comparing the version number alone gives the wrong answer. Check `ssh -Q key` too: if it lists only the `@openssh.com` name, the client is in the pre-rename state and needs a new key, not just a newer `known_hosts` line.
+
+### 3. A server offers the hybrid key and no client uses it
+
+A 10.6 client with the host's Ed25519 key in `known_hosts` picks Ed25519. The server log looks fine, `sshd -T` shows the new host key path, and `ssh -v` shows `Server host key: ssh-ed25519`. Prefer the hybrid key per host with `HostKeyAlgorithms ^ssh-mldsa44-ed25519` after distributing it, or remove the classical line for that host on 10.6+ clients. Removing the classical line breaks pre-10.6 clients, so do it last.
+
+## Audit your SSH files in the browser
+
+The [OpenSSH 10.6 ssh-mldsa44-ed25519 Migration Auditor](/tools/openssh-post-quantum-migration-auditor/) turns these traps into file and line findings:
+
+1. **Paste `ssh -V` and `ssh -Q key` output** from the oldest client that shares the files. The auditor compares the version with 10.6 and detects the experimental-only `@openssh.com` state.
+2. **Paste or open `known_hosts`, `authorized_keys`, `ssh_config`, and `sshd_config`.** Separate multiple files with `### file: <name>` lines. `Open files` adds a batch. Private key files are flagged by name; their content is hidden and never analyzed.
+3. **Review findings by severity.** High findings cover `ssh-mldsa44-ed25519` lines in `known_hosts` on pre-10.6 clients, experimental `@openssh.com` keys, and DSA entries. Medium findings cover explicit `HostKey` lines without `ssh_host_mldsa44_ed25519_key`, unknown key types, `no-touch-required`, and classical Ed25519 fallback in `authorized_keys`.
+4. **Download the fix script.** The bash script is a dry run by default. It checks `ssh -Q key`, removes experimental lines, removes standard `ssh-mldsa44-ed25519` lines only when the client lacks support, and makes a timestamped `.bak` file before writing when you pass `--apply`.
+
+| Approach | Checks version and ssh -Q key | Catches known_hosts ssh-keygen -R breakage | Flags 10.4/10.5 @openssh.com names | Checks Ed25519 fallback and HostKey order | Generates fix script |
+| --- | --- | --- | --- | --- | --- |
+| Read the OpenSSH 10.6 release notes | No | No | Release note only | No | No |
+| Run `ssh -Q key` by hand | Yes | No | Only if you read the output closely | No | No |
+| `ssh-keygen -R` after the incident | No | Fails silently with exit 0 | No | No | No |
+| This auditor | Yes | Yes, per line | Yes, in all files | Yes | Yes, dry-run first |
+
+## Frequently asked questions
+
+### Why does ssh-keygen -R say not a valid known_hosts file after a post-quantum host key rotation?
+
+OpenSSH clients older than 10.6 do not recognize the `ssh-mldsa44-ed25519` key type. They still connect when those lines are in `known_hosts`, but `ssh-keygen -R` and `ssh-keygen -H` refuse the whole file and leave it unchanged for every host, and `ssh-keygen -R` exits 0. Remove the `ssh-mldsa44-ed25519` lines from pre-10.6 clients, or upgrade them to OpenSSH 10.6 or later.
+
+### Which OpenSSH 10.5 keys are rejected by OpenSSH 10.6?
+
+OpenSSH 10.4 introduced the hybrid signature as an experimental algorithm named `ssh-mldsa44-ed25519@openssh.com`, and some 10.5 packages such as Ubuntu 26.10's 10.5p1 still use that name. OpenSSH 10.6 enabled the standard name `ssh-mldsa44-ed25519` without the vendor suffix. Keys and `known_hosts`, `authorized_keys`, or `ssh_config` entries that use the `@openssh.com` name must be regenerated or removed.
+
+### Does OpenSSH 10.6 prefer ssh-mldsa44-ed25519 by default?
+
+No. OpenSSH 10.6 lists `ssh-mldsa44-ed25519` last in the default `HostKeyAlgorithms` and `PubkeyAcceptedAlgorithms` lists, and a client that already has the host's Ed25519 key in `known_hosts` uses that key. To prefer the hybrid host key, add `HostKeyAlgorithms ^ssh-mldsa44-ed25519` (or put `ssh-mldsa44-ed25519` first) only after every client supports 10.6 or later.
+
+### Is ssh-mldsa44-ed25519 available in FIPS mode and on macOS?
+
+No for FIPS mode: GitLab's documentation and merge request state that `ssh-mldsa44-ed25519` is forbidden in FIPS mode because the FIPS OpenSSL provider cannot load ML-DSA-44 and FIPS builds of `gitlab-sshd` omit ML-DSA. On the client side, GitLab's December 2026 guidance notes that the OpenSSH build shipped with macOS is older than 10.6, so macOS users need a newer client before using the hybrid key.
+
+## Related tools
+
+- [GODEBUG & SSH Post-Quantum Policy Builder](/tools/post-quantum-godebug-builder/) generates Go `ssh.Config` snippets and TLS/GODEBUG policies for post-quantum key exchange.
+- [Linux PAM & ld.so.preload Audit Script](/tools/pam-ld-preload-audit/) checks jump hosts after an SSH config change.
+- [JSON Formatter](/tools/json-formatter/) formats the JSON audit report for a change ticket.
+- Build log: [OpenSSH 10.6 Post-Quantum Migration Auditor](/journey/openssh-post-quantum-migration-auditor/).
