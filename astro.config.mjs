@@ -103,6 +103,7 @@ export default defineConfig({
     }),
     AstroPWA({
       registerType: "autoUpdate",
+      maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       manifest: {
         name: "PravinBuilds — Utility Tools",
         short_name: "PravinBuilds",
