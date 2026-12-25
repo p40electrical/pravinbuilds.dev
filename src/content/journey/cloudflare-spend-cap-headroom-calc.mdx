@@ -1,0 +1,35 @@
+---
+title: "Cloudflare Spend Cap Headroom & cf CLI Policy Generator"
+description: "Ship log: sizing Workers and Durable Objects spend caps for metering lag, mapping blast-radius gotchas, and generating cf CLI plus REST commands."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cloudflare-spend-cap-headroom-calc", "terraform-lockfile-verifier", "kubernetes-pod-resize-linter", "cloudformation-stack-alias-validator"]
+---
+
+The Cloudflare Spend Cap Headroom & cf CLI Policy Generator is live: [Cloudflare Spend Cap Headroom Calculator](/tools/cloudflare-spend-cap-headroom-calc/).
+
+Cloudflare's spend management policies for Workers and Durable Objects solve a real problem—pausing billable usage before a runaway bug or attack produces a surprise invoice—but a useful threshold is not simply "put the cap at my monthly budget." Measurement and enforcement lag behind usage, Durable Objects can keep billing through open WebSockets and stored data after a block, and the policy is account-wide per product. This tool turns a monthly budget and peak burn rate into a cents-exact threshold plus a checked blast-radius summary and copy-paste `cf` CLI and REST commands in the same browser tab.
+
+## What shipped
+
+- **Lag-adjusted headroom math.** A pure TypeScript function subtracts `peak burn rate × lag hours` and a safety-margin percentage from the monthly budget, floors the result to whole cents for `threshold_cents`, and reports the worst-case blocked bill, remaining budget headroom, 80% and 100% alert levels, and rounding loss.
+- **Policy risk checks.** Flags a threshold at or below recorded spend as a critical immediate-block risk for `usage_block` policies (and a warning for alert-only policies), warns when recorded spend is already past the 80% alert line, flags silent hard caps with no notification email, and notes zero-burn-rate and environment-placeholder assumptions.
+- **Account-wide blast-radius reference.** Separate Workers and Durable Objects checklists cover HTTP error `1103`, rejected invocations that are not billed, static assets that stay available, `run_worker_first` failures, open WebSockets and in-flight requests that keep billing, stored data continuing to incur storage charges, legacy KV-backed object operations, pending alarms, the 7-day alarm deletion rule, subscription-renewal expiry, and restoring a separate Workers limit.
+- **Copy-paste policy commands.** Generates `cf billing spend-policies create`, a `--dry-run` preview, an update template that fetches the current version for `--if-match` and preserves every required flag, lifecycle commands for list, activity, audit, and delete, a REST `curl` create call, a REST list call, and a formatted request JSON body. Policy names and emails are validated, account IDs are normalized and checked as 32-character hex tags, and shell arguments use POSIX single-quote escaping for names with quotes or Unicode.
+- **Practical workflow features.** Ships four presets (Workers starter, Durable Objects WebSocket app, runaway-loop guard, alert-only watch), URL-hash sharing of the form, per-section copy buttons, a full plain-text report in `#tool-output`, a JSON Formatter handoff, and a `remote-and-stdio` MCP adapter bounded to 4 KB of string inputs.
+
+## One technical lesson: make the lag an explicit assumption, not a fake SLA
+
+The first draft of the copy treated "Cloudflare has a 10-minute metering lag" as a documented guarantee. When I checked the primary sources, that claim was too strong. Cloudflare's Billing, Workers, and Durable Objects docs say usage reporting and blocking take time and that a spending limit is not an exact maximum bill, but they do not promise a fixed number. Cloudflare's Spend Management announcement describes a two-stage metering pipeline—raw events into typically one-minute buckets, merged into typically five-minute aggregates before the Usage Engine—and calls "near real time (under 10 minutes)" a benchmark that engineers plan to shorten, hopefully to under a minute.
+
+Instead of hardcoding a guarantee, the calculator defaults the lag input to 10 minutes as an editable planning assumption from 0 to 1,440 minutes, surfaces the modeling note in the UI and inside every generated report, and keeps the threshold formula transparent so you can plug in a wider window for a faster-burning workload. The same lesson shaped the blast-radius copy: the output separates what stops at the limit from what keeps billing after it, because a cap that blocks new requests can still leave open WebSockets, in-flight requests, stored data, and a separate Workers limit accruing charges.
+
+## Verification
+
+Verified with Biome formatting and linting, Astro and TypeScript type checking, Vitest unit tests for the calculator and MCP adapter plus the repository contract checks, a production build with Pagefind indexing, the automated SEO and cadence gates, and Playwright smoke tests for the tool page with a local `375px` overflow, light/dark contrast, hash-restore, and copy-feedback check.
+
+## Progress
+
+Every utility in this series ships with pure TypeScript logic tests, a companion SEO guide, and a build log. Journey display numbers are assigned at build time from publication order, so parallel branches never collide with hardcoded numbering.
+
+Companion guide: [Cloudflare Workers & Durable Objects Spend Cap Lag Guide](/blog/cloudflare-workers-durable-objects-spend-cap-metering-lag/).

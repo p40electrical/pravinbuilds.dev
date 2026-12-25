@@ -1,0 +1,171 @@
+---
+title: "Cloudflare Workers & Durable Objects Spend Cap Lag Guide"
+description: "Size Workers and Durable Objects spend caps for a 10-minute metering lag, see what still bills after a block, and copy cf CLI or REST policy commands."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cloudflare-spend-cap-headroom-calc", "terraform-lockfile-verifier", "kubernetes-pod-resize-linter", "cloudformation-stack-alias-validator", "json-formatter"]
+tags: ["cloudflare", "workers", "durable-objects", "spend-management", "finops", "cf-cli"]
+howToSteps:
+  - "Enter your monthly budget for Workers or Durable Objects, the spend already recorded this subscription period, and your worst-case peak burn rate in USD per hour."
+  - "Choose a metering plus enforcement lag in minutes (10 by default), a safety margin percentage, and whether the policy should block usage or send email alerts."
+  - "Review the floored threshold in cents, 80% and 100% alert levels, worst-case blocked bill, budget headroom, and any immediate-block or missing-email warnings."
+  - "Copy the cf CLI create and --dry-run commands, the update template, the REST curl request, or send the request JSON to the JSON Formatter."
+faqs:
+  - question: "How do I calculate a Cloudflare Workers or Durable Objects spend limit for a 10-minute lag?"
+    answer: "Subtract the lag overspend reserve and a safety margin from your monthly budget, then floor to whole cents: threshold = budget - (peak burn rate x lag minutes / 60) - (budget x margin%). For a $100 Durable Objects budget, a $24/hr peak, a 10-minute lag, and a 10% margin, the reserve is $4.00 and the margin is $10.00, giving a raw threshold of $86.00 (8600 cents) and a worst-case blocked bill of $90.00. Cloudflare says reporting and blocking take time and calls near real time under 10 minutes a benchmark it plans to shorten, so treat 10 minutes as an editable assumption, not a published guarantee."
+  - question: "What stops and what keeps billing when a Durable Objects spending limit is reached?"
+    answer: "Cloudflare rejects new Durable Object stub requests, SQL reads and writes, SQLite storage growth, and new setAlarm() calls; affected operations can return 'Exceeded the account's spending cap for Durable Objects.' Existing stored data keeps incurring storage charges, requests already running can keep accruing duration, messages on already-open WebSockets are not blocked, and key-value operations in legacy key-value-backed objects are not blocked even though their charges count toward the limit. Pending alarms are held, but an alarm scheduled more than 7 days ago is deleted while held and must be rescheduled after service is restored."
+  - question: "Does a Workers spending limit cover Durable Objects, Workers KV, R2, Workers AI, or the $5 Workers Paid plan?"
+    answer: "No. A Workers limit counts requests and CPU time for every Worker in the account after included usage, and excludes the Workers Paid subscription fee and other products. Durable Objects, Workers KV, R2, and Workers AI keep their own charges, and Durable Objects have a separate product-wide limit. When a Workers limit blocks, new HTTP, Cron Trigger, Queue consumer, Email Worker, and Worker-to-Worker invocations are rejected and HTTP visitors receive error 1103; rejected invocations are not billed and static assets served without Worker code stay available, though routes using run_worker_first can fail."
+  - question: "How do I create, update, or troubleshoot a spend policy with the cf CLI or REST API?"
+    answer: "Preview with cf billing spend-policies create --name 'Durable Objects $86 spending limit' --product-id durable_objects --enabled true --threshold-cents 8600 --action usage_block --notification-email billing@example.com --dry-run, then remove --dry-run to apply. REST uses POST https://api.cloudflare.com/client/v4/accounts/{account_id}/billing/spend-policies with the 32-character account tag (not a zone ID) and a token with Account > Billing > Edit, or Read to inspect. HTTP 409 means that product already has an enabled usage_block policy, 412 means the policy version changed, and 428 means --if-match or If-Match is missing. Updates replace the whole policy, so include every flag and keep --notification-email to preserve alerts."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> **Direct answer:** Size a Cloudflare Workers or Durable Objects spend limit by subtracting peak burn rate times lag hours and a safety margin from your monthly budget, then flooring to whole cents for `threshold_cents`. With a $100 budget, $24/hr peak, 10-minute lag, and 10% margin, that yields an $86.00 threshold and $90.00 worst-case bill.
+
+The [Cloudflare Spend Cap Headroom Calculator](/tools/cloudflare-spend-cap-headroom-calc/) applies that formula locally in your browser tab, checks the threshold against recorded spend, lists what stops or keeps billing for your chosen product, and writes ready-to-run `cf billing spend-policies` and REST commands. It never calls Cloudflare and does not ask for an API token.
+
+<ToolCallout slug="cloudflare-spend-cap-headroom-calc" />
+
+Cloudflare's spend management policies are in beta for Workers and Durable Objects. Each product gets one account-wide limit, so a threshold that looks reasonable for one Worker or one Durable Object namespace can pause every billable invocation of that product across the account. The four things that decide whether a cap protects your budget are the metering lag you reserve for, the cents-level threshold you save, the post-block charges that keep accruing, and whether anyone gets notified before the block lands.
+
+*Source note: limit behavior comes from Cloudflare's [Billing spend management](https://developers.cloudflare.com/billing/manage/spend-management/), [Workers spend management](https://developers.cloudflare.com/workers/platform/spend-management/), [Durable Objects spend management](https://developers.cloudflare.com/durable-objects/platform/spend-management/), and [cf CLI spend-policies](https://developers.cloudflare.com/billing/manage/spend-management/cli/) docs, plus Cloudflare's [Spend Management announcement](https://blog.cloudflare.com/spend-management/) and [InfoQ's December 19, 2026 report](https://www.infoq.com/news/2026/12/cloudflare-spending-limits/). Cloudflare does not publish a fixed metering-lag SLA; 10 minutes is the calculator's editable default.*
+
+## Why the 10-minute metering lag changes the threshold
+
+Cloudflare's announcement describes a two-stage metering pipeline: raw events become one-minute usage buckets, then merge into five-minute aggregates before the Usage Engine rates them. It also says the dashboard shows current billing-cycle costs "in near real time (under 10 minutes)" and that engineers want to shorten the gap between measurement and enforcement to hopefully under a minute. The documentation separately warns that reporting and blocking take time and that a spending limit is not an exact maximum bill.
+
+That gap is why a threshold set exactly at your budget is too high. If a bug, attack, or retry storm starts burning money at `$24/hr`, the limit is compared against spend recorded up to several minutes earlier. During a `10-minute` lag window, `$24 × (10 ÷ 60) = $4.00` can accrue before the block takes effect. Reserving that amount below your budget gives the cap room to land before the bill crosses your target.
+
+The calculator uses this formula:
+
+```text
+lag reserve     = peak burn rate ($/hr) × (lag minutes ÷ 60)
+safety margin   = monthly budget × (safety margin % ÷ 100)
+raw threshold   = budget − lag reserve − safety margin
+threshold_cents = floor(raw threshold × 100)
+worst-case bill = threshold_cents ÷ 100 + lag reserve
+```
+
+Flooring matters because the API accepts only a positive whole number of cents. For a `$10.00` budget, a `$1.00/hr` peak burn, a `10-minute` lag, and a `0%` margin, the raw threshold is `$9.8333…`, which floors to `983` cents (`$9.83`), not `$9.84`. The worst-case bill before post-block charges is `$9.83 + $0.1666… = $9.9966…`, which stays under `$10.00`.
+
+## Workers vs Durable Objects spend limits compared
+
+Workers and Durable Objects are billed separately, count different usage dimensions, and have independent limits. A Workers policy does not cap Durable Objects, and a Durable Objects policy does not cap Workers.
+
+| Dimension | Workers limit (`product_id: workers`) | Durable Objects limit (`product_id: durable_objects`) |
+| --- | --- | --- |
+| Scope | Account-wide across all Workers for the billing period | Account-wide across all Durable Objects for the billing period |
+| What counts toward the threshold | Requests and CPU time after included usage | Requests, duration, SQLite rows read and written, and key-value storage reads, writes, and deletes after included usage |
+| Excluded from the limit | Workers Paid subscription fee; Durable Objects, Workers KV, R2, Workers AI, and other products | Stored data and the shared Workers Paid subscription fee |
+| What stops at the limit | New HTTP requests (visitors receive error `1103`), Cron Triggers, Queue consumer invocations, Email Workers, and calls from other Workers or Durable Objects | New Durable Object stub requests, SQL reads and writes, SQLite storage growth, and new `setAlarm()` calls; affected operations can return `Exceeded the account's spending cap for Durable Objects.` |
+| What keeps running or billing | Static assets served without running Worker code stay available; routes needing `run_worker_first` can fail; rejected invocations are not billed; other products keep billing | In-flight requests can keep accruing duration; messages on already-open WebSockets are not blocked; legacy KV-backed object operations run and bill; existing stored data keeps incurring storage charges |
+| Alarm behavior | Not applicable | Pending alarms are held; an alarm scheduled more than 7 days ago is deleted while held; alarms scheduled within the limit run after the block ends |
+| Restoring service | Raise the limit above current spend, turn the policy off, or delete it; changes take a few minutes | Same, and restore the separate Workers limit too if the calling Worker is also blocked |
+| Policy uniqueness | Only one enabled `usage_block` policy per product per account; notification policies can be multiple | Same |
+
+Both limits apply at the product level, so you cannot scope a policy to a single Worker script, Durable Object namespace, or metric. Included usage is deducted before the threshold comparison. The block ends at the start of your next subscription billing period, based on your renewal date rather than the first of the calendar month, and an enabled policy remains configured into the next period. Turning a limit off and on again does not reset the spend already recorded in the current period.
+
+## Three edge cases that decide real-world spend
+
+### 1. Open WebSockets and stored data keep billing after a Durable Objects block
+
+Take a Durable Objects app with a `$100` monthly budget, `$14.20` already recorded this period, a `$24/hr` peak burn rate, a `10-minute` lag, a `10%` safety margin, and email alerts. The calculator reserves `$4.00` for lag and `$10.00` as margin, giving `8600` cents (`$86.00`) as the threshold, `$68.80` as the 80% alert level, `$90.00` as the worst-case blocked bill, and `$10.00` of budget headroom. Recorded spend is 16.5% of the threshold, leaving `$71.80` before a block.
+
+That `$90.00` worst-case bill is not the ceiling once a Durable Objects limit triggers. Requests already executing can keep accruing duration, messages on WebSocket connections that are already open are not blocked, key-value operations in legacy key-value-backed objects keep running even though their charges count toward the limit, and stored data continues to incur storage charges even while the limit is paused. Those continuing charges are excluded from the limit math, so teams running live WebSocket sessions should keep additional budget room specifically for post-block billing rather than treating `$90.00` as the final invoice.
+
+### 2. Alarms scheduled more than 7 days out are deleted while a block is held
+
+Pending Durable Object alarms are held while a limit blocks the account without consuming their normal retry budget, and alarms due within the seven-day window run after service is restored. An alarm scheduled more than 7 days before the block, however, is deleted while held. Cleanup jobs, billing reminders, or scheduled compaction that set an alarm a week or more ahead can silently disappear during an outage and never fire when the limit is lifted.
+
+Keep critical alarm scheduling inside a rolling sub-seven-day horizon, or reconcile missed timers from durable storage after restoring service. Also remember that the Durable Objects limit and the Workers limit are separate: if your Worker calls the object, both limits may need raising, disabling, or deleting before traffic flows again, and each change can take a few minutes.
+
+### 3. A runaway Workers spike with no notification email blocks silently
+
+Consider a Workers account with a `$25` budget, `$3.50` recorded spend, a `$30/hr` runaway-loop peak, a `10-minute` lag, and a `5%` safety margin. The lag reserve is `$5.00`, the margin is `$1.25`, and the raw threshold is `$18.75`, already a whole number of cents (`1875` cents). The worst-case blocked bill is `$23.75`, leaving `$1.25` of headroom, and the cap sits `$15.25` above recorded spend.
+
+If you save that policy as `usage_block` without a notification email, Cloudflare sends no email at 80% or 100%. The first sign of trouble is HTTP error `1103` for visitors, rejected Cron Triggers, Queue consumers, Email Workers, and Worker-to-Worker calls. Rejected invocations are not billed, and static assets served without running Worker code remain available, but routes using `run_worker_first` can fail. Durable Objects, Workers KV, R2, and Workers AI keep working and billing, and a Durable Object that calls the paused Worker can fail.
+
+Add a bare email address to get threshold notices, or create a `notification` policy for email-only watches. A notification policy requires an email address, never blocks usage, and allows multiple policies per product. It also helps to check the threshold against recorded spend: if a `$100` Durable Objects budget with `$90` already spent produces an `$86` threshold, saving an enabled `usage_block` policy can pause the product as soon as Cloudflare evaluates it. The calculator flags that case as a critical immediate-block risk.
+
+## Applying the threshold with the cf CLI or REST API
+
+The `cf` CLI covers policy creation, inspection, updates, activity, audit, and deletion. Preview the command with `--dry-run` before applying it so you can confirm the product, threshold, action, and email. This is the Durable Objects example from the calculator:
+
+```bash
+cf billing spend-policies create \
+  --name 'Durable Objects $86 spending limit' \
+  --product-id durable_objects \
+  --enabled true \
+  --threshold-cents 8600 \
+  --action usage_block \
+  --notification-email 'billing@example.com' \
+  --dry-run
+```
+
+Remove `--dry-run` to create the policy. A policy with an email address sends threshold notifications at 80% and 100% of the threshold; if spend jumps past both between evaluations, you may receive only the 100% notice. A limit without an email address sends none. Thresholds must be positive integers, names must be 1 to 200 UTF-8 bytes after surrounding whitespace is trimmed, and email addresses must be bare addresses such as `billing@example.com` with no display name or angle brackets.
+
+Updating replaces the entire policy rather than patching one field. Fetch the policy first to get its current `version`, then send every required option again, preserving `--notification-email` if you still want alerts:
+
+```bash
+cf billing spend-policies get <POLICY_ID>
+
+cf billing spend-policies update <POLICY_ID> \
+  --if-match <VERSION> \
+  --name 'Durable Objects $86 spending limit' \
+  --product-id durable_objects \
+  --enabled true \
+  --threshold-cents 8600 \
+  --action usage_block \
+  --notification-email 'billing@example.com'
+```
+
+For REST automation, the create endpoint is `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/billing/spend-policies`. Use the 32-character lowercase hexadecimal account tag, not a zone ID, and an API token with Account > Billing > Edit (Account > Billing > Read is enough to list or inspect policies):
+
+```bash
+curl -X POST "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/billing/spend-policies" \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"usage_block","enabled":true,"name":"Durable Objects $86 spending limit","notification_email":"billing@example.com","product_id":"durable_objects","threshold_cents":8600}'
+```
+
+A successful create returns the policy `id` and `version`; list and get responses can also include a read-only `current_state` whose balance is an asynchronous estimate, and mutation responses may omit it. The `ETag` response header carries the quoted version to send back in `If-Match` on updates and deletes. The CLI uses whichever account you selected, and its audit history is unavailable after a policy is deleted.
+
+| HTTP status | What it means | What to fix |
+| --- | --- | --- |
+| `400` | Invalid body or account ID | Check the 32-character hex account tag, name length after trimming, and positive `threshold_cents` |
+| `403` | Token lacks permission | Grant Account > Billing > Read to inspect, or Edit to create, update, or delete |
+| `404` | Policy or account not found | Verify the account tag and list policies to confirm the policy ID |
+| `409` | That product already has an enabled `usage_block` policy | Update the existing hard cap; use `notification` policies for extra email watches |
+| `412` | Policy version conflict | Fetch the latest policy and retry with its current version in `--if-match` or `If-Match` |
+| `428` | Missing precondition | Include `--if-match <VERSION>` in the CLI or `If-Match` in REST on update and delete |
+
+## What the calculator models and what it leaves out
+
+The [Cloudflare Spend Cap Headroom Calculator](/tools/cloudflare-spend-cap-headroom-calc/) ships four presets: a `$50` Workers starter cap, the `$100` Durable Objects WebSocket app above, a `$25` runaway Workers guard, and a `$200` alert-only Durable Objects watch. It validates numeric ranges, account IDs, policy names, and email addresses; flags thresholds at or below recorded spend, spend past the 80% alert line, missing emails on hard caps, and zero burn rates; and generates the `--dry-run` command, update template, lifecycle commands, REST create and list calls, request JSON, and a full plain-text report. You can share a configuration through the URL hash after the `#` and send the request JSON to the [JSON Formatter](/tools/json-formatter/).
+
+What it does not do is guarantee your bill. The lag window is an assumption you choose, enforcement is asynchronous, and a limit cannot stop charges that Cloudflare continues to bill after a block. Per-invocation CPU limits for Workers are configured separately and are not replaced by an account spend policy. Policy schemas and behavior can change while the feature is in beta, so verify against the current Cloudflare docs before production use.
+
+## Frequently asked questions
+
+### How do I calculate a Cloudflare Workers or Durable Objects spend limit for a 10-minute lag?
+
+Subtract the lag overspend reserve and a safety margin from your monthly budget, then floor to whole cents: `threshold = budget − (peak burn rate × lag minutes / 60) − (budget × margin%)`. For a `$100` Durable Objects budget, a `$24/hr` peak, a `10-minute` lag, and a `10%` margin, the reserve is `$4.00` and the margin is `$10.00`, giving a raw threshold of `$86.00` (`8600` cents) and a worst-case blocked bill of `$90.00`. Cloudflare says reporting and blocking take time and calls near real time under 10 minutes a benchmark it plans to shorten, so treat 10 minutes as an editable assumption, not a published guarantee.
+
+### What stops and what keeps billing when a Durable Objects spending limit is reached?
+
+Cloudflare rejects new Durable Object stub requests, SQL reads and writes, SQLite storage growth, and new `setAlarm()` calls; affected operations can return `Exceeded the account's spending cap for Durable Objects.` Existing stored data keeps incurring storage charges, requests already running can keep accruing duration, messages on already-open WebSockets are not blocked, and key-value operations in legacy key-value-backed objects are not blocked even though their charges count toward the limit. Pending alarms are held, but an alarm scheduled more than 7 days ago is deleted while held and must be rescheduled after service is restored.
+
+### Does a Workers spending limit cover Durable Objects, Workers KV, R2, Workers AI, or the $5 Workers Paid plan?
+
+No. A Workers limit counts requests and CPU time for every Worker in the account after included usage, and excludes the Workers Paid subscription fee and other products. Durable Objects, Workers KV, R2, and Workers AI keep their own charges, and Durable Objects have a separate product-wide limit. When a Workers limit blocks, new HTTP, Cron Trigger, Queue consumer, Email Worker, and Worker-to-Worker invocations are rejected and HTTP visitors receive error `1103`; rejected invocations are not billed and static assets served without Worker code stay available, though routes using `run_worker_first` can fail.
+
+### How do I create, update, or troubleshoot a spend policy with the cf CLI or REST API?
+
+Preview with `cf billing spend-policies create --name 'Durable Objects $86 spending limit' --product-id durable_objects --enabled true --threshold-cents 8600 --action usage_block --notification-email billing@example.com --dry-run`, then remove `--dry-run` to apply. REST uses `POST https://api.cloudflare.com/client/v4/accounts/{account_id}/billing/spend-policies` with the 32-character account tag (not a zone ID) and a token with Account > Billing > Edit, or Read to inspect. HTTP `409` means that product already has an enabled `usage_block` policy, `412` means the policy version changed, and `428` means `--if-match` or `If-Match` is missing. Updates replace the whole policy, so include every flag and keep `--notification-email` to preserve alerts.
+
+## Related tools and next steps
+
+Browse more infrastructure and configuration helpers in the [Developer tools category](/tools/category/developer/), read the build log for this tool at [Cloudflare Spend Cap Headroom & cf CLI Policy Generator](/journey/cloudflare-spend-cap-headroom-calc/), or open the calculator at [Cloudflare Spend Cap Headroom Calculator](/tools/cloudflare-spend-cap-headroom-calc/). Related utilities include the [Terraform Lockfile Verifier](/tools/terraform-lockfile-verifier/), [Kubernetes Pod Resize Linter](/tools/kubernetes-pod-resize-linter/), and [CloudFormation Stack Alias Validator](/tools/cloudformation-stack-alias-validator/).
