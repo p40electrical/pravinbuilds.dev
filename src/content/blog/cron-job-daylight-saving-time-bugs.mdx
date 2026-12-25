@@ -1,0 +1,133 @@
+---
+title: "Daylight Saving Time (DST) Traps in Cron Jobs for Global SaaS Apps"
+description: "How spring-forward gaps skip cron runs, fall-back hours run jobs twice, and why UTC-only schedules prevent DST duplicate runs across regions."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cron-timezone-explainer", "date-to-temporal-converter", "cache-control-parser"]
+tags: ["cron", "dst", "daylight-saving-time", "timezone", "utc", "scheduler"]
+howToSteps:
+  - "Set the schedule time zone to the zone your scheduler actually uses; for Linux servers, containers, and GitHub Actions that is usually UTC."
+  - "Scan the next 12 months of runs for spring-forward gaps and fall-back overlap warnings before the next clock change."
+  - "For jobs in a DST zone, make the handler idempotent for duplicate runs on the fall-back day and add a catch-up path for spring-forward skips."
+  - "Move fixed-cadence jobs to UTC expressions, then format timestamps in the user's zone at display or report time."
+faqs:
+  - question: "Why did my cron job run twice on the same day?"
+    answer: "Your schedule fired inside a fall-back repeated hour. When clocks go back, such as 01:00 to 02:00 becoming 01:00 to 02:00 again in America/New_York on 7 November 2027, a 01:30 cron runs at both 05:30 UTC and 06:30 UTC. Vixie/cronie and many schedulers may run it twice unless the scheduler has duplicate suppression. Make the job idempotent or schedule it in UTC."
+  - question: "Why did my 02:30 cron job not run at all on a Sunday?"
+    answer: "That wall time did not exist. On spring-forward day in America/New_York, clocks jump from 02:00 to 03:00, so 02:30 is skipped. Vixie/cronie skips nonexistent local times instead of shifting them. The same trap hits any minute inside the skipped hour, such as 02:00 through 02:59."
+  - question: "Do UTC cron jobs avoid DST bugs?"
+    answer: "Yes for the run itself. UTC has no daylight saving transitions, so a fixed UTC cron fires exactly once at every scheduled instant. That is the strongest argument for UTC-only cron. The local clock time shown to users will shift by an hour across DST transitions, so convert at display time rather than storing a local wall-clock schedule."
+  - question: "Do DST transitions always shift clocks by one hour?"
+    answer: "No. Most zones shift by one hour, but Australia/Lord_Howe shifts by 30 minutes, and a few zones have historical or policy changes with unusual offsets. Some zones transition at midnight, which can make 00:00 jobs the skipped or repeated hour. Always use an IANA time zone database such as the one your browser or server ships instead of hardcoding offsets."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Daylight saving time breaks cron jobs in two opposite ways: a spring-forward gap silently skips a run because the wall time never exists, and a fall-back overlap fires the job twice because the same wall time occurs twice. The fix is not to avoid scheduling at night. The fix is to know which zone the scheduler evaluates, detect affected runs before the change, and use UTC for fixed-cadence jobs.
+
+<ToolCallout slug="cron-timezone-explainer" />
+
+Cron expressions describe wall-clock time, not instants. In UTC, and in zones without DST like Asia/Kolkata, every wall time maps to exactly one instant. In zones that observe DST, two wall times per year are special: one does not exist, and one occurs twice. Schedulers handle them differently, and that difference shows up as missing or duplicate jobs in production.
+
+## Spring forward: the run that never happens
+
+Take `30 2 * * *` in `America/New_York`. On 14 March 2027, clocks jump from 01:59:59 EST to 03:00:00 EDT, so 02:30 never occurs. Vixie cron and cronie skip the nonexistent wall time rather than running it at 03:30.
+
+| Run date | Wall clock | UTC instant | Result |
+| --- | --- | --- | --- |
+| 13 March 2027 | 02:30 EST | 07:30 UTC | Normal run |
+| 14 March 2027 | 02:30 (skipped) | none | No run; clocks jump 02:00 to 03:00 |
+| 15 March 2027 | 02:30 EDT | 06:30 UTC | Normal run, one hour earlier in UTC than before DST |
+
+That one-hour UTC shift also catches teams out when they inspect a schedule by hand. The expression now fires at 06:30 UTC instead of 07:30 UTC, and any downstream job that expects a fixed offset must handle the change.
+
+A safer pattern for a job that needs to run once per day is to schedule it in UTC, for example `30 6 * * *` or `30 7 * * *` in New York, and accept that the local display time drifts by one hour in summer. For a 09:00 local business report, many teams keep two UTC crons and switch them, or use a scheduler that supports IANA zones and lets the runtime handle it. Even then, the spring-forward gap can still skip a run if the target time lands inside the skipped hour.
+
+## Fall back: the run that happens twice
+
+Take `30 1 * * *` in `America/New_York`. On 7 November 2027, clocks go back from 01:59:59 EDT to 01:00:00 EST, so 01:30 happens twice.
+
+| Wall clock | Offset | UTC instant | Scheduler behavior |
+| --- | --- | --- | --- |
+| 01:30 first occurrence | EDT (-04:00) | 05:30 UTC | Runs once |
+| 01:30 second occurrence | EST (-05:00) | 06:30 UTC | Runs again in Vixie/cronie and many schedulers |
+| Next day 01:30 | EST (-05:00) | 06:30 UTC | Normal run |
+
+For invoices, emails, payments, webhooks, and sync jobs, a second run is often worse than a skipped one. If the job charges a card or posts a message, a duplicate can create user-visible damage. If the job is a backup or report, the duplicate may be harmless but wastes compute and creates confusing logs.
+
+The common ways to contain duplicate runs:
+
+- **Schedule in UTC.** A UTC cron has no repeat transitions, so the job fires once per scheduled instant.
+- **Make the handler idempotent.** Use a unique business key such as `job_name + scheduled_utc_date`, a database unique constraint, or an advisory lock so the second execution is a no-op.
+- **Add a dedupe window.** Track the last successful logical run date in a small table and skip if the same logical window already completed.
+- **Move to a scheduler with explicit DST policy.** Some schedulers let you skip, fire once, or fire twice on repeated wall times. Check the exact implementation rather than assuming.
+
+## DST zones are not uniform
+
+The examples above use the US rule, but a global app faces several patterns:
+
+| Zone | 2027 transitions (approximate local rules) | Cron risk |
+| --- | --- | --- |
+| America/New_York | 14 March and 7 November | 02:00-02:59 skipped in spring; 01:00-01:59 repeated in fall |
+| Europe/Berlin | 28 March and 31 October | 02:00-02:59 skipped in spring; 02:00-02:59 repeated in fall |
+| Europe/London | 28 March and 31 October | 01:00-01:59 skipped in spring; 01:00-01:59 repeated in fall |
+| Australia/Sydney | 4 April and 3 October | Southern hemisphere: fall back in April, spring forward in October; 02:00-02:59 affected |
+| Australia/Lord_Howe | 4 April and 3 October | 30-minute shift, not one hour |
+| America/Santiago | April and September | Transitions at local midnight can affect 00:00 jobs |
+| Asia/Kolkata | No DST | No local DST gap or overlap; UTC schedule still needs the 05:30 offset |
+
+Two conclusions follow for global SaaS apps. First, never hardcode a single DST offset or assume every transition is at 02:00. Second, a schedule that works in UTC is stable everywhere, while a schedule written in local zone needs per-zone testing around each transition date.
+
+## Why UTC-only cron prevents duplicate runs
+
+UTC has no DST transitions. Every wall-clock time in UTC maps to exactly one instant, so a cron expression such as `30 6 * * *` fires once every day at 06:30 UTC, even when a user's local zone skips or repeats an hour. This is why Linux servers, containers, Kubernetes CronJobs by default, and GitHub Actions schedules use UTC.
+
+UTC-only cron prevents duplicate runs, but it does not give a user a stable local wall-clock time across DST. If your product promises "a report at 09:00 local time", you must pick one of these:
+
+1. **Accept the one-hour drift** and schedule in UTC. The report arrives at 09:00 in winter and 10:00 in summer for the affected zone, always once per day.
+2. **Use a timezone-aware scheduler** that stores an IANA zone with the job and defines what happens in a gap or overlap.
+3. **Switch expressions at the transition** using two crons or an automation that updates the schedule before each DST boundary.
+
+Whichever option you choose, record the decision next to the cron expression. The next engineer who reads `0 9 * * 1-5` in a UTC crontab needs to know it means 09:00 UTC, not 09:00 in the user's local time.
+
+## Finding DST-impacted runs before they happen
+
+Paste any expression into the [Cron Timezone Explainer](/tools/cron-timezone-explainer/) with the schedule zone set to the zone your scheduler uses. The tool scans the next 12 months of transitions and reports:
+
+- **Spring-forward gaps** that match a scheduled wall time, with the skipped date and time, such as 02:30 on 14 March 2027 in America/New_York.
+- **Fall-back overlaps** where a scheduled wall time repeats, and it marks which next run is the first occurrence and which is the second.
+- **Compare-zone transitions** when the compare zone observes DST but the schedule zone does not, so you can see why a UTC job's IST or New York display shifts.
+- **A recommendation** to schedule fixed-cadence jobs in UTC when any scheduled wall time falls inside a transition.
+
+If your team is also weighing UTC vs IST for reporting, the guide on [Why Your Cron Job Ran 5.5 Hours Late](/blog/cron-job-utc-vs-ist-timezone-fix/) includes the exact conversion table, and the [15 cron expressions cheat sheet](/blog/common-cron-expressions-github-actions-cheat-sheet/) lists ready-to-use UTC schedules with IST equivalents.
+
+## Edge cases that still cause incidents
+
+- **Jobs scheduled inside the repeated hour with side effects.** A `30 1 * * *` payment retry in New York can run twice unless the handler is idempotent. Add a unique key before the next November transition, not after.
+- **Multi-hour or half-hour DST shifts.** Lord Howe Island shifts by 30 minutes, so a 30-minute scheduler job can still be affected differently than in a one-hour zone. Parse transitions from the IANA database rather than assuming a 60-minute jump.
+- **Midnight transitions.** Zones such as America/Santiago change at 00:00, which can skip or repeat a `0 0 * * *` run. Check the transition list instead of assuming the risk window is 02:00.
+- **Cron macros and real daemons.** `@daily` expands to `0 0 * * *` in the daemon's local zone, so it inherits the same DST risk as writing midnight yourself.
+- **Handling seeded state after a gap.** If a spring-forward gap skipped a run, a job that only runs the next day may miss a daily partition. Add a catch-up check for the missed logical date.
+
+## Frequently asked questions
+
+### Why did my cron job run twice after the clocks changed?
+
+Your expression matched a wall time inside the fall-back repeated hour, and the scheduler fired it for both the daylight-time and standard-time occurrence. Use a UTC expression or make the handler idempotent with a unique run key so the second execution is ignored.
+
+### Does a 02:30 cron job run at 03:30 when 02:30 does not exist?
+
+Not in Vixie cron or cronie. They skip nonexistent local times, so the job does not run on spring-forward day. Do not rely on a scheduler shifting the job forward; check your scheduler's documentation and add a catch-up path if the daily run is mandatory.
+
+### Why do my logs show the job firing at 06:30 UTC instead of 07:30 UTC?
+
+The job is scheduled in a DST zone such as America/New_York. After spring forward, 02:30 local is 06:30 UTC because the zone is now UTC-04:00 instead of UTC-05:00. The UTC instant changes across the transition even though the cron expression did not.
+
+### Are UTC cron jobs immune to DST in every region?
+
+The trigger instants are immune because UTC has no DST transitions. Local display times in your app still shift for users in DST zones, and any job that computes "today" from local dates should derive that date from the same IANA zone used for display so reports stay consistent.
+
+## Related reading
+
+- [Why Your Cron Job Ran 5.5 Hours Late: Mastering UTC vs IST Scheduling](/blog/cron-job-utc-vs-ist-timezone-fix/)
+- [15 Copy-Paste Cron Expressions for Backups, Digests, and GitHub Actions](/blog/common-cron-expressions-github-actions-cheat-sheet/)
