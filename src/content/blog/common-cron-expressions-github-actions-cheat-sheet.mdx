@@ -1,0 +1,117 @@
+---
+title: "15 Copy-Paste Cron Expressions for Backups, Digests, and GitHub Actions"
+description: "15 ready-to-use 5-field cron expressions with UTC and IST times for backups, digests, and GitHub Actions, plus the scheduler limits that break them."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cron-timezone-explainer", "date-to-temporal-converter", "cache-control-parser"]
+tags: ["cron", "github-actions", "cheat-sheet", "utc", "ist", "scheduling"]
+howToSteps:
+  - "Pick the expression whose repeat pattern matches the job: hourly, every 15 minutes, weekdays, weekly, or monthly."
+  - "Decide whether the scheduler evaluates UTC or a named time zone; the table lists each expression's UTC time and its IST equivalent."
+  - "Paste the expression into the Cron Timezone Explainer to confirm the next three runs and check for DST skips or day-of-month OR behavior."
+  - "For GitHub Actions, paste the quoted 5-field expression under on.schedule.cron and remember the 5-minute minimum interval and UTC-only evaluation."
+faqs:
+  - question: "Do GitHub Actions schedules support @daily or @hourly macros?"
+    answer: "No. GitHub Actions schedule triggers accept standard 5-field cron only. Write 0 0 * * * instead of @daily and 0 * * * * instead of @hourly. Macros such as @weekly and @monthly work in many Linux crontabs but not in GitHub Actions."
+  - question: "What time zone do GitHub Actions cron schedules use?"
+    answer: "GitHub Actions always evaluates schedule.cron in UTC. A schedule of 0 2 * * * runs at 02:00 UTC, which is 07:30 IST. To run at 02:00 IST, use 30 20 * * *; the UTC run occurs on the previous calendar day for early-morning IST times."
+  - question: "What is the shortest interval a GitHub Actions cron can run?"
+    answer: "The minimum interval is 5 minutes, for example */5 * * * *. Workflows scheduled more often than every 5 minutes are rejected or ignored, and even valid schedules can be delayed during periods of high load."
+  - question: "Why is my daily cron job running twice or on the wrong weekday?"
+    answer: "Check two things. First, weekly expressions in UTC fire on the previous UTC day for early-morning IST jobs, so a Monday 02:00 IST job is 30 20 * * 0 in UTC. Second, in POSIX/Vixie cron, restricting both day-of-month and day-of-week combines them with OR, so prefer setting one of those fields to *."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+These 15 standard 5-field cron expressions cover the jobs most backend teams actually schedule: backups, cleanup, digests, invoices, and GitHub Actions workflows. Every row shows the expression in UTC, its plain-English meaning, and the equivalent clock time in IST (UTC+05:30) so you can copy the right one without doing the offset math again.
+
+<ToolCallout slug="cron-timezone-explainer" />
+
+Cron expressions are timezone-free: `0 2 * * *` means 02:00 in whatever zone the scheduler uses. The table below assumes UTC, which is the default for Linux servers, containers, Kubernetes CronJobs (unless `spec.timeZone` is set), and GitHub Actions. IST in the table is the same instant viewed in Asia/Kolkata. Verify any expression with the [Cron Timezone Explainer](/tools/cron-timezone-explainer/) before pasting it into production.
+
+## The 15 expressions at a glance
+
+| # | Expression (UTC) | Meaning | UTC time | IST equivalent | Good for |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `* * * * *` | Every minute | Every minute | Every minute | Smoke tests and heartbeat pings only |
+| 2 | `*/5 * * * *` | Every 5 minutes | :00, :05, :10, ... | Same clock minutes | GitHub Actions polling and queue drains |
+| 3 | `*/15 * * * *` | Every 15 minutes | :00, :15, :30, :45 | Same clock minutes | Cache refresh and lightweight syncs |
+| 4 | `0 * * * *` | Every hour on the hour | 00:00, 01:00, ... | :30 past every hour | Hourly rollups and token rotation checks |
+| 5 | `0 2 * * *` | Daily at 02:00 UTC | 02:00 | 07:30 same day | Nightly backups for US and EU teams |
+| 6 | `30 20 * * *` | Daily at 20:30 UTC | 20:30 | 02:00 next day | Nightly maintenance at 02:00 IST |
+| 7 | `0 0 * * *` | Daily at midnight UTC | 00:00 | 05:30 same day | Date-partition rollover and daily invoices |
+| 8 | `0 18 * * *` | Daily at 18:00 UTC | 18:00 | 23:30 same day | End-of-day report before IST midnight |
+| 9 | `30 0 * * 1-5` | Weekdays at 00:30 UTC | 00:30 Mon-Fri | 06:00 Mon-Fri | Pre-workday sync and daily standup digest |
+| 10 | `0 6 * * 1` | Mondays at 06:00 UTC | 06:00 Monday | 11:30 Monday | Weekly summary and dependency audit |
+| 11 | `0 4 * * 0` | Sundays at 04:00 UTC | 04:00 Sunday | 09:30 Sunday | Weekly full backup and index rebuild |
+| 12 | `0 3 1 * *` | 1st of the month at 03:00 UTC | 03:00 on day 1 | 08:30 on day 1 | Monthly invoices, usage exports, and storage reports |
+| 13 | `15 1 * * 6` | Saturdays at 01:15 UTC | 01:15 Saturday | 06:45 Saturday | Weekend database vacuum and cost report |
+| 14 | `0 0 1 1 *` | January 1st at 00:00 UTC | 00:00 Jan 1 | 05:30 Jan 1 | Annual archive and key rotation |
+| 15 | `0 9 * * 1-5` | Weekdays at 09:00 UTC | 09:00 Mon-Fri | 14:30 Mon-Fri | Business-hours report or CRM sync |
+
+Remember that UTC and IST clock minutes match for any expression whose hour field is `*` (rows 1 to 4) because the offset is exactly 5 hours 30 minutes. Once you fix an hour, the minute stays the same and the hour shifts by 5.5, which can push the run onto the previous or next date.
+
+## GitHub Actions examples
+
+GitHub Actions uses the same 5-field syntax inside `on.schedule`, always evaluated in UTC. Quote the expression so the YAML parser does not treat `*` as an alias:
+
+```yaml
+name: nightly-cleanup
+on:
+  schedule:
+    - cron: "30 20 * * *" # 02:00 IST the next day
+  workflow_dispatch:
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/cleanup.sh
+```
+
+Three GitHub Actions limits catch people out:
+
+- **No macros.** `@daily`, `@weekly`, and `@monthly` are rejected; write `0 0 * * *`, `0 0 * * 0`, or `0 0 1 * *`.
+- **Five-minute floor.** `* * * * *` and `*/2 * * * *` are too frequent. Use `*/5 * * * *` or slower for polling jobs.
+- **UTC and best-effort timing.** Schedules run in UTC and may be delayed during high load. Do not couple a schedule to an exact second, and remember scheduled workflows only run from the default branch and are disabled in public repositories after 60 days without repository activity.
+
+## Choosing between UTC and local-zone expressions
+
+| Situation | Recommended form | Why |
+| --- | --- | --- |
+| GitHub Actions, system crontab, or containers that run UTC | UTC expression from the table | One instant everywhere; no CRON_TZ support required |
+| Kubernetes CronJob on a modern cluster | Local expression plus `spec.timeZone: "Asia/Kolkata"` | Scheduler converts the wall time, including the 5.5 hour offset |
+| Linux host with cronie or a CRON_TZ-aware daemon | `CRON_TZ=Asia/Kolkata` above local expressions | Local wall time is readable; verify support on the exact image |
+| Job that must fire once per day in a zone with DST | UTC expression | Avoids skipped spring-forward times and doubled fall-back runs |
+| Monthly job that must be the last day of every month | Scheduler-native last-day feature or a UTC expression checked for month lengths | Plain 5-field cron cannot express "last day" without `L` support |
+
+## Edge cases to check before production
+
+- **Day-of-month with day-of-week.** In POSIX/Vixie cron, `0 2 1 * 1` fires on the 1st of the month and on every Monday because both day fields are restricted and combine with OR. If you want Mondays only, write `0 2 * * 1`. If you write `*/2` in day-of-month, the field starts with `*` and is combined with AND in Vixie/cronie.
+- **Leap days and short months.** `0 0 29 2 *` fires only on February 29, which exists in 2028, 2032, and 2036. It returns no run in non-leap years. Expressions such as `0 0 30 2 *` never run at all, and `0 0 31 * *` skips April, June, September, and November.
+- **DST zones.** If you schedule `30 2 * * *` in `America/New_York`, the 02:30 run on 14 March 2027 does not exist because clocks jump from 02:00 to 03:00 and Vixie/cronie skips it. On 7 November 2027, `30 1 * * *` runs twice. UTC expressions do not have this problem.
+- **Weekday rollover for IST.** An early-morning IST job lands on the previous UTC weekday. Monday 02:00 IST is Sunday 20:30 UTC (`30 20 * * 0`), and a Monday-Friday 02:00 IST job is `30 20 * * 0-4` in UTC.
+- **Overlapping runs.** Expressions such as `*/5 * * * *` or `* * * * *` can overlap if a run takes longer than the interval. Add a lock or a scheduler concurrency policy instead of relying on timing alone.
+
+## Frequently asked questions
+
+### Which expression should I use for a daily 02:00 IST job?
+
+`30 20 * * *` in UTC runs at 20:30 UTC, which is 02:00 IST the next day. If your scheduler supports IANA zones, `0 2 * * *` with the schedule zone set to `Asia/Kolkata` is clearer, but verify that your cron implementation honors `CRON_TZ` or `spec.timeZone`.
+
+### Are cron expressions in this table valid in Linux crontab and GitHub Actions?
+
+Yes. Every row is a standard 5-field expression with minute, hour, day-of-month, month, and day-of-week. GitHub Actions uses UTC only and requires a minimum 5-minute interval, so rows 1, 2, and 3 need attention: `* * * * *` is too frequent for Actions, while `*/5 * * * *` is the minimum allowed.
+
+### Why does `0 0 31 * *` run on fewer days than I expected?
+
+There is no 31st in April, June, September, or November, so the job simply does not run in those months. If you need the last day of every month, use a scheduler that supports `L` or compute the date in application code with a daily schedule.
+
+### How can I check a cron expression's next runs in IST and UTC?
+
+Open the [Cron Timezone Explainer](/tools/cron-timezone-explainer/), paste the expression, choose `UTC` as the schedule zone and `Asia/Kolkata` as the compare zone, and read the next-run table. It also flags DST skips or repeats and catches the POSIX day-of-month OR trap before you commit the schedule.
+
+## Related reading
+
+- [Why Your Cron Job Ran 5.5 Hours Late: Mastering UTC vs IST Scheduling](/blog/cron-job-utc-vs-ist-timezone-fix/)
+- [Daylight Saving Time (DST) Traps in Cron Jobs for Global SaaS Apps](/blog/cron-job-daylight-saving-time-bugs/)
