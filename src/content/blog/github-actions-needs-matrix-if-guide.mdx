@@ -1,0 +1,237 @@
+---
+title: "Understanding needs, matrix, and if Expressions in GitHub Actions"
+description: "Clean GitHub Actions dependency examples for needs DAGs, matrix include/exclude expansion, and if status functions, with common failure modes fixed."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["github-actions-validator", "yaml-frontmatter-to-json", "github-app-oidc-migrator", "ci-log-exfil-auditor"]
+tags: ["github-actions", "ci-cd", "matrix", "expressions", "devops"]
+howToSteps:
+  - "Wire jobs together with needs as a directed acyclic graph and read upstream values through needs.<job>.outputs.<name>."
+  - "Use strategy.matrix for repeated jobs across versions or operating systems, then trim combinations with exclude and extend them with include."
+  - "Guard jobs and steps with if conditions that combine status functions such as success(), always(), failure(), and cancelled() with context values like github.ref."
+  - "Paste the workflow into the GitHub Actions Workflow Validator to catch unknown needs references, cycles, empty matrix vectors, and unbalanced ${{ }} expressions."
+faqs:
+  - question: "How do needs and needs.<job>.outputs work in GitHub Actions?"
+    answer: "needs lists the job IDs that must finish before a job starts, so jobs form a directed acyclic graph. A downstream job can read an upstream job's outputs map through needs.<job>.outputs.<name>, and only directly needed jobs are available in that context. Every ID in needs must match a job defined in the same workflow file, a job cannot list itself, and circular chains fail workflow loading, so validate the graph before merging."
+  - question: "How do matrix include and exclude change the job list?"
+    answer: "A matrix multiplies all top-level vectors into combinations; strategy.matrix.exclude removes matching combinations before the run, while include either adds key/value pairs to existing combinations that can accept them or appends new combinations when no existing row matches all its values. The total run can contain at most 256 jobs, and an empty matrix vector is an error rather than an empty run."
+  - question: "When do I need always(), failure(), or cancelled() in a step or job if condition?"
+    answer: "GitHub implicitly prepends success() to an if condition that contains no status function, so a step with if: always() runs even after earlier failures, failure() runs only when a previous step failed, and cancelled() is true when the run was cancelled. To run cleanup steps on every outcome except cancellation, use if: ${{ !cancelled() }}; use if: ${{ always() }} only when cleanup must also run after a cancel."
+  - question: "Why does referencing secrets in an if condition fail?"
+    answer: "GitHub Actions does not allow the secrets context directly inside if expressions, so a condition such as if: secrets.DEPLOY_TOKEN != '' fails validation. Set the secret as an environment variable on the job or step (env: DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}) and test env.DEPLOY_TOKEN in a step-level if, because env is available to step conditions but not job-level conditions. Also quote strings inside expressions with single quotes and balance every ${{ with }}."
+  - question: "What happens when a matrix job fails and fail-fast is true?"
+    answer: "strategy.fail-fast defaults to true, so when one matrix job fails GitHub cancels the in-progress sibling jobs in that matrix. Set fail-fast: false when you want every combination to finish, for example to see all Node.js or operating system failures in one run, and use max-parallel to cap concurrent jobs on self-hosted or paid-budget runners."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> **Direct answer:** `needs` builds a directed acyclic graph between jobs and exposes upstream values through `needs.<job>.outputs`, `matrix` expands one job definition into combinations with `include` and `exclude` adjustments, and `if` decides whether a job or step runs using expressions where any condition without a status function implicitly starts with `success()`. Keep each job's `needs`, `strategy.matrix`, and `if` aligned with those rules and validate the workflow before pushing.
+
+The three features are usually where a working single-job workflow turns into a fragile pipeline. The [GitHub Actions Workflow Validator](/tools/github-actions-validator/) checks all three statically: unknown `needs` IDs, self-references, dependency cycles, empty matrix vectors, oversized matrix products, unbalanced `${{ }}` expressions, and `secrets` references inside `if`.
+
+<ToolCallout slug="github-actions-validator" />
+
+## How needs, matrix, and if fit together
+
+| Feature | What it controls | Scope | Common failure | Static check |
+| --- | --- | --- | --- | --- |
+| `needs` | Execution order and upstream outputs | Job | Misspelled job ID, self-reference, circular chain | Unknown job, self-need, cycle path with line |
+| `strategy.matrix` | Fan-out of one job into many | Job | Empty vector, huge product beyond 256 jobs, `exclude` that matches nothing | Empty vector error, >256 combinations warning |
+| `if` | Whether a job or step runs | Job or step | Leading `!` parsed as a YAML tag, `secrets` context, unclosed `${{` | YAML tag error, expression balance error, secrets warning |
+| `needs.<job>.outputs` | Pass values between jobs | Downstream job | Reading an output from a job that is not in `needs` | Returned in review checklist; outputs must be strings |
+
+## A clean dependency graph with needs
+
+The following workflow runs lint and tests in parallel, then builds once both pass, and deploys only on `main`:
+
+```yaml
+name: Release pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack pnpm lint
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack pnpm test
+
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: echo "value=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - run: corepack pnpm build
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - run: echo "Deploying version ${{ needs.build.outputs.version }}"
+```
+
+Rules that matter in practice:
+
+1. **Every `needs` entry must be a job ID in the same file.** A typo such as `needs: buld` fails workflow loading with `The workflow is not valid. Job 'deploy' depends on unknown job 'buld'`. The validator suggests the closest job ID.
+2. **`needs.<job>.outputs` only sees direct dependencies.** If `deploy` needs both `build` and `test`, it can read outputs from both; it cannot read outputs from `lint` unless `lint` is also listed in `needs`.
+3. **Outputs must be strings.** Values written to `$GITHUB_OUTPUT` and declared under a job's `outputs:` map are strings, so convert numbers or JSON with `toJSON()` and parse them downstream with `fromJSON()`.
+4. **Cycles are rejected, not scheduled.** `a -> b -> a` or a longer chain like `a -> c -> b -> a` fails loading. The validator performs a topological sort and prints the cycle path once, at the job that closes it.
+5. **A single dependency can be a string.** `needs: lint` and `needs: [lint]` are equivalent; use the list form when there are two or more.
+
+## Matrix expansion, include, and exclude
+
+A matrix multiplies every top-level vector, then applies `exclude` and `include`:
+
+```yaml
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        node: [20, 22]
+        os: [ubuntu-latest, windows-latest]
+        include:
+          - node: 22
+            os: ubuntu-latest
+            coverage: true
+          - node: 24
+            os: ubuntu-latest
+            experimental: true
+        exclude:
+          - node: 20
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+        env:
+          COVERAGE: ${{ matrix.coverage }}
+```
+
+Walking through that matrix:
+
+- The two vectors create **4 combinations**: `(20, ubuntu)`, `(20, windows)`, `(22, ubuntu)`, `(22, windows)`.
+- `exclude` removes `(20, windows)`, leaving **3**.
+- The first `include` entry matches the existing `(22, ubuntu)` combination, so it adds `coverage: true` to that row without creating a new job.
+- The second `include` entry has no matching base combination (`node: 24` is not in the vector), so it appends a **new** combination with `coverage` and `experimental` unset.
+- Final job count: **4** jobs. The expression `matrix.coverage` evaluates to empty for jobs that do not define it, and `${{ matrix.experimental }}` is falsy unless the include entry set it to `true`.
+
+Common matrix mistakes:
+
+- **Empty vector:** `node: []` is rejected at load time. Remove the vector or supply at least one value.
+- **Too many combinations:** GitHub caps a workflow run at 256 jobs. A matrix `os` (4) × `node` (4) × `shard` (20) is 320 jobs; reduce the vectors, use `max-parallel`, or move the fan-out into a reusable workflow strategy.
+- **Quoted numbers changing type:** `node: ["20", "22"]` passes strings to `setup-node` (fine), while `node: [20, 22]` passes numbers; `fromJSON` or explicit quotes make types predictable in `if` comparisons.
+- **`fail-fast` with coverage:** By default `fail-fast: true` cancels sibling jobs as soon as one fails. Set it to `false` when you need the full failure matrix from a run.
+- **Dynamic matrices:** `strategy.matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}` is valid, but the validator checks the static YAML only and notes the expression balance; the job count limit still applies at runtime.
+
+## if conditions and status functions
+
+`if` accepts either a bare expression string or one wrapped in `${{ }}`. GitHub evaluates the value as an expression, so these are equivalent:
+
+```yaml
+if: github.ref == 'refs/heads/main'
+if: ${{ github.ref == 'refs/heads/main' }}
+```
+
+Status functions change the implicit rule. If an `if` contains **no** status function (`success()`, `always()`, `failure()`, or `cancelled()`), GitHub prepends `success() &&` automatically:
+
+| Condition | Runs when |
+| --- | --- |
+| `if: github.ref == 'refs/heads/main'` | All previous steps succeeded **and** the ref is `main` |
+| `if: always()` | Every outcome, including failure and cancellation |
+| `if: failure()` | A previous step or needed job failed |
+| `if: cancelled()` | The run was cancelled |
+| `if: ${{ !cancelled() }}` | Any outcome except cancellation — the usual cleanup condition |
+| `if: success() \|\| failure()` | Finished either way without cancellation |
+
+Three details that cause failed runs:
+
+1. **YAML sees `!` as a tag.** `if: !cancelled()` is a YAML syntax error; write `if: ${{ !cancelled() }}` or quote the bare form `if: "!cancelled()"`.
+2. **`secrets` is not readable in `if`, and job-level `if` cannot read `env`.** Move the secret into `env` and test it in a **step-level** condition, where the `env` context is available. For example:
+
+   ```yaml
+   jobs:
+     publish:
+       runs-on: ubuntu-latest
+       env:
+         NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+       steps:
+         - if: env.NPM_TOKEN != ''
+           run: npm publish
+   ```
+
+3. **Single quotes inside expressions.** String literals in `${{ }}` use single quotes: `contains(github.ref, 'release')`. Empty expressions (`${{ }}`) and unclosed braces are rejected.
+
+Useful expression functions in conditions:
+
+- `contains(fromJSON('["main", "release"]'), github.ref_name)`
+- `startsWith(github.event.head_commit.message, '[skip ci]')` (use with care on pull requests)
+- `format('{0}-{1}', matrix.os, matrix.node)`
+- `hashFiles('**/pnpm-lock.yaml') != ''` to skip install when the lockfile is missing (usually combined with `always()` or used in steps)
+
+## Three edge cases in real pipelines
+
+### 1. A skipped dependency cascades into dependent jobs
+
+If `test` is skipped by its own `if`, downstream `build` with `needs: [lint, test]` is skipped too unless `build` uses `if: always()` or `if: ${{ !cancelled() }}`. That is safe by default, but it surprises teams that add a conditional test job and then wonder why deploy never runs. Inspect the skip reason in the graph view before loosening conditions.
+
+### 2. Cleanup steps run after failures, not after cancellations
+
+A step with `if: ${{ !cancelled() }}` still sees `FAILURE` when an earlier step failed, so it can upload partial logs. A step with `if: always()` also runs during cancellation, where it has limited time before the runner stops. Reserve `always()` for steps that must run no matter what, and use `${{ !cancelled() }}` for ordinary reporting.
+
+### 3. Matrix expressions are resolved per job, not before scheduling
+
+`matrix.node` is undefined for combinations added by `include` that do not repeat every vector key, and `${{ matrix.experimental }}` is falsy unless defined. Guard optional fields with `if: ${{ matrix.experimental == true }}` instead of relying on truthiness, and keep required fields in every `include` entry.
+
+## Validate these workflows before the push
+
+Paste the complete file into the [GitHub Actions Workflow Validator](/tools/github-actions-validator/) to check `needs` targets and cycles, matrix vector types and size, `if` expression balance, duplicate step IDs, and action refs. For indentation and quoting failures, start with [Fixing the top 10 GitHub Actions YAML syntax and indentation errors](/blog/github-actions-yaml-syntax-errors-fix/).
+
+## Frequently asked questions
+
+### How do needs and `needs.<job>.outputs` work in GitHub Actions?
+
+`needs` lists the job IDs that must finish before a job starts, so jobs form a directed acyclic graph. A downstream job can read an upstream job's outputs map through `needs.<job>.outputs.<name>`, and only directly needed jobs are available in that context. Every ID in `needs` must match a job defined in the same workflow file, a job cannot list itself, and circular chains fail workflow loading, so validate the graph before merging.
+
+### How do matrix `include` and `exclude` change the job list?
+
+A matrix multiplies all top-level vectors into combinations; `strategy.matrix.exclude` removes matching combinations before the run, while `include` either adds key/value pairs to existing combinations that can accept them or appends new combinations when no existing row matches all its values. The total run can contain at most 256 jobs, and an empty matrix vector is an error rather than an empty run.
+
+### When do I need `always()`, `failure()`, or `cancelled()` in a step or job `if` condition?
+
+GitHub implicitly prepends `success()` to an `if` condition that contains no status function, so a step with `if: always()` runs even after earlier failures, `failure()` runs only when a previous step failed, and `cancelled()` is true when the run was cancelled. To run cleanup steps on every outcome except cancellation, use `if: ${{ !cancelled() }}`; use `if: ${{ always() }}` only when cleanup must also run after a cancel.
+
+### Why does referencing `secrets` in an `if` condition fail?
+
+GitHub Actions does not allow the `secrets` context directly inside `if` expressions, so a condition such as `if: secrets.DEPLOY_TOKEN != ''` fails validation. Set the secret as an environment variable on the job or step (`env: DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}`) and test `env.DEPLOY_TOKEN` in a step-level `if`, because `env` is available to step conditions but not job-level conditions. Also quote strings inside expressions with single quotes and balance every `${{` with `}}`.
+
+### What happens when a matrix job fails and `fail-fast` is true?
+
+`strategy.fail-fast` defaults to true, so when one matrix job fails GitHub cancels the in-progress sibling jobs in that matrix. Set `fail-fast: false` when you want every combination to finish, for example to see all Node.js or operating system failures in one run, and use `max-parallel` to cap concurrent jobs on self-hosted or paid-budget runners.
+
+## Related tools and next steps
+
+Open the [GitHub Actions Workflow Validator](/tools/github-actions-validator/), read the [build log](/journey/github-actions-validator/), or set up a zero-cost CI pipeline with [Free automated security and lint scans for solo projects](/blog/free-github-actions-security-lint-ci-scans/). Browse the [Developer tools category](/tools/category/developer/) and the [GitHub App OIDC Migrator](/tools/github-app-oidc-migrator/) for credential-free deploys.

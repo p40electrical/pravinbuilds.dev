@@ -1,0 +1,37 @@
+---
+title: "GitHub Actions Workflow Validator: Line-Level YAML & CI Checks"
+description: "Ship log: building a browser-based GitHub Actions workflow validator with a pure TypeScript YAML parser, line-level fixes, and an MCP adapter."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["github-actions-validator", "github-app-oidc-migrator", "ci-log-exfil-auditor", "yaml-frontmatter-to-json"]
+---
+
+The GitHub Actions Workflow Validator is live: [GitHub Actions Workflow Validator](/tools/github-actions-validator/).
+
+A broken workflow file is a quiet tax on a small team: the push goes up, the run fails in a few seconds with a YAML error on line 34, and you fix one problem only to discover the next one. Generic YAML validators stop at syntax and miss the GitHub-specific rules—triggers that do not exist, `branches` and `branches-ignore` on the same event, action refs without `@ref`, `needs` pointing at a job that was renamed, six-field cron expressions copied from a Linux box. This tool combines both layers in one browser tab and reports every finding with a line, a column, a path, and a concrete fix.
+
+## What shipped
+
+- **Pure TypeScript YAML subset parser.** Handles block mappings and sequences (including indentless sequences), flow arrays and objects, quoted strings with manual escape scanning, comments, `---` and `...` markers, CRLF and BOM normalization, and `|` / `>` block scalars with chomping and indentation stripping. Tabs are rejected only in structural indentation, so tabs inside a `run: |` script stay valid.
+- **Syntax errors with caret columns.** Reports tabs in indentation, duplicate sibling keys, unterminated quotes, trailing text after a quote, plain scalars containing `: `, leading `!`, `@`, `` ` ``, and `%` plain values, unsupported YAML anchors and aliases, unclosed flow brackets, indentation jumps, multiple documents, and nesting past 40 levels. Every error carries a line and column plus a fix hint.
+- **Workflow semantics across the whole file.** Checks required `on` and `jobs`, all GitHub Actions event names with edit-distance suggestions, event filter types and allowlist/denylist conflicts, `workflow_dispatch` inputs and choices, `workflow_call` inputs/outputs/secrets, five-field POSIX cron validation (with six-field, macro, `?`, range, step, and five-minute frequency checks), permissions scopes and special cases (`id-token` write-only, `models` read-only), job IDs and allowed job keys, reusable workflow call forms, `runs-on` labels including retired images, step `uses` xor `run`, action ref formats, duplicate step IDs, `if` and `${{ }}` balance, `secrets` inside `if`, matrix vectors and the 256-job warning, and `needs` existence plus cycle detection.
+- **Issue list that jumps to the spot.** Clicking an issue with a line number focuses the editor and selects the reported character. The plain-text report includes summary stats, `[ERROR]`/`[WARNING]` labels, line and column, path, message, and `Fix:` text for copying into a PR.
+- **Practical workflow features.** Paste or open a `.yml` file, auto-validate while typing (toggleable), `Load Example` with a realistic three-job pipeline that demonstrates a `write-all` warning, URL-hash sharing up to 16,000 characters, chained-input support, and a local-only privacy declaration. A `remote-and-stdio` MCP adapter exposes `github_actions_validator` with the same 256 KB input cap as the UI.
+
+## One technical lesson: a YAML parser is easy until it has to agree with GitHub
+
+The tempting shortcut was to reuse a generic YAML package and bolt GitHub rules on top. Two problems showed up immediately. First, the generic parser is a sizable dependency and still does not produce source offsets for every key that a semantic rule needs to report. Second, the "same" file can parse differently across YAML versions: a YAML 1.1 loader turns the unquoted key `on:` into the boolean `true`, which is why some Python-based scripts insist a perfectly valid workflow is missing its trigger key. GitHub Actions keeps `on` as a string.
+
+So the parser is a purpose-built subset with a location map keyed by dotted path (`jobs.build.steps[0].uses`), and two bugs from the earlier frontmatter parser had to be fixed while adapting it. Flow sequences accepted trailing commas but emitted a stray `null` item, and a plain value scanner needed to allow `#` inside quoted text while still treating an unquoted ` #` as a comment. The lesson is that "parse YAML" is not one behavior: decide which YAML dialect GitHub consumes, reject the features GitHub rejects (anchors, aliases, tabs in indentation), accept the ones it tolerates (indentless sequences, trailing commas in flow lists, block scalar tabs), and attach a source location to every node before writing semantic checks—retrofitting line numbers later is much harder than threading a map through the parser from the start.
+
+The cron validator hit a smaller version of the same lesson. A six-field expression with seconds is valid on many Linux servers, and `@daily` is valid in some schedulers, but GitHub Actions accepts only five POSIX fields and runs scheduled workflows at most once every five minutes. Rather than only rejecting the obvious errors, the checker calls out the six-field mistake explicitly and warns when a `* * * * *` schedule is really a request for a frequency GitHub will throttle.
+
+## Verification
+
+Verified with Biome formatting and linting, Astro and TypeScript type checking, Vitest unit tests for the parser, cron validator, semantic rules, and MCP adapter, a production build with Pagefind indexing, the automated SEO and cadence gates, and Playwright smoke tests for the tool page including `Load Example`, output rendering, error states, and a `375px` mobile overflow check.
+
+## Progress
+
+Every utility in this series ships with pure TypeScript logic tests, companion SEO guides, and a build log. Journey display numbers are assigned at build time from publication order, so parallel branches never collide with hardcoded numbering.
+
+Companion guides: [Fixing the top 10 GitHub Actions YAML syntax and indentation errors](/blog/github-actions-yaml-syntax-errors-fix/), [Understanding needs, matrix, and if expressions in GitHub Actions](/blog/github-actions-needs-matrix-if-guide/), and [Setting up free automated security and lint CI scans for solo projects](/blog/free-github-actions-security-lint-ci-scans/).
