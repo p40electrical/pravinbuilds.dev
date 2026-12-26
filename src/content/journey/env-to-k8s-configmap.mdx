@@ -1,0 +1,38 @@
+---
+title: "Env to Kubernetes ConfigMap & Secret Builder"
+description: "Ship log: generating Kubernetes ConfigMap and Secret YAML from .env files with exact base64, safe quoting, secret splitting, and line-level errors."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["env-to-k8s-configmap", "yaml-frontmatter-to-json", "kubernetes-pod-resize-linter", "docker-run-to-compose"]
+---
+
+The Env to Kubernetes ConfigMap & Secret YAML tool is live: [Env to Kubernetes ConfigMap & Secret YAML](/tools/env-to-k8s-configmap/).
+
+Moving a local `.env` file into Kubernetes usually starts with a one-line `kubectl create configmap --from-env-file` command and ends with a surprise: quote characters show up in values, a password lands in a ConfigMap, or a Secret decoded by the application has an extra newline. This tool parses `.env` syntax with explicit rules, separates non-sensitive configuration from secret-like keys, emits safely quoted YAML, and reports malformed lines with exact line and column positions. Everything runs in the browser tab, with a Web Worker for inputs over 100 KB.
+
+## What shipped
+
+- **Deterministic `.env` parser.** Handles a UTF-8 BOM, CRLF and LF line endings, blank and `#` comment lines, `export KEY=value`, optional spaces around `=`, single-quoted literal values, double-quoted values with `\n`, `\r`, `\t`, `\\`, `\"`, `\'`, and `\$` escapes, multiline quoted values, inline comments only when `#` follows whitespace, and `=` characters inside values. Duplicate keys keep the last value and emit a warning. Errors include line and column for missing keys, missing `=`, invalid key names with a suggested replacement, unterminated quotes, trailing characters after a closing quote, and oversized input.
+- **ConfigMap, Secret, and Split output.** Emits a ConfigMap with `data`, a Secret with `stringData` or exact base64 `data` plus `type: Opaque`, or both in Split mode with the Secret named `<name>-secret` shortened to fit the 63-character DNS label limit. The built-in split heuristic flags `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `APIKEY`, `PRIVATEKEY`, `ACCESS_KEY`, `CREDENTIAL`, `DSN`, `CERT`, and `KEY` tokens, credential-bearing URLs, and PEM private keys. It warns when one side would be empty so the classification is never silent.
+- **Exact base64 with UTF-8 support.** Encodes the exact parsed bytes using `TextEncoder` and a pure TypeScript encoder with no added newline and no line wrapping. The parsed variables table shows each key's target, UTF-8 byte count, base64 preview, and an `LF` marker when a value ends with a newline, and the unit tests compare output with Node's `Buffer` for ASCII, CJK, and emoji values.
+- **Safe YAML scalars.** ConfigMap and Secret values are emitted as plain scalars only for ASCII identifiers and path-like tokens that are not reserved YAML words. Booleans such as `on`, `true`, and `false`, numbers, dates, empty values, values with spaces or colons, newlines, and non-ASCII text are double-quoted with JSON-style escapes so Kubernetes receives strings.
+- **Deployment snippets and validation.** Appends an `apps/v1` Deployment using either `envFrom` with `configMapRef`/`secretRef` and an optional prefix, or individual `env` entries with `configMapKeyRef`/`secretKeyRef`, or omits the Deployment. Resource name and namespace are validated as DNS-1123 labels, prefixes as portable environment identifiers, and the input is capped at 1 MiB to match Kubernetes ConfigMap and Secret size limits.
+- **Practical workflow features.** File picker and drag-and-drop for `.env` files, four-line error context with a caret, a live summary of generated documents and byte sizes, URL-hash sharing of input and options with a warning about secrets, `.yaml` download, `Ctrl+Enter`/`Cmd+Enter` to regenerate, a `Load Example` sample, and a `stdio-only` MCP adapter that keeps secrets off any remote endpoint.
+
+## One technical lesson: kubectl env-file is not a dotenv parser
+
+The first version of the parser assumed the Kubernetes ecosystem shared one definition of a `.env` file. Checking the primary sources showed the opposite. The Kubernetes ConfigMap docs describe `--from-env-file` as literal `VAR=VAL` lines where comments and blank lines are ignored and there is "no special handling of quotation marks," so their own example turns `allowed="true"` into the string `"true"` with quote characters included. Reading the `kubectl` `env_file.go` source added another surprise: a line without `=` is not an error but a lookup of that name in the local process environment.
+
+Dotenv libraries and shell `source` behave differently again: they strip quotes, decode escapes, accept `export`, and treat an inline `#` as a comment. Silently picking one interpretation would produce a manifest whose values differ from what the developer sees locally. The parser now states and tests its own dotenv rules, supports `export` and escapes, keeps `#` inside unquoted values unless preceded by whitespace so URL fragments survive, and refuses ambiguous trailing text after a closing quote instead of guessing. The tool page, FAQs, and the companion guide spell out where kubectl's env-file format differs, so nobody mistakes the generated YAML for kubectl's own output.
+
+A related discovery shaped the Secret output: `stringData` is write-only convenience, is merged into `data` on save, and the docs warn it "does not work well with server-side apply." Both `stringData` and exact base64 `data` are offered, with the tradeoff stated in the UI, and the trailing-newline warning is informational because PEM keys and certificates legitimately end with a line feed while passwords and API tokens usually do not.
+
+## Verification
+
+Verified with Biome formatting and linting, Astro and TypeScript type checking, Vitest unit tests for the parser, manifest generator, base64 encoder, YAML quoting, and MCP adapter plus repository contract checks, a production build with Pagefind indexing, the automated SEO and cadence gates, and Playwright smoke tests for the tool page at desktop and `375px` mobile widths, including Load Example, copy feedback, theme toggle, and sticky footer behavior.
+
+## Progress
+
+Every utility in this series ships with pure TypeScript logic tests, a companion SEO guide, and a build log. Journey display numbers are assigned at build time from publication order, so parallel branches never collide with hardcoded numbering.
+
+Companion guides: [Convert .env to Kubernetes ConfigMap & Secret](/blog/convert-env-file-kubernetes-configmap-secrets/), [Kubernetes Secret Base64 Trailing Newline Fix](/blog/kubernetes-secret-base64-trailing-newline-fix/), and [ConfigMap envFrom vs valueFrom in Kubernetes](/blog/kubernetes-envfrom-vs-valuefrom-configmap/).
