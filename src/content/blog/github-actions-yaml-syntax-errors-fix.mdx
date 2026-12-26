@@ -1,0 +1,148 @@
+---
+title: "Fixing the Top 10 GitHub Actions YAML Syntax and Indentation Errors"
+description: "Match common GitHub Actions YAML errors to exact fixes: tabs, colon-space in run commands, leading ! expressions, duplicate keys, and bad block scalars."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["github-actions-validator", "yaml-frontmatter-to-json", "github-app-oidc-migrator", "ci-log-exfil-auditor"]
+tags: ["github-actions", "yaml", "ci-cd", "debugging", "devops"]
+howToSteps:
+  - "Paste the workflow file into the GitHub Actions Workflow Validator or open it from .github/workflows/ and read the first error with its line and column."
+  - "Fix indentation and quoting errors before touching workflow logic: replace tabs with spaces, quote plain values containing ': ', and wrap negated if conditions in ${{ }}."
+  - "Run the validator again and work through semantic findings such as unknown triggers, missing runs-on, unref'ed action versions, and needs cycles."
+  - "Copy the plain-text report into your pull request or commit message so reviewers can see what was checked."
+faqs:
+  - question: "Why does GitHub Actions say my YAML is invalid when I used tabs?"
+    answer: "YAML forbids tabs as indentation for block mappings and sequences, even though your editor may render a tab as two or four spaces. GitHub's parser reports a mapping or sequence error on the line containing the tab. Replace every leading tab with spaces (two per nesting level is the GitHub Actions convention) and leave tabs only inside block scalar content such as a run: | script."
+  - question: "How do I fix 'mapping values are not allowed in this context' in a run step?"
+    answer: "That error usually means an unquoted plain value contains a colon followed by a space, such as run: echo Deploy: production. YAML reads the colon-space as a nested mapping separator. Wrap the value in quotes (run: \"echo Deploy: production\"), or switch to a block scalar with run: | followed by the command on indented lines."
+  - question: "Why does if: !cancelled() fail to parse in GitHub Actions?"
+    answer: "A leading ! in YAML starts a tag, not a boolean negation, so if: !cancelled() is parsed as a tag applied to cancelled(). Write the condition inside an expression: if: ${{ !cancelled() }}, or quote the whole value as if: \"!cancelled()\". The same rule applies to any value that begins with !."
+  - question: "Can I use YAML anchors and aliases to reuse steps in a GitHub Actions workflow?"
+    answer: "No. GitHub Actions does not support YAML anchors (&name) or aliases (*name). Copy the shared block explicitly, use a composite action under .github/actions/, or call a reusable workflow with workflow_call. Some generic YAML validators accept anchors and then mislead you into thinking the workflow will run."
+  - question: "Why does PyYAML read the on: key in my workflow as true?"
+    answer: "YAML 1.1 treats unquoted on and off as booleans, so tools built on YAML 1.1 loaders can turn your on: trigger key into true. GitHub Actions uses a YAML 1.2-style parser that keeps on as a string. If an external script parses the file, quote the key as \"on\": or read the raw mapping so the trigger block is preserved."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> **Direct answer:** Most GitHub Actions YAML failures come from four parser rules: tabs cannot indent block YAML, an unquoted colon followed by a space starts a nested mapping, a leading `!` is a YAML tag rather than logical negation, and duplicate sibling keys silently overwrite each other in some parsers while GitHub rejects or misreads them. Fix indentation and quoting first, then validate workflow semantics such as triggers, `needs`, and action refs.
+
+The [GitHub Actions Workflow Validator](/tools/github-actions-validator/) parses the workflow YAML subset GitHub accepts, reports the exact line and column of syntax errors, and then checks triggers, cron schedules, jobs, steps, expressions, runner labels, and needs cycles against GitHub Actions rules. It runs in your browser tab, so you can paste a failing workflow without uploading anything.
+
+<ToolCallout slug="github-actions-validator" />
+
+The table below maps the ten errors that show up most often in CI pull requests to the line they hit and the smallest change that fixes each one. Every example is valid YAML context: a workflow with `on:` and `jobs:` at column 1.
+
+## Top 10 GitHub Actions YAML errors and exact fixes
+
+| # | What you see | Typical cause | Exact fix |
+| --- | --- | --- | --- |
+| 1 | `found character '\t' that cannot start any token` | A tab in indentation before `steps:`, `- run:`, or `runs-on:` | Replace leading tabs with spaces; keep tabs only inside `run: \|` script bodies |
+| 2 | `mapping values are not allowed in this context` | `run: echo Deploy: production` has `: ` inside an unquoted plain scalar | Quote the value or use `run: \|` with indented lines |
+| 3 | `could not find expected ':'` near `if: !cancelled()` | Leading `!` is a YAML tag, not negation | Write `if: ${{ !cancelled() }}` or quote it as `if: "!cancelled()"` |
+| 4 | `did not find expected key` after a long `run:` | Multi-line script written without `\|` or with lines at the same indent as `run:` | Use a block scalar (`run: \|`) and indent every script line deeper than the key |
+| 5 | Workflow loads, but only the last step runs | Duplicate sibling key such as two `steps:` or two `run:` in one step | Keep one key per mapping level and merge the entries into a single list |
+| 6 | `unknown alias` or `anchors are not supported` | `&defaults` / `*defaults` copied from generic YAML | Repeat the block, move it to a composite action, or use a reusable workflow |
+| 7 | `while scanning a quoted scalar: found unexpected end of stream` | Missing closing `"` or `'` in `name:` or `if:` | Close the quote on the same line; write a literal `'` inside single quotes as `''` |
+| 8 | Trigger section ignored by a third-party parser | YAML 1.1 parser reads unquoted `on:` as boolean `true` | Quote the key as `"on":` only in files consumed by other YAML 1.1 tools; GitHub accepts both |
+| 9 | `runs-on:ubuntu-latest` rejected or read as a string | Missing space after the colon, or `-run: npm test` instead of `- run: npm test` | Put a space after `:` and after `-` in block sequences |
+| 10 | Value rejected as a mapping or list | `branches: main` used where a list is required, or `[main, release/**]` with an unquoted glob containing `*` | Use `branches: [main, "release/**"]` or a block list with quoted glob patterns |
+
+Source note: error phrasing varies between GitHub's Actions parser, PyYAML, and actionlint; the fixes target the YAML rules and the [GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) reference rather than one linter's wording.
+
+## Edge cases that break otherwise valid workflows
+
+### 1. Tabs are forbidden in indentation but allowed inside block scalars
+
+This workflow fails on line 3 because the tab is structural indentation:
+
+```yaml
+on: push
+jobs:
+	build:
+		runs-on: ubuntu-latest
+		steps:
+			- run: echo hi
+```
+
+Replacing the tabs with spaces fixes it. Compare that with a script body, where a tab is ordinary content:
+
+```yaml
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          make:
+          echo "indented with a tab"
+          	printf 'still inside the script\n'
+```
+
+The block scalar lines are indented with spaces; the tab after those spaces is part of the shell command, so GitHub passes it through. The validator flags tabs only when they appear in mapping or sequence indentation, not inside `|` or `>` content.
+
+### 2. A colon followed by a space turns a plain scalar into a mapping
+
+`run: echo "Hello: world"` fails even though the colon sits inside shell quotes, because YAML does not know about shell quoting while scanning a plain scalar. The `: ` ends the plain value and starts a mapping. The same thing happens to `name: Deploy: production`. Use one of these forms instead:
+
+```yaml
+steps:
+  - name: "Deploy: production"
+  - run: 'echo "Hello: world"'
+  - run: |
+      echo "Hello: world"
+      printf 'Build: done\n'
+```
+
+The same trap catches `name: CI: build`, `if: github.ref == 'refs/heads/main' && env.LABEL == 'a: b'`, and URLs with ports written as `url: http://localhost:3000/path` only when a space follows the colon; `http://` is safe, but quoting headers, labels, and `echo` strings is the reliable habit.
+
+### 3. `on:` is a string key in GitHub Actions but a boolean in YAML 1.1
+
+GitHub Actions keeps this workflow working:
+
+```yaml
+on:
+  push:
+    branches: [main]
+```
+
+A Python script using an old PyYAML loader can read the same file as `{True: {"push": {"branches": ["main"]}}}`, then report that the `on` key is missing. That mismatch is why some validators and workflow generators disagree about a file that GitHub accepts. If another tool in your pipeline parses the workflow, quote the key as `"on":` (GitHub treats the quoted and unquoted forms the same), or fix the script to use a YAML 1.2 loader or read the raw node mapping. This validator keeps `on` as a string so its trigger checks match what GitHub actually runs.
+
+## Semantic errors YAML syntax validators miss
+
+Valid YAML can still be an invalid workflow. After parsing succeeds, check the rules GitHub applies when loading the file:
+
+- **Triggers:** event names must exist (`pull-request` is invalid; `pull_request` is valid), and `branches` cannot be combined with `branches-ignore`, nor `paths` with `paths-ignore`, on the same event.
+- **Schedules:** `cron` takes five POSIX fields (`minute hour day-of-month month day-of-week`) in UTC. Six-field expressions with seconds, `?`, and macros like `@daily` are rejected; intervals under five minutes are clamped to roughly five minutes.
+- **Jobs and steps:** a regular job needs `runs-on` and a non-empty `steps` list; a step needs exactly one of `uses` or `run`; step `id` values must be unique within a job.
+- **Action refs:** `uses: actions/checkout` without `@v4` fails to resolve; `uses: ../outside` is not a local action path; `uses` cannot contain `${{ }}` expressions.
+- **Dependencies:** every name in `needs` must match a job ID, and the graph must be acyclic.
+- **Expressions:** `${{` needs a matching `}}`, and `if:` cannot read the `secrets` context directly; map secrets to `env` first.
+
+Paste the full file into the [GitHub Actions Workflow Validator](/tools/github-actions-validator/) to see all of these with their source lines, then click each issue to jump the caret to that spot. For the workflow graph and expression rules in depth, read [Understanding needs, matrix, and if expressions in GitHub Actions](/blog/github-actions-needs-matrix-if-guide/).
+
+## Frequently asked questions
+
+### Why does GitHub Actions say my YAML is invalid when I used tabs?
+
+YAML forbids tabs as indentation for block mappings and sequences, even though your editor may render a tab as two or four spaces. GitHub's parser reports a mapping or sequence error on the line containing the tab. Replace every leading tab with spaces (two per nesting level is the GitHub Actions convention) and leave tabs only inside block scalar content such as a `run: |` script.
+
+### How do I fix "mapping values are not allowed in this context" in a run step?
+
+That error usually means an unquoted plain value contains a colon followed by a space, such as `run: echo Deploy: production`. YAML reads the colon-space as a nested mapping separator. Wrap the value in quotes (`run: "echo Deploy: production"`), or switch to a block scalar with `run: |` followed by the command on indented lines.
+
+### Why does `if: !cancelled()` fail to parse in GitHub Actions?
+
+A leading `!` in YAML starts a tag, not a boolean negation, so `if: !cancelled()` is parsed as a tag applied to `cancelled()`. Write the condition inside an expression: `if: ${{ !cancelled() }}`, or quote the whole value as `if: "!cancelled()"`. The same rule applies to any value that begins with `!`.
+
+### Can I use YAML anchors and aliases to reuse steps in a GitHub Actions workflow?
+
+No. GitHub Actions does not support YAML anchors (`&name`) or aliases (`*name`). Copy the shared block explicitly, use a composite action under `.github/actions/`, or call a reusable workflow with `workflow_call`. Some generic YAML validators accept anchors and then mislead you into thinking the workflow will run.
+
+### Why does PyYAML read the `on:` key in my workflow as true?
+
+YAML 1.1 treats unquoted `on` and `off` as booleans, so tools built on YAML 1.1 loaders can turn your `on:` trigger key into `true`. GitHub Actions uses a YAML 1.2-style parser that keeps `on` as a string. If an external script parses the file, quote the key as `"on":` or read the raw mapping so the trigger block is preserved.
+
+## Related tools and next steps
+
+Validate the workflow at the [GitHub Actions Workflow Validator](/tools/github-actions-validator/), read how the tool was built in the [build log](/journey/github-actions-validator/), or browse more helpers in the [Developer tools category](/tools/category/developer/). If you use OIDC instead of long-lived cloud keys, check the [GitHub App OIDC Migrator](/tools/github-app-oidc-migrator/); see the [CI Log Exfil Auditor](/tools/ci-log-exfil-auditor/) for step logs that leak secrets.
