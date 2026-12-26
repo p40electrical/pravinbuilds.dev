@@ -1,0 +1,44 @@
+---
+title: "Build Log: Nginx SPA Config Generator for React and Vite"
+description: "Ship log for the Nginx SPA config generator: try_files fallback, API and WebSocket proxy headers, security-header inheritance fix, and injection guards."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["nginx-spa-config-generator", "cache-control-parser", "docker-run-to-compose"]
+---
+
+The [Nginx SPA Config Generator](/tools/nginx-spa-config-generator/) is live: a browser form that turns a domain, a Vite build path, and optional API and WebSocket upstreams into a complete, checked Nginx config.
+
+Indie hackers deploying a Vite or React build hit the same three problems in the same order: a 404 on refresh, WebSocket upgrade failures, and cache or security headers that disappear on some routes. Each has a short snippet online, but the snippets conflict when you put them together. The tool generates one consistent set of files, with field-level validation instead of free-text templating.
+
+## What shipped
+
+- **Full server block generator.** The output has the SPA history fallback `try_files $uri $uri/ /index.html;`, a `location ^~ /assets/` block with a one-year immutable `Cache-Control` and a real 404 for missing bundles, a `location = /index.html` block with `no-cache`, a dotfile deny rule that keeps `/.well-known/` reachable, and `client_max_body_size`.
+- **Optional TLS server.** Turning TLS on emits an HTTPS server on 443 with `http2 on;`, an HTTP-to-HTTPS redirect server, a certbot HTTP-01 challenge location, configured certificate and key paths, and HSTS in the security snippet.
+- **API and WebSocket reverse proxy.** An API prefix emits a `proxy-pass` location with `proxy_http_version 1.1`, `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`, `X-Forwarded-Port`, and `proxy_redirect off`. A WebSocket path emits the `map $http_upgrade $connection_upgrade` block, the `Upgrade` and `Connection` headers, one-hour read and send timeouts, and `proxy_buffering off`.
+- **Security headers that survive cache rules.** The headers live in a separate snippet that is included in every location that adds its own `add_header`, with `always` on each line. HSTS is added only with TLS, and the optional CSP uses `frame-ancestors 'self'` to match `X-Frame-Options: SAMEORIGIN`.
+- **Gzip without the common mistake.** The gzip block lists text, CSS, JavaScript, JSON, XML, manifest, and SVG types, leaves out `text/html`, and notes that Brotli needs the `ngx_brotli` module.
+- **Config injection guards.** Server names, paths, prefixes, ports, and upstream URLs are checked against character allowlists and length limits. Whitespace, quotes, `$`, `;`, braces, and `..` segments return a field-level error and no config. Upstream URLs must be `scheme://host[:port]` with no path, because a trailing slash changes how `proxy_pass` rewrites the URL.
+- **Warnings and verification.** Every generated config lists its warnings and notes, such as TLS on a non-443 port, an `/assets/` prefix that collides with the cache block, or an `https://` upstream that needs SNI. It also prints `nginx -t`, curl, SPA fallback, asset cache, API, and WebSocket upgrade checks.
+- **Copyable files, sharing, and MCP.** Each generated file has its own Copy button, the full bundle goes into `#tool-output`, Share stores only the form values in the URL hash, and `nginx_spa_config_generator` exposes the same generator as a `remote-and-stdio` MCP tool with a 64 KB cap.
+
+## The lesson: location blocks collide before Nginx even parses the config
+
+The first version emitted the `/assets/` cache location whenever static caching was on. It also let an API or WebSocket prefix be any path starting with `/`. When testing prefixes, `apiPrefix: "/assets/"` produced two `location ^~ /assets/` blocks in the same server. Nginx refuses that with `duplicate location "/assets/"` at `nginx -t`, and the failure names the location, not the field that caused it.
+
+The generator now checks for the collision before writing anything. If a proxy prefix is `/assets/`, it skips the disk cache location, keeps the proxy, and emits a warning that names both causes. The same review found two smaller issues: an API prefix equal to the WebSocket path produced two identical prefix locations, which is now a validation error on the WebSocket path, and a prefix of `/` would have captured every request, which is rejected with a hint to use `/api/` instead.
+
+The related Nginx rule shaped the file layout. `add_header` directives are inherited only when the location defines none. A server-level security header include is therefore dropped in the very locations that need it most, the asset cache and `index.html` blocks. Instead of repeating five headers in the server block and again in three locations, the generator writes `/etc/nginx/snippets/security-headers.conf` once and includes it everywhere an `add_header` appears. The snippet also carries a comment explaining why the include must be repeated in any location added later.
+
+## Verification
+
+I checked the tool with Biome, `pnpm typecheck`, Vitest logic and MCP adapter tests (default and full-example configs, TLS and redirect blocks, WebSocket map and headers, security-header includes per location, injection attempts, path and hostname boundaries, port and upload limits, prefix conflicts, CSP and HTTPS upstream notes, disabled features, IPv6 upstreams, Unicode rejection, and shared-state normalization), `pnpm build`, `pnpm test:seo`, the SEO cadence gate, and the Playwright smoke test for `/tools/nginx-spa-config-generator/` with the desktop and 375px mobile checks. I did not run `nginx -t` on the generated output because Nginx is not installed on this machine; the tests assert the directive structure, and the tool prints the exact `sudo nginx -t` step for the server. I did not visually inspect the page in a browser.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guides:
+
+- [Fixing 404 Errors on Page Refresh for React and Vite SPAs in Nginx](/blog/fix-nginx-404-refresh-react-vite-spa/)
+- [Configuring Nginx Reverse Proxy Headers for APIs and WebSockets](/blog/nginx-reverse-proxy-headers-api-websockets/)
+- [Adding Security Headers and Gzip/Brotli Compression to Your Nginx SPA Config](/blog/nginx-security-headers-gzip-spa-config/)
