@@ -1,0 +1,34 @@
+---
+title: "AWS VPC CIDR Subnet Planner: /20 Splits, 5 Reserved IPs, and Multi-AZ Math"
+description: "Ship log for the AWS VPC CIDR calculator: multi-AZ subnet planning, the 5-IP AWS reserve breakdown, /16-/28 validation, JSON output, and an MCP adapter."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["aws-cidr-calculator", "terraform-lockfile-verifier", "cloudformation-stack-alias-validator"]
+---
+
+The AWS VPC CIDR Subnet IP Range Calculator is live: [AWS VPC CIDR Subnet IP Range Calculator](/tools/aws-cidr-calculator/).
+
+Most subnet calculators answer one question: what is the network and broadcast address for one CIDR block. Cloud architects planning a VPC need a different answer: how many `/20` or `/24` subnets fit in a `/16`, which block belongs to each Availability Zone, how many IPs remain after AWS reserves 5 per subnet, and how much space stays free for the next tier. This tool computes that whole plan in the browser tab.
+
+## What shipped
+
+- **Pure CIDR planner in `logic.ts`.** Parses an IPv4 CIDR block, normalizes host bits, validates the AWS `/16`–`/28` limits for both VPC and subnet prefixes, and computes block size, network, broadcast, first and last usable addresses, usable count, and the number of equal-sized blocks that fit in the VPC.
+- **Multi-AZ allocation.** Takes 1 to 6 Availability Zones and 1 to 8 subnets per AZ, assigns blocks sequentially (AZ-A first, then AZ-B, and so on), and returns a per-subnet table plus a preview of the next free blocks. Plans that need more blocks than the VPC holds fail with the exact count instead of silently truncating.
+- **Exact 5 reserved IP breakdown.** Lists the five addresses AWS holds in every subnet: network, VPC router, reserved by AWS at `.2` (with the VPC DNS server at VPC base + 2 and subnet base + 2 also reserved), future use at `.3`, and broadcast. The same breakdown is attached to every allocated row in JSON.
+- **Capacity warnings in plain language.** Flags host bits that were normalized, blocks outside RFC 1918, loopback, link-local (`169.254.0.0/16`), carrier-grade NAT (`100.64.0.0/10`), and multicast ranges, `/28` subnets that fit plumbing but not workloads, plans with zero free blocks, and VPCs that exceed the default 200-subnets-per-VPC quota.
+- **Plan, JSON, and share state.** The `#tool-output` panel switches between a fixed-width text plan and structured JSON, with copy, clear, URL-hash sharing of the input settings, inline error reporting, and sample data for a `10.0.0.0/16` VPC split into six `/20` subnets across three AZs.
+- **MCP adapter.** `aws_cidr_calculator` exposes the same planner as `remote-and-stdio` with a 4 KB input cap, structured arguments (`cidr`, `subnetPrefix`, `azs`, `subnetsPerAz`), field-tagged errors, and summary stats.
+
+## The lesson: verify AWS's DNS wording before labeling `.2`
+
+The first version of the reserved-address breakdown labeled `.2` as "DNS server address" for every subnet. That is only true when the subnet starts at the VPC base. For a `10.0.16.0/20` subnet inside a `10.0.0.0/16` VPC, the subnet's `.2` is `10.0.16.2`, while the Amazon-provided DNS server is the VPC network address + 2, `10.0.0.2`. AWS reserves subnet base + 2 in every CIDR block, but it is not the DNS server unless that block is the VPC primary block.
+
+The tool now labels `.2` as "Reserved by AWS" and explains both addresses in the breakdown, and the JSON keeps the five reserved addresses per subnet. A second fix came from testing `/16` and `/28` boundaries together: computing IPv4 integers with JavaScript bitwise operators turns values above `2^31 - 1` negative, so `10.0.0.0/0`-style broadcast math breaks. The parser uses multiplication and `Math.floor` for the 32-bit unsigned ranges, which keeps `255.255.255.255` exact as `4294967295`.
+
+## Verification
+
+Checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests (including `/24`, `/20`, `/28`, host-bit normalization, RFC 1918 and special ranges, malformed inputs, Unicode input, and JSON determinism), the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and filtered Playwright smoke tests for `/tools/aws-cidr-calculator/`.
+
+## Progress
+
+Build log for the AWS VPC CIDR Subnet Planner. Companion guides shipped with it: [Why AWS Reserves 5 IP Addresses in Every VPC Subnet](/blog/aws-vpc-subnet-5-reserved-ip-addresses/), [Designing a Multi-AZ AWS VPC CIDR Plan Without Running Out of IPs](/blog/aws-multi-az-vpc-cidr-plan/), and the [CIDR Subnetting Cheat Sheet for Backend Developers](/blog/cidr-subnet-mask-usable-ips-cheat-sheet/).

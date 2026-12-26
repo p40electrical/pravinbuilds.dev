@@ -1,0 +1,139 @@
+---
+title: "CIDR Subnetting Cheat Sheet for Backend Developers (/16 to /32)"
+description: "CIDR cheat sheet from /16 to /32: subnet masks, block sizes, classic usable hosts, AWS 5-reserved IP counts, and fast mental math for VPC planning."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["aws-cidr-calculator"]
+tags: ["cidr", "subnetting", "aws", "networking", "cheat-sheet"]
+howToSteps:
+  - "Find the prefix length, then subtract it from 32 to get the number of host bits."
+  - "Calculate block size as 2^(host bits); for example, /24 has 8 host bits and 256 addresses."
+  - "Subtract 2 for classic usable hosts (network and broadcast), or 5 for AWS VPC subnets."
+  - "Convert the mask to a prefix by counting the leading 1 bits, for example 255.255.240.0 is /20."
+  - "Verify subnet boundaries in the AWS VPC CIDR calculator before assigning ranges."
+faqs:
+  - question: "What is the subnet mask for a /20 network?"
+    answer: "A /20 uses the mask 255.255.240.0. Twenty leading bits are 1: 255.255 covers 16 bits and 240 adds 4 more (11110000). The block size is 2^(32 - 20) = 4,096 addresses, so /20 blocks advance the third octet by 16, such as 10.0.0.0/20, 10.0.16.0/20, and 10.0.32.0/20."
+  - question: "How many usable hosts does a /24 have in AWS versus classic subnetting?"
+    answer: "Classic subnetting gives a /24 254 usable hosts because it subtracts the network and broadcast addresses from 256. An AWS VPC subnet has 251 usable addresses because AWS reserves 5 in every subnet: .0 network, .1 VPC router, .2 reserved by AWS, .3 future use, and the last broadcast address."
+  - question: "Can I use a /29 or /30 subnet in an AWS VPC?"
+    answer: "No. AWS VPC and subnet IPv4 CIDR blocks must be between /16 and /28. A /29 has 8 addresses and a /30 has 4, so after AWS reserves 5 in every subnet too few addresses would remain. Use /28 for the smallest subnets, such as NAT gateways and gateway endpoints."
+  - question: "How do I convert a subnet mask to a prefix length quickly?"
+    answer: "Count the leading 1 bits in the mask. For the last octet: 128 is /25, 192 is /26, 224 is /27, 240 is /28, 248 is /29, 252 is /30, 254 is /31, and 255 is /32. Each 255 octet adds 8 bits, so 255.255.255.240 is 24 + 4 = /28."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> CIDR prefix /p leaves 32 − p host bits, so the block size is 2^(32 − p) addresses. A /24 has 256 addresses and 254 usable in classic subnetting, but only 251 in an AWS VPC subnet because AWS reserves 5 IPs. AWS allows subnet prefixes only from /16 to /28; /29 to /32 are not valid VPC subnets.
+
+Backend developers hit CIDR math in security group rules, VPC subnet plans, Kubernetes pod CIDRs, and database allowlists. The table below keeps the three numbers straight: total addresses, classic usable hosts, and AWS usable addresses.
+
+<ToolCallout slug="aws-cidr-calculator" />
+
+## Complete CIDR table from /16 to /32
+
+| Prefix | Subnet mask | Addresses | Classic usable (2^h − 2) | AWS usable (2^h − 5) | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `/16` | `255.255.0.0` | 65,536 | 65,534 | 65,531 | Largest AWS VPC or subnet block |
+| `/17` | `255.255.128.0` | 32,768 | 32,766 | 32,763 | |
+| `/18` | `255.255.192.0` | 16,384 | 16,382 | 16,379 | |
+| `/19` | `255.255.224.0` | 8,192 | 8,190 | 8,187 | |
+| `/20` | `255.255.240.0` | 4,096 | 4,094 | 4,091 | Common EKS pod and large private tier |
+| `/21` | `255.255.248.0` | 2,048 | 2,046 | 2,043 | |
+| `/22` | `255.255.252.0` | 1,024 | 1,022 | 1,019 | Medium compute tier |
+| `/23` | `255.255.254.0` | 512 | 510 | 507 | Two /24s of address space |
+| `/24` | `255.255.255.0` | 256 | 254 | 251 | Web and app tier, one per AZ |
+| `/25` | `255.255.255.128` | 128 | 126 | 123 | Half of a /24 |
+| `/26` | `255.255.255.192` | 64 | 62 | 59 | Small database or admin tier |
+| `/27` | `255.255.255.224` | 32 | 30 | 27 | Small fixed service tier |
+| `/28` | `255.255.255.240` | 16 | 14 | 11 | Smallest AWS VPC subnet |
+| `/29` | `255.255.255.248` | 8 | 6 | Not allowed | Would leave 3 after 5 reserved |
+| `/30` | `255.255.255.252` | 4 | 2 | Not allowed | Too small for an AWS subnet |
+| `/31` | `255.255.255.254` | 2 | 0 (2 with RFC 3021) | Not allowed | Point-to-point links only |
+| `/32` | `255.255.255.255` | 1 | 0 | Not allowed | Single host route or security group rule |
+
+AWS reserves 5 addresses in every IPv4 subnet from `/16` to `/28`: `.0` network, `.1` VPC router, `.2` reserved by AWS, `.3` future use, and the last (broadcast) address. The [5 reserved IP explainer](/blog/aws-vpc-subnet-5-reserved-ip-addresses/) shows the exact addresses for a `/24`. IPv6 `/64` subnets do not lose 5 addresses.
+
+## Fast mental math
+
+### Block size and boundaries
+
+The block size is `2^(32 - prefix)`. Each extra bit in the prefix halves the block:
+
+```text
+/16 = 65,536   /20 = 4,096   /24 = 256   /28 = 16
+/17 = 32,768   /21 = 2,048   /25 = 128   /29 = 8
+/18 = 16,384   /22 = 1,024   /26 = 64    /30 = 4
+/19 = 8,192    /23 = 512     /27 = 32    /31 = 2, /32 = 1
+```
+
+Subnets start at multiples of their block size. A `/20` advances the third octet by 16: `10.0.0.0/20`, `10.0.16.0/20`, `10.0.32.0/20`, then `10.0.48.0/20`. A `/24` advances the third octet by 1. A `/25` advances the last octet by 128, and a `/28` advances it by 16.
+
+### Mask to prefix without counting bits twice
+
+For the last octet of a mask, count leading 1 bits: `128` = `/25`, `192` = `/26`, `224` = `/27`, `240` = `/28`, `248` = `/29`, `252` = `/30`, `254` = `/31`, `255` = `/32`. Each `255` octet before it adds 8:
+
+| Mask | Prefix | Block size |
+| --- | --- | --- |
+| `255.255.0.0` | `/16` | 65,536 |
+| `255.255.240.0` | `/20` | 4,096 |
+| `255.255.255.0` | `/24` | 256 |
+| `255.255.255.128` | `/25` | 128 |
+| `255.255.255.192` | `/26` | 64 |
+| `255.255.255.224` | `/27` | 32 |
+| `255.255.255.240` | `/28` | 16 |
+
+Shortcut for `/25` through `/32`: block size = `256 - last octet`. For example, `255.255.255.240` gives `256 - 240 = 16` addresses, which is a `/28`.
+
+### Usable IPs for the AWS subnet in front of you
+
+For a subnet CIDR, subtract 5 from the block size, not 2. Here is `10.0.10.0/28` worked through:
+
+```text
+prefix          = /28
+host bits       = 32 - 28 = 4
+total addresses = 2^4 = 16
+reserved        = 5   (.0 network, .1 router, .2 AWS, .3 future, .15 broadcast)
+usable          = 16 - 5 = 11
+usable range    = 10.0.10.4 – 10.0.10.14
+```
+
+For `10.0.0.0/20`, the block is 4,096 addresses: network `10.0.0.0`, broadcast `10.0.15.255`, first usable `10.0.0.4`, last usable `10.0.15.254`, and 4,091 usable addresses.
+
+## Three edge cases developers trip over
+
+### 1. A /24 is too small for a pod-heavy EKS subnet
+
+Thirty pods per node across eight nodes is 240 pod IPs, plus node IPs and ENI overhead. A `/24` has 251 usable addresses, so it fills immediately. A `/23` gives 507 usable; a `/22` gives 1,019; a `/20` gives 4,091. Size the pod subnet for peak pods per node × peak nodes, not for the number of instances.
+
+### 2. Misaligned CIDRs silently cover a different range
+
+`10.0.1.0/22` has host bits set. The actual network is `10.0.0.0/22`, which covers `10.0.0.0` through `10.0.3.255`. Placing it inside a `10.0.0.0/24` VPC is impossible, and placing it in a `10.0.0.0/16` VPC consumes four `/24`s, not one. Use the network address of the block (`10.0.0.0/22`), not an address near it.
+
+### 3. /29 to /32 are fine in rules, not in VPC subnets
+
+`/32` is common in security group rules, network ACL entries, and host routes, and `/31` appears on point-to-point links under RFC 3021. Neither works as an AWS VPC subnet because AWS requires `/16` to `/28` and reserves 5 addresses in each subnet. If you need a small fixed subnet for a NAT gateway or endpoint, stop at `/28` with 11 usable addresses.
+
+## Check the boundaries with a calculator
+
+Paste any VPC CIDR into the [AWS VPC CIDR Subnet IP Range Calculator](/tools/aws-cidr-calculator/) to get the normalized network address, broadcast, first and last usable IP, reserved addresses, and multi-AZ splits. It validates the `/16`–`/28` AWS limits and warns when host bits are set or the block falls outside RFC 1918.
+
+Next, read [why AWS reserves 5 IPs per subnet](/blog/aws-vpc-subnet-5-reserved-ip-addresses/) and [how to design a multi-AZ VPC CIDR plan](/blog/aws-multi-az-vpc-cidr-plan/).
+
+## Frequently asked questions
+
+### What is the subnet mask for a /20 network?
+
+`255.255.240.0`. Twenty leading bits are 1, and the block size is 4,096 addresses, so `/20` subnets advance the third octet by 16.
+
+### How many usable hosts does a /24 have in AWS versus classic subnetting?
+
+Classic subnetting gives 254 usable hosts after subtracting network and broadcast from 256. An AWS VPC subnet has 251 usable addresses because AWS reserves 5 in every subnet.
+
+### Can I use a /29 or /30 subnet in an AWS VPC?
+
+No. AWS VPC and subnet IPv4 blocks must be `/16` to `/28`. A `/29` has 8 addresses and a `/30` has 4, too few once AWS reserves 5. Use `/28` for the smallest subnets.
+
+### How do I convert a subnet mask to a prefix length quickly?
+
+Count the leading 1 bits. For the last octet: 128 = `/25`, 192 = `/26`, 224 = `/27`, 240 = `/28`, 248 = `/29`, 252 = `/30`, 254 = `/31`, 255 = `/32`. Each 255 octet adds 8 bits.
