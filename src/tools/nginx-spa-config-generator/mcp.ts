@@ -63,15 +63,15 @@ export const toolDefinition: McpToolDefinition<NginxConfigOutput> = {
           "When true, emit an HTTPS server on 443 with http2, an HTTP-to-HTTPS redirect, an ACME challenge location, and HSTS. Defaults to false.",
         default: DEFAULT_OPTIONS.tls,
       },
-      certPath: {
+      tlsChainFile: {
         type: "string",
-        description: "Absolute path to the fullchain certificate file when tls is true.",
-        default: DEFAULT_OPTIONS.certPath,
+        description: "Absolute path to the TLS chain file when tls is true.",
+        default: DEFAULT_OPTIONS.tlsChainFile,
       },
-      keyPath: {
+      tlsPrivateFile: {
         type: "string",
-        description: "Absolute path to the private key file when tls is true.",
-        default: DEFAULT_OPTIONS.keyPath,
+        description: "Absolute path to the TLS private file when tls is true.",
+        default: DEFAULT_OPTIONS.tlsPrivateFile,
       },
       apiPrefix: {
         type: "string",
@@ -155,17 +155,17 @@ export const toolDefinition: McpToolDefinition<NginxConfigOutput> = {
     });
     if (!appRoot.ok) return appRoot;
 
-    const certPath = readString(args.args, "certPath", {
-      defaultValue: DEFAULT_OPTIONS.certPath,
+    const tlsChainFile = readString(args.args, "tlsChainFile", {
+      defaultValue: DEFAULT_OPTIONS.tlsChainFile,
       maxLength: 32_768,
     });
-    if (!certPath.ok) return certPath;
+    if (!tlsChainFile.ok) return tlsChainFile;
 
-    const keyPath = readString(args.args, "keyPath", {
-      defaultValue: DEFAULT_OPTIONS.keyPath,
+    const tlsPrivateFile = readString(args.args, "tlsPrivateFile", {
+      defaultValue: DEFAULT_OPTIONS.tlsPrivateFile,
       maxLength: 32_768,
     });
-    if (!keyPath.ok) return keyPath;
+    if (!tlsPrivateFile.ok) return tlsPrivateFile;
 
     const apiPrefix = readString(args.args, "apiPrefix", {
       defaultValue: DEFAULT_OPTIONS.apiPrefix,
@@ -228,8 +228,8 @@ export const toolDefinition: McpToolDefinition<NginxConfigOutput> = {
       [
         { field: "serverName", value: serverName.value },
         { field: "appRoot", value: appRoot.value },
-        { field: "certPath", value: certPath.value },
-        { field: "keyPath", value: keyPath.value },
+        { field: "tlsChainFile", value: tlsChainFile.value },
+        { field: "tlsPrivateFile", value: tlsPrivateFile.value },
         { field: "apiPrefix", value: apiPrefix.value },
         { field: "apiUpstream", value: apiUpstream.value },
         { field: "wsPath", value: wsPath.value },
@@ -244,8 +244,8 @@ export const toolDefinition: McpToolDefinition<NginxConfigOutput> = {
       appRoot: appRoot.value,
       listenPort: listenPort.value,
       tls: tls.value,
-      certPath: certPath.value,
-      keyPath: keyPath.value,
+      tlsChainFile: tlsChainFile.value,
+      tlsPrivateFile: tlsPrivateFile.value,
       apiPrefix: apiPrefix.value,
       apiUpstream: apiUpstream.value,
       wsPath: wsPath.value,

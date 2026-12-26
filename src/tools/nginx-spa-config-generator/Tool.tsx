@@ -256,8 +256,8 @@ export default function Tool() {
                   id="cert-path"
                   type="text"
                   spellCheck={false}
-                  value={options.certPath}
-                  onChange={(event) => update({ certPath: event.target.value })}
+                  value={options.tlsChainFile}
+                  onChange={(event) => update({ tlsChainFile: event.target.value })}
                   className={`${fieldClass} font-mono`}
                   data-ph-no-capture
                 />
@@ -270,8 +270,8 @@ export default function Tool() {
                   id="key-path"
                   type="text"
                   spellCheck={false}
-                  value={options.keyPath}
-                  onChange={(event) => update({ keyPath: event.target.value })}
+                  value={options.tlsPrivateFile}
+                  onChange={(event) => update({ tlsPrivateFile: event.target.value })}
                   className={`${fieldClass} font-mono`}
                   data-ph-no-capture
                 />

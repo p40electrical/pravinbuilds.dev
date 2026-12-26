@@ -255,23 +255,27 @@ describe("nginx-spa-config-generator logic", () => {
   });
 
   it("requires valid certificate and key paths when TLS is on", () => {
-    const missingCert = build({ tls: true, certPath: "", keyPath: "/etc/ssl/key.pem" });
+    const missingCert = build({ tls: true, tlsChainFile: "", tlsPrivateFile: "/etc/ssl/key.pem" });
     expect(missingCert.ok).toBe(false);
-    if (!missingCert.ok) expect(missingCert.field).toBe("certPath");
+    if (!missingCert.ok) expect(missingCert.field).toBe("tlsChainFile");
 
-    const dirKey = build({ tls: true, certPath: "/etc/ssl/cert.pem", keyPath: "/etc/ssl/keys/" });
+    const dirKey = build({
+      tls: true,
+      tlsChainFile: "/etc/ssl/cert.pem",
+      tlsPrivateFile: "/etc/ssl/keys/",
+    });
     expect(dirKey.ok).toBe(false);
-    if (!dirKey.ok) expect(dirKey.field).toBe("keyPath");
+    if (!dirKey.ok) expect(dirKey.field).toBe("tlsPrivateFile");
 
-    const badCert = build({ tls: true, certPath: "/etc/ssl/cert.pem\nserver_name evil" });
+    const badCert = build({ tls: true, tlsChainFile: "/etc/ssl/cert.pem\nserver_name evil" });
     expect(badCert.ok).toBe(false);
-    if (!badCert.ok) expect(badCert.field).toBe("certPath");
+    if (!badCert.ok) expect(badCert.field).toBe("tlsChainFile");
 
     const tlsOnPort = build({
       tls: true,
       listenPort: 8443,
-      certPath: "/etc/ssl/cert.pem",
-      keyPath: "/etc/ssl/key.pem",
+      tlsChainFile: "/etc/ssl/cert.pem",
+      tlsPrivateFile: "/etc/ssl/key.pem",
     });
     expect(tlsOnPort.ok).toBe(true);
     if (!tlsOnPort.ok) return;
@@ -290,8 +294,8 @@ describe("nginx-spa-config-generator logic", () => {
       csp: true,
       tls: true,
       listenPort: 443,
-      certPath: "/etc/ssl/cert.pem",
-      keyPath: "/etc/ssl/key.pem",
+      tlsChainFile: "/etc/ssl/cert.pem",
+      tlsPrivateFile: "/etc/ssl/key.pem",
       apiPrefix: "/api/v1",
       apiUpstream: "https://backend.internal:8443",
       uploadSizeMb: 150,

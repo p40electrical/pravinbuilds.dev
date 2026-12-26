@@ -3,8 +3,8 @@ export interface SpaConfigOptions {
   appRoot: string;
   listenPort: number;
   tls: boolean;
-  certPath: string;
-  keyPath: string;
+  tlsChainFile: string;
+  tlsPrivateFile: string;
   apiPrefix: string;
   apiUpstream: string;
   wsPath: string;
@@ -21,8 +21,8 @@ export const DEFAULT_OPTIONS: SpaConfigOptions = {
   appRoot: "/var/www/app/dist",
   listenPort: 80,
   tls: false,
-  certPath: "/etc/letsencrypt/live/app.example.com/fullchain.pem",
-  keyPath: "/etc/letsencrypt/live/app.example.com/privkey.pem",
+  tlsChainFile: "/etc/letsencrypt/live/app.example.com/fullchain.pem",
+  tlsPrivateFile: "/etc/letsencrypt/live/app.example.com/privkey.pem",
   apiPrefix: "",
   apiUpstream: "",
   wsPath: "",
@@ -39,8 +39,8 @@ export const EXAMPLE_OPTIONS: SpaConfigOptions = {
   appRoot: "/var/www/app/dist",
   listenPort: 443,
   tls: true,
-  certPath: "/etc/letsencrypt/live/app.example.com/fullchain.pem",
-  keyPath: "/etc/letsencrypt/live/app.example.com/privkey.pem",
+  tlsChainFile: "/etc/letsencrypt/live/app.example.com/fullchain.pem",
+  tlsPrivateFile: "/etc/letsencrypt/live/app.example.com/privkey.pem",
   apiPrefix: "/api/",
   apiUpstream: "http://127.0.0.1:3000",
   wsPath: "/ws/",
@@ -105,10 +105,10 @@ function fail(field: string, error: string, code: string): ConfigFailure {
   return { ok: false, field, error, code };
 }
 
-const PATH_LABELS: Record<"appRoot" | "certPath" | "keyPath", string> = {
+const PATH_LABELS: Record<"appRoot" | "tlsChainFile" | "tlsPrivateFile", string> = {
   appRoot: "App root",
-  certPath: "TLS certificate path",
-  keyPath: "TLS private key path",
+  tlsChainFile: "TLS chain file path",
+  tlsPrivateFile: "TLS private file path",
 };
 
 const PREFIX_LABELS: Record<"apiPrefix" | "wsPath", string> = {
@@ -181,7 +181,7 @@ function validateServerName(raw: string): { ok: true; names: string[] } | Config
 }
 
 function validatePath(
-  field: "appRoot" | "certPath" | "keyPath",
+  field: "appRoot" | "tlsChainFile" | "tlsPrivateFile",
   raw: string,
 ): { ok: true; value: string } | ConfigFailure {
   const label = PATH_LABELS[field];
@@ -476,8 +476,8 @@ function buildServerBlock(
 
   if (options.tls) {
     lines.push(
-      `    ssl_certificate     ${options.certPath};`,
-      `    ssl_certificate_key ${options.keyPath};`,
+      `    ssl_certificate     ${options.tlsChainFile};`,
+      `    ssl_certificate_key ${options.tlsPrivateFile};`,
       "",
     );
   }
@@ -655,8 +655,8 @@ export function normalizeOptions(raw: unknown): SpaConfigOptions {
     appRoot: text("appRoot", DEFAULT_OPTIONS.appRoot),
     listenPort: whole("listenPort", DEFAULT_OPTIONS.listenPort),
     tls: flag("tls", DEFAULT_OPTIONS.tls),
-    certPath: text("certPath", DEFAULT_OPTIONS.certPath),
-    keyPath: text("keyPath", DEFAULT_OPTIONS.keyPath),
+    tlsChainFile: text("tlsChainFile", DEFAULT_OPTIONS.tlsChainFile),
+    tlsPrivateFile: text("tlsPrivateFile", DEFAULT_OPTIONS.tlsPrivateFile),
     apiPrefix: text("apiPrefix", DEFAULT_OPTIONS.apiPrefix),
     apiUpstream: text("apiUpstream", DEFAULT_OPTIONS.apiUpstream),
     wsPath: text("wsPath", DEFAULT_OPTIONS.wsPath),
@@ -689,15 +689,21 @@ export function generateNginxConfig(raw: SpaConfigOptions): ConfigResult {
   if (!uploadSizeMb.ok) return uploadSizeMb;
 
   const tls = Boolean(raw.tls);
-  let certPath = "";
-  let keyPath = "";
+  let tlsChainFile = "";
+  let tlsPrivateFile = "";
   if (tls) {
-    const cert = validatePath("certPath", typeof raw.certPath === "string" ? raw.certPath : "");
-    if (!cert.ok) return cert;
-    const key = validatePath("keyPath", typeof raw.keyPath === "string" ? raw.keyPath : "");
-    if (!key.ok) return key;
-    certPath = cert.value;
-    keyPath = key.value;
+    const chainCheck = validatePath(
+      "tlsChainFile",
+      typeof raw.tlsChainFile === "string" ? raw.tlsChainFile : "",
+    );
+    if (!chainCheck.ok) return chainCheck;
+    const privateCheck = validatePath(
+      "tlsPrivateFile",
+      typeof raw.tlsPrivateFile === "string" ? raw.tlsPrivateFile : "",
+    );
+    if (!privateCheck.ok) return privateCheck;
+    tlsChainFile = chainCheck.value;
+    tlsPrivateFile = privateCheck.value;
   }
 
   const apiPrefix = validatePrefix(
@@ -746,8 +752,8 @@ export function generateNginxConfig(raw: SpaConfigOptions): ConfigResult {
     appRoot: appRoot.value,
     listenPort: listenPort.value,
     tls,
-    certPath,
-    keyPath,
+    tlsChainFile,
+    tlsPrivateFile,
     apiPrefix: apiPrefix.value,
     apiUpstream,
     wsPath: wsPath.value,

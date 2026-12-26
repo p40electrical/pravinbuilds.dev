@@ -61,8 +61,8 @@ describe("nginx-spa-config-generator MCP adapter", () => {
     const result = await toolDefinition.execute({
       serverName: "app.example.com",
       appRoot: `/var/www/${"a".repeat(30_000)}`,
-      certPath: `/etc/${"b".repeat(30_000)}`,
-      keyPath: `/etc/${"c".repeat(10_000)}`,
+      tlsChainFile: `/etc/${"b".repeat(30_000)}`,
+      tlsPrivateFile: `/etc/${"c".repeat(10_000)}`,
     });
 
     expect(result.ok).toBe(false);
