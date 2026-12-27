@@ -1,0 +1,117 @@
+---
+title: "Terraform S3 Native State Locking (use_lockfile) vs DynamoDB in 2026"
+description: "Compare Terraform S3 native state locking (use_lockfile) with DynamoDB in 2026: versions, IAM, cost, migration steps, and real failure modes."
+pubDate: 2026-12-27
+author: kabir-nair
+relatedTools: ["terraform-s3-backend"]
+tags: ["terraform", "s3", "dynamodb", "state-locking", "use_lockfile", "aws"]
+howToSteps:
+  - "Confirm your Terraform version. use_lockfile arrived as experimental in 1.10 and became generally available in 1.11, where the DynamoDB arguments were deprecated."
+  - "Set required_version = \">= 1.11\" and add use_lockfile = true to the S3 backend block."
+  - "Grant the runner GetObject, PutObject, and DeleteObject on <key>.tflock, and add kms permissions when kms_key_id is set."
+  - "To migrate from DynamoDB, keep dynamodb_table and add use_lockfile = true, run terraform init -reconfigure, and confirm runs complete while both locks are taken."
+  - "After every local machine and CI runner uses Terraform 1.11 or later, remove dynamodb_table and delete the lock table."
+faqs:
+  - question: "Is use_lockfile stable enough for production in 2026?"
+    answer: "Yes. Terraform 1.10 introduced S3 native locking as an experimental feature in November 2024, and Terraform 1.11 in February 2025 made it generally available while deprecating the DynamoDB arguments. AWS Prescriptive Guidance updated its backend best practices in October 2026 to recommend use_lockfile = true with required_version >= 1.11. It relies on S3 conditional writes, which AWS launched in August 2024, so S3-compatible gateways also need conditional write support."
+  - question: "What does use_lockfile actually create in the bucket?"
+    answer: "During operations that modify or read state under lock, Terraform writes a small JSON lock object named <key>.tflock next to the state file using a conditional PutObject request with If-None-Match. If the object already exists, the write fails and Terraform waits or reports that the state is already locked. When the run finishes, Terraform deletes the lock object. Because it lives in the same bucket, it inherits bucket encryption, versioning, IAM, and CloudTrail data events."
+  - question: "Do I still need DynamoDB for state locking?"
+    answer: "No for Terraform 1.11 and later. DynamoDB locking still works and the arguments remain accepted, but HashiCorp marks them deprecated and plans to remove them in a future minor version. Teams with older Terraform binaries can run both mechanisms at once: set use_lockfile = true alongside dynamodb_table, run terraform init -reconfigure, then remove dynamodb_table once every runner has been upgraded."
+  - question: "Why does a plan-only CI role need lockfile delete permission?"
+    answer: "terraform plan takes the state lock because it reads the state under a lock, even when it makes no changes. With native locking, the role needs s3:GetObject, s3:PutObject, and s3:DeleteObject on <key>.tflock, because plan creates the lock and then deletes it when finished. With DynamoDB, the role needs GetItem, PutItem, and DeleteItem on the table. Granting only read permissions causes plan to fail before it reads the state."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+For most of Terraform's life, S3 remote state meant two AWS services: an S3 bucket for the state file and a DynamoDB table with a `LockID` partition key for locking. It worked, but it doubled the infrastructure and the IAM surface. After AWS added S3 conditional writes in August 2024, HashiCorp shipped an alternative: `use_lockfile`, which locks state by creating a `<key>.tflock` object in the same bucket using a conditional `PutObject`. Terraform 1.10 introduced it as experimental; Terraform 1.11 made it generally available and deprecated the DynamoDB arguments. This comparison covers what changed, which mode to pick, and how to migrate safely.
+
+> Use `use_lockfile = true` with `required_version = ">= 1.11"` for new and migrated backends. It stores a lock object at `<key>.tflock` next to the state file with no extra AWS resource, while `dynamodb_table` still works but is deprecated and planned for removal. For migration, enable both lock mechanisms, run `terraform init -reconfigure`, then remove `dynamodb_table` after every runner is upgraded.
+
+<ToolCallout slug="terraform-s3-backend" />
+
+## What changed in Terraform 1.10 and 1.11
+
+The timeline matters when you write `required_version` and when you plan upgrades:
+
+| Date | Release | Change |
+| --- | --- | --- |
+| August 2024 | Amazon S3 | Conditional writes (`If-None-Match`) become available, the primitive a lockfile needs |
+| November 2024 | Terraform 1.10 | `use_lockfile` arrives as an experimental S3 backend argument; deprecated role-assumption arguments are removed in favor of the `assume_role` block |
+| February 2025 | Terraform 1.11 | S3 native state locking becomes generally available; `dynamodb_table`, `dynamodb_endpoint`, and `endpoints.dynamodb` are deprecated |
+| October 2026 | AWS Prescriptive Guidance | Backend best practices updated to recommend `use_lockfile = true` with `required_version = ">= 1.11"` |
+
+`use_lockfile` still defaults to `false`. This is the most common mistake: a backend block with neither `use_lockfile = true` nor `dynamodb_table` initializes fine and runs with no locking at all.
+
+## S3 native lockfile vs DynamoDB
+
+| Capability | S3 native (`use_lockfile = true`) | DynamoDB (`dynamodb_table`) |
+| --- | --- | --- |
+| Lock mechanism | Conditional write (`If-None-Match: *`) creates `<key>.tflock` | Conditional item write with lock ID in the lock table |
+| Extra AWS resource | None | One DynamoDB table per state bucket or per environment |
+| Minimum Terraform | 1.10 experimental, 1.11 generally available | Any Terraform 1.x S3 backend |
+| Deprecation status | Current recommendation | Deprecated in 1.11, removal planned |
+| IAM for locking | `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` on `<key>.tflock` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:DeleteItem`, `dynamodb:DescribeTable` on the table |
+| Encryption and audit | Same bucket encryption, IAM, and S3 data events as the state file | Separate table encryption and CloudTrail data events |
+| Workspaces | One `.tflock` per state key under `<workspace_key_prefix>/<workspace>/` | Lock item keyed by bucket, key, and workspace |
+| Cost | No separate table; S3 requests only | Table storage and on-demand request costs |
+| Failure mode | Lock object left behind after a killed process; remove with `terraform force-unlock` | Lock item left behind; remove with `terraform force-unlock` or delete the item |
+| Best fit | New backends and upgrades from Terraform 1.11 | Legacy runners on Terraform below 1.10, or stores without conditional writes |
+
+In day-to-day use the two behave the same from Terraform's point of view: an operation that needs the lock acquires it, and a second run against the same state fails with a lock error that includes a lock ID. The difference is operational. Native locking removes a table, one set of IAM actions, and one failure point during a DynamoDB outage. DynamoDB remains useful when some runners still run Terraform 1.9 or earlier, or when your S3-compatible storage does not support conditional writes.
+
+## Migrating from DynamoDB to the lockfile without downtime
+
+The migration path documented by HashiCorp and AWS Prescriptive Guidance is dual locking:
+
+1. Raise `required_version` to `>= 1.11` in the module.
+2. Add `use_lockfile = true` to the backend block and keep `dynamodb_table` for now.
+3. Run `terraform init -reconfigure` to apply the backend change without migrating state to a different location. Terraform now takes both locks on each operation.
+4. Confirm a normal `terraform plan` and `terraform apply` succeed. Check the bucket listing during a run to see `<key>.tflock` appear and disappear.
+5. Upgrade every machine and CI image to Terraform 1.11 or later. Any runner still on 1.10 can use the lockfile experimentally; runners below 1.10 cannot.
+6. Remove `dynamodb_table` from the block, run `terraform init -reconfigure` again and run one more plan, then delete the DynamoDB table.
+
+If you remove `dynamodb_table` before step 5 finishes, an old runner still sees no native lock and stops locking entirely while new runners lock with the lockfile. Dual locking exists to prevent exactly that split.
+
+## Three real failure modes
+
+### 1. A killed CI job leaves the lock behind
+
+If a runner dies between acquiring the lock and releasing it, the `.tflock` object stays in the bucket (or the lock item stays in DynamoDB). The next run fails with "Error acquiring the state lock" and shows a lock ID. First confirm that no apply is still running. Then release it with the lock ID:
+
+```bash
+terraform force-unlock <LOCK_ID>
+```
+
+With native locking, `force-unlock` deletes the `.tflock` object. Avoid deleting `<key>.tflock` by hand except as a last resort, and never delete it while another apply may still be running. Terraform state file versioning does not help with a stale lock; it helps when state content itself is damaged.
+
+### 2. A plan-only CI role cannot take the lock
+
+Read-only pipeline roles often get `s3:GetObject` and stop. `terraform plan` takes the lock, so with native locking the role also needs `s3:PutObject` and `s3:DeleteObject` on `<key>.tflock`. It still does not need `s3:PutObject` on the state file itself. Granting those two actions on the lock object is narrower than granting write access to the state key and keeps the pipeline working. The tool's IAM tab separates the state and lock statements for this reason.
+
+### 3. S3-compatible storage without conditional writes
+
+Native locking depends on S3 conditional writes (`If-None-Match` on `PutObject`). AWS S3 supports this, but S3-compatible gateways such as older MinIO or Ceph deployments may not. If the gateway ignores the precondition, two runs can both believe they hold the lock. Test a concurrent run against your endpoint before trusting `use_lockfile` there, and keep DynamoDB locking until the gateway supports conditional writes. The generator keeps the block portable; add custom `endpoints` blocks manually when you use S3-compatible storage.
+
+## Generate the backend block and IAM policy
+
+The [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/) has three locking modes: S3 native (default), DynamoDB, and Both. It emits the backend block with the matching `required_version`, a bucket bootstrap script, and an IAM policy with separate statements for the state key, the `.tflock` object, workspace states, the lock table, and an optional KMS key. It also warns when a DynamoDB table is supplied in native mode and flags deprecated DynamoDB usage so reviewers see it.
+
+For the full setup walkthrough, read [Setting Up a Secure Terraform S3 Remote State Backend with State Locking](/blog/terraform-s3-backend-state-locking-setup/). If your state is still local, start with [Migrate Local terraform.tfstate to S3 Without Losing Resources](/blog/migrate-local-terraform-state-to-s3/). To audit provider lockfiles in the same repository, use the [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/), and format any JSON output with the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### Is use_lockfile stable enough for production in 2026?
+
+Yes. Terraform 1.11 made S3 native locking generally available in February 2025 and deprecated the DynamoDB arguments, and AWS Prescriptive Guidance recommended it in October 2026. It relies on S3 conditional writes, which AWS launched in August 2024; S3-compatible gateways must support those writes too.
+
+### What does use_lockfile actually create in the bucket?
+
+A small JSON lock object named `<key>.tflock` next to the state file, written with a conditional `PutObject` using `If-None-Match`. If the object exists, the write fails and Terraform waits or reports that state is locked. Terraform deletes the object when the run releases the lock.
+
+### Do I still need DynamoDB for state locking?
+
+Not on Terraform 1.11 or later. DynamoDB locking still works, but the arguments are deprecated and planned for removal. Run both mechanisms for a migration window by setting `use_lockfile = true` alongside `dynamodb_table`, then remove the table once every runner is upgraded.
+
+### Why does a plan-only CI role need lockfile delete permission?
+
+`terraform plan` takes the lock, creates `<key>.tflock`, and deletes it when finished. Without `s3:PutObject` and `s3:DeleteObject` on that object, plan fails with AccessDenied before reading state, even though the role does not write state.
