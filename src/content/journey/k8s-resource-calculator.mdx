@@ -1,0 +1,29 @@
+---
+title: "Shipping the Kubernetes CPU and Memory Calculator: Millicores, MiB, and One Subtle 512m Rule"
+description: "Build log for the Kubernetes CPU and memory calculator: exact quantity math, binary vs decimal units, init peak totals, and line-aware YAML errors."
+pubDate: 2026-12-27
+author: aarav-mehta
+relatedTools: ["k8s-resource-calculator", "kubernetes-pod-resize-linter", "json-formatter"]
+---
+
+The [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) is live. It converts CPU millicores and memory units with exact byte math, then sums a Pod or workload manifest into per-pod totals, a QoS class, an init-container peak, and an optional node fit estimate. Everything runs in the browser tab.
+
+## What shipped
+
+- **Quantity converter (Quick convert).** One quantity per line, optionally labeled with `cpu:` or `memory:`. Output shows exact bytes, MiB and MB, the Kubernetes canonical form, and the binary-versus-decimal gap such as `M holds 4.63% fewer bytes than Mi`. Unlabeled lines infer the kind from the suffix; comments after `#` are ignored.
+- **Manifest analyzer.** Parses Pod, Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, and CronJob YAML with a small self-contained parser that supports block maps, inline maps such as `{ cpu: 250m, memory: 512Mi }`, quoted values, comments, and block scalars. Malformed YAML, tabs, duplicate keys, and multi-document files fail with a line and column.
+- **Totals that match admission.** Steady-state requests and limits include regular containers and sidecars, the init peak adds each init container to the sidecars listed before it, and the effective pod resource is the higher of the two. A container with a limit and no request defaults its request from the limit, matching Kubernetes.
+- **Findings with locations.** Requests above limits, missing memory limits, no requests, zero limits, sub-millicore CPU, byte-style suffixes on CPU, and the `memory: 512m` millibyte trap are reported with the manifest line and column of the offending key.
+- **QoS, replicas, and node fit.** Reports Guaranteed, Burstable, or BestEffort across all containers (including init containers and sidecars), multiplies effective resources by replicas or an override, and estimates pods per node from allocatable CPU and memory using requests only.
+- **Report and JSON output.** Copy a text report or the JSON payload; the JSON tab chains into the JSON Formatter. Inputs, options, and the active tab go into the share-link hash.
+- **MCP adapter.** The same `logic.ts` backs a `k8s_resource_calculator` adapter with a 131,072-byte combined cap and line details on failure.
+
+## The lesson: memory m is only fatal when the byte value is fractional
+
+The first draft treated any memory value with an `m`, `u`, or `n` suffix as an error. That is wrong, and the Kubernetes Quantity docs show why: `128974848000m` is listed as approximately 128,974,848 bytes, which is exactly 123Mi. The API server only warns about a fractional byte value. `512m` is 0.512 bytes and rounds up to 1 byte, which kills the container on its first page allocation; `128974848000m` is a whole number of bytes and is merely unreadable.
+
+The rule I ended up with splits three ways: fractional bytes that round to under 1MiB are a hard error with the OOMKilled explanation, fractional bytes above 1MiB are a warning with the rounded byte count, and exact sub-byte suffixes are a readability warning that suggests `123Mi` or `129M`. Unit tests cover `512m`, `2.5`, `0.1Gi`, `128974848000m`, and `1000m`. That split came from reading the pod warnings code path (`fractional byte value ... is invalid, must be an integer`) instead of trusting a summary.
+
+Two smaller details were worth the effort. First, QoS is not just `requests == limits` on app containers: init containers and sidecars count too, and a container with only limits gets its request defaulted from the limit before the check, so a limits-only pod is Guaranteed. Second, line numbers for findings live on the parent mapping's key positions in a small WeakMap during parsing, which is why a bad `limits.memory` value points at the key instead of only the container.
+
+The companion guides cover the millicore math and rounding rules in [Kubernetes CPU Millicores Explained](/blog/kubernetes-cpu-millicores-explained/), the unit comparison and OOMKilled cases in [MiB vs MB in Kubernetes YAML](/blog/kubernetes-mib-vs-mb-oomkilled/), and the cost and throttling trade-offs in [Setting Requests vs Limits in Kubernetes](/blog/kubernetes-requests-vs-limits-cost-throttling/).
