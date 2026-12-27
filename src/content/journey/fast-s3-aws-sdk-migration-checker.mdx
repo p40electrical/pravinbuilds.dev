@@ -1,0 +1,31 @@
+---
+title: "Shipping the fast-s3 AWS SDK Migration Checker: Node, ESM, middlewareStack, and aws-chunked Traps"
+description: "Build log for the @platformatic/fast-s3 migration checker: line-aware repo audit, safe S3Client call rewriting, and checksum trap detection."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["fast-s3-aws-sdk-migration-checker", "cloudformation-stack-alias-validator", "ci-log-exfil-auditor"]
+---
+
+The [fast-s3 AWS SDK Migration Checker](/tools/fast-s3-aws-sdk-migration-checker/) is live. @platformatic/fast-s3 targets roughly 15 µs of client CPU per small S3 request instead of the ~125 µs reported for AWS SDK v3, but the switch brings a short list of hard breakages: Node.js 22.19 or later, ESM only, no `middlewareStack`, and aws-chunked checksum bodies that S3-compatible providers reject with 4xx errors. The tool audits all of them from a pasted repository bundle before a team touches dependencies.
+
+## What shipped
+
+The page takes one textarea of concatenated files with headers such as `=== package.json ===`, plus an optional runtime Node version, and renders three tabs. Everything runs in the browser tab.
+
+- **Bundle parser with line tracking.** Files are split on `=== path ===`, `--- file: path ---`, or `// file: path` headers. A single pasted `package.json` or source file works without headers. A source mask blanks strings and comments while preserving offsets, so scans for `middlewareStack`, `.send(`, and `require()` never fire on comments or documentation text.
+- **Node >=22.19 audit.** Reads `engines.node`, `.nvmrc`, `.node-version`, `.tool-versions`, Dockerfile `FROM node:<tag>` lines, workflow `node-version` scalars and arrays, and the runtime override. Semver ranges are judged by their lowest allowed version. Floating pins such as `.nvmrc` with `22` are warnings, not errors, because they resolve to the latest 22.x today.
+- **ESM readiness.** Flags missing `"type": "module"`, CommonJS `tsconfig.json` module settings, legacy `moduleResolution`, and `require()` of S3 packages or the ESM-only fast-s3 package.
+- **Dependency and middleware audit.** Finds `middlewareStack`, `@aws-sdk/middleware-*`, `requestHandler`, `@aws-sdk/lib-storage`, presigner and presigned-post usage, `XXHASH*` checksum algorithms, and stream-bodied `PutObject`/`UploadPart` calls, including missing `ContentLength` on stream `putObject()`.
+- **aws-chunked trap detection.** A custom endpoint in `S3Client` options, `forcePathStyle: true`, or an `.env.example` endpoint variable marks the repo as S3-compatible. The client check then requires `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'`; missing guards and `'WHEN_SUPPORTED'` both fail with the fix named in the finding.
+- **S3Client diff preview.** The diff rewrites `@aws-sdk/client-s3` imports (dropping `*Command`, `*CommandInput`, and `*CommandOutput` specifiers), converts `client.send(new XxxCommand(...))` to direct methods such as `client.getObject(input, { signal })` with `abortSignal` renamed to `signal`, and inserts the two `WHEN_REQUIRED` options into S3-compatible `S3Client` configs. Line diffs use a bounded LCS table so large files cannot stall the tab.
+- **Checklist and MCP adapter.** The checklist marks passing runtime, ESM, dependency, middleware, and checksum steps and lists the manual work. The same pure `logic.ts` backs a `fast_s3_aws_sdk_migration_checker` MCP adapter with a 128 KB input cap.
+
+## The lesson: rewriting `send(new XxxCommand(...))` needs a balanced-paren scanner, not a regex
+
+The tempting codemod is one regular expression that matches `client.send(new GetObjectCommand(...))`. It breaks on the first realistic file. Inputs are object literals that span lines and contain nested calls such as `encodeURIComponent(input.Key)` or `createReadStream(path)`; a lazy `.*?` stops at the wrong closing parenthesis. Nested calls or a second options argument (`{ abortSignal }`) make it worse, and a regex can also match code inside comments or string literals.
+
+The rewrite now works in three steps. First, a mask pass replaces string and comment characters with spaces while keeping every offset and newline. Second, `.send(` matches are located on the masked text and a paren-depth scan finds the real closing parenthesis of the call and of the `new XxxCommand(` argument. Third, arguments are sliced from the original text and rebuilt as `receiver.method(args, options)`. Rewrites run from the last match backwards and recompute the mask after each change, which also handles a nested `.send()` inside another call. If no balanced Command call is found, the code is left alone and the checklist asks for a manual edit; a standalone `const cmd = new HeadObjectCommand(input); s3.send(cmd)` stays untouched and is reported as a separate finding.
+
+The same discipline shaped Node version checks. The first draft treated every declaration the same way and failed `.nvmrc` files containing `22`, even though that file resolves to the latest 22.x release, which is above 22.19 today. Engines ranges describe a floor that installers may satisfy with an old release, so `>=22` is an error. A floating CI or `.nvmrc` pin resolves to the newest patch of that major, so it is a warning that asks for an explicit `22.19.0` pin. Splitting "range" from "pin" removed a false blocker while keeping the real startup risk visible.
+
+The companion guide covers the full comparison table, checksum trap details, and edge cases: [Cutting S3 Client CPU from ~125 µs to ~15 µs per Request Without Silent @platformatic/fast-s3 Breakages](/blog/migrate-aws-sdk-s3-to-platformatic-fast-s3/).

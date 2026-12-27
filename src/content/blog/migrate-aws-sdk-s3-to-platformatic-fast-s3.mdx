@@ -1,0 +1,201 @@
+---
+title: "Cutting S3 Client CPU from ~125 µs to ~15 µs per Request Without Silent @platformatic/fast-s3 Breakages"
+description: "Migrate AWS SDK v3 S3 clients to @platformatic/fast-s3: Node >=22.19 and ESM readiness, middlewareStack removal, and aws-chunked 4xx fixes."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["fast-s3-aws-sdk-migration-checker", "cloudformation-stack-alias-validator", "ci-log-exfil-auditor"]
+tags: ["nodejs", "aws-sdk", "s3", "platformatic", "fast-s3", "performance", "migration"]
+howToSteps:
+  - "Set Node.js to 22.19.0 or newer in engines.node, .nvmrc, Dockerfile base images, and CI setup-node, and switch the package to ESM with type module and tsconfig module NodeNext."
+  - "Replace @aws-sdk/client-s3 with @platformatic/fast-s3 and convert client.send(new XxxCommand(input)) calls to direct methods such as client.getObject(input, { signal })."
+  - "Rewrite middlewareStack.add, addRelativeTo, remove, and use logic with onRequest and onResponse hooks, and replace requestHandler with an undici dispatcher."
+  - "On every S3Client for MinIO, Cloudflare R2, Ceph, or another S3-compatible endpoint, set requestChecksumCalculation: WHEN_REQUIRED and responseChecksumValidation: WHEN_REQUIRED to avoid aws-chunked 4xx upload errors."
+  - "Audit the repository with the fast-s3 AWS SDK Migration Checker, review the S3Client diff and checklist, then test streams, response body handling, and presigned URLs against your real provider."
+faqs:
+  - question: "How much client CPU does @platformatic/fast-s3 save per S3 request?"
+    answer: "Platformatic reports that a small AWS SDK v3 request costs about 125 µs of CPU, versus a ~15 µs target for @platformatic/fast-s3. Its published tests report roughly 6-8x faster small-object operations and about 30x faster presigning. These are the authors' benchmarks for client CPU, not end-to-end latency; network time can dominate real deployments. We have not independently reproduced the numbers, so measure your own hot path before assuming a speedup."
+  - question: "Why does @platformatic/fast-s3 require Node.js 22.19 or later and ESM?"
+    answer: "@platformatic/fast-s3 is ESM-only and requires Node.js 22.19 or later. A repository pinned to Node 20, Node 18, or Node 22.0-22.18 fails at startup, and public packages that default to CommonJS fail to load the ESM entry point. Set engines.node to >=22.19.0, pin .nvmrc, Dockerfile, and CI setup-node to 22.19.0 or newer, add type module to package.json, compile with tsconfig module NodeNext, and replace require() with import or dynamic await import()."
+  - question: "Why do S3-compatible uploads fail with 4xx errors after switching to @platformatic/fast-s3?"
+    answer: "Default flexible checksum calculation can send aws-chunked request bodies that some S3-compatible services cannot decode, which produces 4xx upload failures. Set requestChecksumCalculation: 'WHEN_REQUIRED' and responseChecksumValidation: 'WHEN_REQUIRED' on every S3Client that uses a custom endpoint, such as MinIO, Cloudflare R2, or Ceph. Setting requestChecksumCalculation to 'WHEN_SUPPORTED' still sends checksums where the service reports support, so the aws-chunked problem can remain."
+  - question: "What breaks besides middlewareStack when migrating from @aws-sdk/client-s3?"
+    answer: "middlewareStack, @aws-sdk/middleware-* packages, and requestHandler have no direct equivalents; rebuild them with onRequest and onResponse hooks or an undici dispatcher. @aws-sdk/lib-storage Upload maps to client.upload(), getSignedUrl maps to client.presign(), and createPresignedPost() is a client method. Stream-bodied requests are not retried, putObject() with a non-createReadStream stream needs ContentLength, response bodies must be consumed or destroyed, Expect: 100-continue is not sent, range checksums are not verified except for a whole part requested with PartNumber, and XXHASH algorithms need a supplied implementation."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+@platformatic/fast-s3 is an undici-based, ESM-only S3 client for Node.js 22.19+ that exposes all 115 S3 operations with AWS SDK-style inputs and outputs. Migrating cuts reported client CPU per small request from about 125 µs toward 15 µs, but three things break silently if unchecked: Node and ESM readiness, `middlewareStack` removal, and aws-chunked checksum bodies on S3-compatible endpoints.
+
+<ToolCallout slug="fast-s3-aws-sdk-migration-checker" />
+
+## What @platformatic/fast-s3 changes compared with AWS SDK v3
+
+The client keeps the same operation names, input parameters, and response shapes, then removes the command and middleware layers that dominate client CPU. Platformatic publishes the package on npm and documents the differences in its GitHub README and launch post.
+
+| Area | @aws-sdk/client-s3 (v3) | @platformatic/fast-s3 |
+| --- | --- | --- |
+| Call style | `client.send(new GetObjectCommand(input))` | `client.getObject(input, { signal })` |
+| Middleware | `middlewareStack.add`, `addRelativeTo`, `remove`, `use` | `onRequest` and `onResponse` hooks; no `middlewareStack` |
+| Transport customization | `requestHandler`, `@aws-sdk/node-http-handler`, `@aws-sdk/fetch-http-handler` | undici `dispatcher` in `S3Client` options |
+| Multipart upload | `Upload` from `@aws-sdk/lib-storage` | `client.upload(input)` |
+| Presigning | `getSignedUrl` from `@aws-sdk/s3-request-presigner` | `client.presign(...)` |
+| POST policy | `createPresignedPost` from `@aws-sdk/s3-presigned-post` | `client.createPresignedPost()` |
+| Paginators and waiters | Separate helper functions | Client paginators and waiters |
+| Module format | CommonJS and ESM | ESM only |
+| Node.js floor | Older LTS releases | Node.js 22.19 or later |
+| HTTP stack | Node HTTP handler by default | undici |
+| Published client CPU | About 125 µs per small request | About 15 µs target |
+
+The operation surface is broad: the README states that fast-s3 covers all 115 S3 operations, multipart uploads, presigned URLs, POST policies, paginators, and waiters. The migration work is therefore mostly mechanical call rewriting plus the behavioral differences below.
+
+## What the ~125 µs to ~15 µs claim actually measures
+
+Platformatic's launch post says a small AWS SDK request costs about 125 µs of CPU and sets roughly 15 µs as the target for fast-s3. The project's published tests report about 6–8× faster small-object operations and about 30× faster presigning in its test setup.
+
+Two caveats matter when you plan capacity:
+
+- **It measures client CPU, not wall-clock latency.** The Platformatic post notes that network latency can dominate in real deployments; the dependable effect is less CPU time spent building and parsing requests on the Node.js process.
+- **These are the authors' numbers.** We have not independently reproduced the benchmark, so treat 125 µs and 15 µs as directional client-CPU figures, not a guaranteed throughput multiplier.
+
+The practical win is on high-request-rate workers or small-object loops, where SDK request construction shows up as CPU time in profiles. For a few large transfers per hour, network time is the bottleneck and the client change will barely register outside CPU metrics.
+
+## Gotcha 1: Node.js 22.19 and ESM readiness
+
+@platformatic/fast-s3 requires Node.js 22.19 or later and ships as ESM only. Repositories commonly declare the runtime in five places that disagree with each other, and a single stale declaration in CI or a container image brings back a startup failure.
+
+| Declaration | Passing example | Failing example | Why it fails |
+| --- | --- | --- | --- |
+| `package.json` `engines.node` | `">=22.19.0"` | `">=20.11.0"` | Range allows Node 20, which lacks required runtime APIs |
+| `.nvmrc` | `22.19.0` | `20.18.0` | Developers and CI install an unsupported Node |
+| GitHub Actions `setup-node` | `node-version: 22.19.0` | `node-version: 20` | CI runs a different runtime than production |
+| Dockerfile `FROM` | `node:22.19-alpine` | `node:20-alpine` | Container ships an old Node |
+| `tsconfig.json` | `"module": "NodeNext"` | `"module": "commonjs"` | Compiled output uses `require()`, which cannot load an ESM-only package cleanly |
+
+A common trap is a floating major such as `.nvmrc` containing `22` or a workflow with `node-version: 22`. That resolves to the latest 22.x today, so it happens to work, yet it can drift and does not tell reviewers which floor you target. Pin `22.19.0` or newer for reproducible installs.
+
+For the package itself, add `"type": "module"` and replace `require()` calls for S3 packages with `import`. From a CommonJS file, use dynamic `await import("@platformatic/fast-s3")`; CommonJS cannot use the synchronous ESM loading path when a module uses top-level await. TypeScript projects should use `module: "NodeNext"` (or `Node16`, `ESNext`, or `Preserve`) and a matching `moduleResolution` such as `NodeNext` or `Bundler`, because legacy `node` resolution does not reliably read ESM exports maps.
+
+## Gotcha 2: middlewareStack and the AWS SDK helper packages have no direct equivalent
+
+`middlewareStack` is the first thing that breaks. fast-s3 does not implement `middlewareStack.add`, `addRelativeTo`, `remove`, or `use`, and `@aws-sdk/middleware-*` packages do not carry over.
+
+Typical replacements:
+
+- **Per-request headers, request IDs, logging, metrics:** rebuild the logic in fast-s3's `onRequest` and `onResponse` hooks. Read the hook contract in the fast-s3 README before porting code, because the request and response objects are not AWS SDK middleware arguments.
+- **Transport behavior: proxies, keep-alive, custom agents:** pass an undici `dispatcher` to `S3Client`. Keep `requestHandler` out of the config; it is an AWS SDK v3 option.
+- **Multipart uploads:** replace `Upload` from `@aws-sdk/lib-storage` with `client.upload(input)`.
+- **Presigned GET/PUT URLs:** replace `getSignedUrl(client, new GetObjectCommand(input), { expiresIn })` with `client.presign(...)`; presigned POST policies move to `client.createPresignedPost()`.
+- **Paginators and waiters:** fast-s3 exposes paginators and waiters as client features, so remove AWS SDK waiter and paginator helpers instead of wrapping them.
+
+The call rewrite itself is straightforward once command objects are gone:
+
+```ts
+// Before: AWS SDK v3
+import { S3Client, GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+
+const s3 = new S3Client({ region: "us-east-1" });
+const out = await s3.send(new GetObjectCommand({ Bucket: "uploads", Key: key }));
+await s3.send(new PutObjectCommand({ Bucket: "uploads", Key: key, Body: bytes }));
+```
+
+```ts
+// After: @platformatic/fast-s3
+import { S3Client } from "@platformatic/fast-s3";
+
+const s3 = new S3Client({ region: "us-east-1" });
+const out = await s3.getObject({ Bucket: "uploads", Key: key });
+await s3.putObject({ Bucket: "uploads", Key: key, Body: bytes });
+```
+
+If your code builds a command in a variable (`const cmd = new HeadObjectCommand(input); await s3.send(cmd)`), no codemod can rewrite it mechanically: replace it by hand with `s3.headObject(input)`.
+
+## Gotcha 3: aws-chunked 4xx traps on S3-compatible endpoints
+
+This is the failure that looks like a provider outage. S3-compatible services such as MinIO, Cloudflare R2, Ceph, and other implementations sometimes cannot decode `aws-chunked` request bodies produced by AWS SDK-style flexible checksums. Uploads that worked with buffered bodies or small files then fail with 4xx responses after the S3 client changes.
+
+Both Platformatic's S3-compatible-service guidance and Visulima's adapter troubleshooting docs point to the same fix: set the checksum calculation and validation modes to `WHEN_REQUIRED` on the client that talks to a custom endpoint.
+
+```ts
+const s3 = new S3Client({
+  endpoint: process.env.S3_ENDPOINT,
+  forcePathStyle: true,
+  region: process.env.S3_REGION ?? "us-east-1",
+  requestChecksumCalculation: "WHEN_REQUIRED",
+  responseChecksumValidation: "WHEN_REQUIRED",
+});
+```
+
+Two details decide whether the fix holds:
+
+1. **`WHEN_SUPPORTED` is not the safe value.** It still sends flexible checksums wherever the service reports support, so providers that advertise checksum support but fail to decode chunked bodies continue to reject uploads. Use `WHEN_REQUIRED`.
+2. **The guard must be on every client that uses a custom endpoint,** including clients created inside worker modules, Lambdas, and scripts. Exporting one shared client factory is easier to audit than repeated `new S3Client` calls.
+
+If you run only against AWS S3 endpoints, `WHEN_REQUIRED` skips checksums the operation does not require. That is valid and accepted by AWS, but it does reduce checksum coverage, so treat it as a compatibility setting rather than a default for AWS-only clients.
+
+## Other behavioral differences to check before cutover
+
+| Behavior | What @platformatic/fast-s3 does | What to do |
+| --- | --- | --- |
+| Stream-bodied requests | Not retried, because a stream cannot be replayed | Use a Buffer or Blob, or `client.upload()`, where retries matter |
+| `putObject()` with a stream | Needs a known content length; `createReadStream()` is detected automatically | Pass `ContentLength`, or switch to `client.upload()` |
+| `Expect: 100-continue` | Not sent | A rejected upload can still have its body sent; validate size and permissions before upload |
+| Response bodies | Node readable streams with helpers such as `Body.text()` and `Body.bytes()` | Consume or destroy every body so the connection can be reused |
+| Range checksums | Not verified, except for a whole part requested with `PartNumber` | Verify critical downloads in application code if needed |
+| `XXHASH*` checksums | Require a supplied implementation | Use built-in CRC/SHA algorithms or provide the implementation |
+| Abort signals | Direct methods accept `{ signal }` | Rename AWS SDK `abortSignal` options to `signal` |
+
+## Three real-world edge cases
+
+### 1. Dev runs Node 22.19, CI runs Node 20
+
+A developer upgrades locally, tests pass, and the pipeline fails on startup with a syntax or API error. The cause is usually a stale `node-version: 20` in a workflow while `engines.node` says `>=22.19.0`. Audit every declaration together instead of trusting `engines.node`. The [fast-s3 AWS SDK Migration Checker](/tools/fast-s3-aws-sdk-migration-checker/) parses `package.json`, `.nvmrc`, `.node-version`, `.tool-versions`, Dockerfiles, and workflow `node-version` lines, then reports each one that allows Node below 22.19 with its file and line.
+
+### 2. A request-tagging middleware disappears in production
+
+Teams often add request IDs, tenant headers, or custom metrics through `s3.middlewareStack.add(...)`. After moving to fast-s3, the call either throws because `middlewareStack` is undefined or, when guarded by a feature flag, silently stops adding headers. Move this logic into `onRequest` and `onResponse` hooks on the `S3Client` configuration, keep it in one shared module, and cover it with a test that asserts the header is present on outgoing requests.
+
+### 3. Uploads work for small files but fail with 4xx on large or multipart uploads
+
+A worker uploads JSON payloads of a few kilobytes and passes smoke tests, then fails on multi-megabyte files against MinIO or R2. The difference is which checksum path the SDK uses for each request size and body type. Add `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'` to the client, then re-test single-part `putObject`, `upload()`, and multipart `uploadPart` flows against the provider that actually serves production traffic.
+
+## Auditing a repository before you migrate
+
+The [fast-s3 AWS SDK Migration Checker](/tools/fast-s3-aws-sdk-migration-checker/) audits a pasted bundle of repository files in the browser tab. It:
+
+- Checks Node declarations in `package.json`, `.nvmrc`, `.node-version`, `.tool-versions`, Dockerfiles, and workflow `node-version` entries against Node 22.19.0.
+- Flags missing `"type": "module"`, CommonJS `tsconfig.json` module settings, legacy `moduleResolution`, and `require()` calls for S3 packages.
+- Finds every `middlewareStack` use, `@aws-sdk/middleware-*` import, `requestHandler` option, `@aws-sdk/lib-storage` and presigner usage, and `XXHASH` checksum algorithms.
+- Detects custom endpoints from `S3Client` options and `.env.example` files, then flags missing or `WHEN_SUPPORTED` checksum settings as aws-chunked 4xx traps.
+- Flags stream-bodied `PutObject` and `UploadPart` calls and missing `ContentLength` on stream `putObject()` calls.
+- Previews a line diff that rewrites `@aws-sdk/client-s3` imports, converts `client.send(new XxxCommand(...))` to direct method calls (including `abortSignal` to `signal`), and inserts the two `WHEN_REQUIRED` checksum options on S3-compatible clients.
+- Generates a migration checklist covering the manual steps that a diff cannot do safely.
+
+Every finding carries a file and line number, and the checklist marks which runtime, ESM, dependency, middleware, and checksum checks already pass. The build log for the tool is at [the fast-s3 AWS SDK Migration Checker journey log](/journey/fast-s3-aws-sdk-migration-checker/).
+
+## Frequently asked questions
+
+### How much client CPU does @platformatic/fast-s3 save per S3 request?
+
+Platformatic reports that a small AWS SDK v3 request costs about 125 µs of CPU, versus a ~15 µs target for @platformatic/fast-s3. Its published tests report roughly 6–8× faster small-object operations and about 30× faster presigning. These are the authors' benchmarks for client CPU, not end-to-end latency; network time can dominate real deployments. We have not independently reproduced the numbers, so measure your own hot path before assuming a speedup.
+
+### Why does @platformatic/fast-s3 require Node.js 22.19 or later and ESM?
+
+`@platformatic/fast-s3` is ESM-only and requires Node.js 22.19 or later. A repository pinned to Node 20, Node 18, or Node 22.0–22.18 fails at startup, and public packages that default to CommonJS fail to load the ESM entry point. Set `engines.node` to `>=22.19.0`, pin `.nvmrc`, Dockerfile, and CI `setup-node` to 22.19.0 or newer, add `type: module` to `package.json`, compile with tsconfig `module: NodeNext`, and replace `require()` with `import` or dynamic `await import()`.
+
+### Why do S3-compatible uploads fail with 4xx errors after switching to @platformatic/fast-s3?
+
+Default flexible checksum calculation can send `aws-chunked` request bodies that some S3-compatible services cannot decode, which produces 4xx upload failures. Set `requestChecksumCalculation: 'WHEN_REQUIRED'` and `responseChecksumValidation: 'WHEN_REQUIRED'` on every `S3Client` that uses a custom endpoint, such as MinIO, Cloudflare R2, or Ceph. Setting `requestChecksumCalculation` to `'WHEN_SUPPORTED'` still sends checksums where the service reports support, so the `aws-chunked` problem can remain.
+
+### What breaks besides middlewareStack when migrating from @aws-sdk/client-s3?
+
+`middlewareStack`, `@aws-sdk/middleware-*` packages, and `requestHandler` have no direct equivalents; rebuild them with `onRequest` and `onResponse` hooks or an undici dispatcher. `@aws-sdk/lib-storage` `Upload` maps to `client.upload()`, `getSignedUrl` maps to `client.presign()`, and `createPresignedPost()` is a client method. Stream-bodied requests are not retried, `putObject()` with a non-`createReadStream` stream needs `ContentLength`, response bodies must be consumed or destroyed, `Expect: 100-continue` is not sent, range checksums are not verified except for a whole part requested with `PartNumber`, and `XXHASH` algorithms need a supplied implementation.
+
+## Related workflow
+
+Two other browser tools cover adjacent checks in the same infrastructure cluster. The [CloudFormation Stack Alias & IAM Validator](/tools/cloudformation-stack-alias-validator/) audits IAM policy JSON when AWS permissions change during a migration, and the [CI Log Exfiltration Auditor](/tools/ci-log-exfil-auditor/) reviews workflow YAML and scripts for secret-leaking patterns before you wire new S3 client configuration into CI.
+
+## Sources
+
+- [Platformatic blog: Introducing @platformatic/fast-s3, a fast S3 client for Node.js](https://blog.platformatic.dev/platformatic-fast-s3-nodejs-client)
+- [GitHub: platformatic/fast-s3 README, migration guide, client options, and S3-compatible-service guidance](https://github.com/platformatic/fast-s3)
+- [npm: @platformatic/fast-s3](https://www.npmjs.com/package/@platformatic/fast-s3)
+- [Visulima docs: Fast S3 storage adapter configuration and troubleshooting](https://visulima.com/docs/packages/storage/services/fast-s3)
