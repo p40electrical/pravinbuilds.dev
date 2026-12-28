@@ -1,0 +1,171 @@
+---
+title: "Run Node.js, Python, or Go Apps as Auto-Restarting systemd Services"
+description: "Turn a start command into a systemd service unit file with Restart=on-failure, a non-root User, EnvironmentFile, and hardening directives."
+pubDate: 2026-12-28
+author: kabir-nair
+relatedTools: ["systemd-unit-generator"]
+tags: ["systemd", "linux", "nodejs", "python", "golang", "devops"]
+howToSteps:
+  - "Paste the command you use to start the app, such as NODE_ENV=production node /opt/inventory-api/server.js, into the Systemd Service Unit File Generator and click Load Example to see a full sample."
+  - "Set the service name, a non-root User and Group, WorkingDirectory, and Restart=on-failure with RestartSec=5."
+  - "Move secrets out of the command and into EnvironmentFile=/etc/<name>/env, then keep that file owned by root with chmod 600."
+  - "Keep the hardening profile on and add ReadWritePaths= for any folder the app writes to, because ProtectSystem=strict makes the filesystem read-only."
+  - "Copy the generated unit to /etc/systemd/system/<name>.service, run systemd-analyze verify on it, then run sudo systemctl daemon-reload and sudo systemctl enable --now <name>.service."
+faqs:
+  - question: "How do I write a systemd service file that restarts on crash?"
+    answer: "Set Restart=on-failure and a short RestartSec such as 5 under [Service], and keep Type=simple for a program that stays in the foreground. Restart=always also restarts after a clean exit, which is useful for a daemon that should never stop, but it is rejected with Type=oneshot. Add StartLimitIntervalSec=60 and StartLimitBurst=5 under [Unit] if you want systemd to stop retrying a crash loop."
+  - question: "Why does systemd reject my command with && or a pipe in ExecStart?"
+    answer: "systemd starts ExecStart with execve, not through a shell, so &&, |, >, and command substitution are passed as literal arguments or fail. Put the folder in WorkingDirectory, move setup steps into ExecStartPre= or a small script, and use StandardOutput= or StandardError= for redirection. Use /bin/sh -c only when the app genuinely needs a shell pipeline."
+  - question: "Should I use Environment= or EnvironmentFile= for secrets?"
+    answer: "Use EnvironmentFile= for secrets. Environment= values are stored in plain text in the unit file, which every local user can read. systemd reads EnvironmentFile= as root before dropping to User=, so an EnvironmentFile owned by root with mode 600 keeps API keys away from unprivileged users. Keep the unit file itself at mode 644 and readable by root only for edits."
+  - question: "Why does my app fail with permission denied after enabling ProtectSystem=strict?"
+    answer: "ProtectSystem=strict mounts the filesystem read-only except /dev, /proc, and /sys, and ProtectHome=true hides /home and /root. If the app writes uploads, cache, or a database file, add ReadWritePaths=/var/lib/yourapp for that folder. If WorkingDirectory is under /home, move the app to /opt or /srv, or remove ProtectHome=true."
+  - question: "Does the generator or my command get sent to a server?"
+    answer: "No. The Systemd Service Unit File Generator parses the command and writes the unit file in your browser tab, so the command and any options are not uploaded. Share links keep state in the URL hash fragment. Keep secrets out of the command and the unit file anyway, because the generated file stores literal Environment= values."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A background daemon that dies silently at 3 a.m. is the reason most teams move a Node.js, Python, or Go process into a systemd service. Writing the unit by hand is short, but the details that make it survive a reboot and restart after a crash are easy to miss: the program path, the working directory, the restart policy, the user, and the escaping rules for `ExecStart`. The [Systemd Service Unit File Generator](/tools/systemd-unit-generator/) converts your start command into a complete unit file in your browser and flags the mistakes that make a unit fail.
+
+> A systemd unit file starts a background command as a supervised service. Paste the command into the Systemd Service Unit File Generator, set User and Restart=on-failure, and it writes the [Unit], [Service], and [Install] sections in your browser. Use it when a Node.js, Python, or Go daemon must start at boot and restart after a crash.
+
+<ToolCallout slug="systemd-unit-generator" />
+
+## What a clean unit file contains
+
+Every service unit has three sections. `[Unit]` describes the unit and its ordering. `[Service]` tells systemd how to run the process. `[Install]` decides what happens on `systemctl enable`. Here is the unit the generator writes for a Node.js API started with `NODE_ENV=production PORT=3000 node /opt/inventory-api/server.js`:
+
+```ini
+# /etc/systemd/system/inventory-api.service
+
+[Unit]
+Description=Inventory API backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=inventory
+Group=inventory
+WorkingDirectory=/opt/inventory-api
+Environment=NODE_ENV=production
+Environment=PORT=3000
+EnvironmentFile=/etc/inventory-api/env
+ExecStart=/usr/bin/node /opt/inventory-api/server.js
+Restart=on-failure
+RestartSec=5
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Install, start, and watch it:
+
+```bash
+sudo install -m 644 inventory-api.service /etc/systemd/system/inventory-api.service
+sudo systemd-analyze verify /etc/systemd/system/inventory-api.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now inventory-api.service
+journalctl -u inventory-api.service -f
+```
+
+## Node.js, Python, and Go: what changes
+
+The service template is the same for all three stacks. The row that changes is the program path. systemd does not read your shell profile, so `nvm`, `pyenv`, and virtualenv shims are not on its search path. It looks only in `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, plus any absolute path you write.
+
+| Stack | Program to put in ExecStart | Common trap |
+| --- | --- | --- |
+| Node.js | Output of `command -v node`, such as `/usr/bin/node`, followed by the entry file | `node` installed through nvm lives under `/home/<user>/.nvm/...`, which `ProtectHome=true` hides |
+| Python | The interpreter inside the virtualenv, such as `/opt/inventory-api/.venv/bin/python` | Using `python3 app.py` with system Python misses the virtualenv packages |
+| Go | The compiled binary, such as `/opt/inventory-api/bin/server` | Keeping the binary in `/home`, which `ProtectHome=true` hides |
+
+| `Type=` value | When to use it | Effect on supervision |
+| --- | --- | --- |
+| `simple` (default) | Node.js, Python, and Go apps that stay in the foreground | systemd starts the process and considers the unit started immediately |
+| `exec` | Same as `simple`, but the unit must not report started until `execve` succeeds | Slightly stricter start check; useful when the binary path may be wrong |
+| `notify` | Programs that call `sd_notify(READY=1)`, such as Go services using the systemd notify library | Unit becomes active only after the app signals readiness |
+| `oneshot` | Jobs that run once and exit | Rejects `Restart=always` and `Restart=on-success`; add `RemainAfterExit=yes` if the unit should stay active |
+| `forking` | Legacy daemons that fork into the background | Needs a PID file or `PIDFile=`; a foreground app with `simple` is easier to supervise |
+
+## Which restart policy should you pick?
+
+`Restart=on-failure` is the right default for web services and workers: systemd restarts the process when it exits with a non-zero code or is killed by a signal, but leaves it stopped when it exits cleanly after `systemctl stop`. `Restart=always` adds restarts after a clean exit, which fits a daemon that should never stop. Pair either with `RestartSec=5` so a broken config does not spin the CPU at full speed. To stop a crash loop, add `StartLimitIntervalSec=60` and `StartLimitBurst=5` under `[Unit]`; after five starts in 60 seconds, systemd gives up and reports `failed`.
+
+## Edge cases that break a copy-pasted unit
+
+### 1. Your command uses `&&`, pipes, or `>`
+
+`cd /opt/app && node server.js | tee /var/log/app.log` works in a terminal because bash interprets the operators. systemd does not start ExecStart through a shell, so the same text fails or passes `&&` to your program as an argument. The generator stops at the first operator and reports the line and column. Write it this way instead:
+
+```ini
+WorkingDirectory=/opt/app
+ExecStart=/usr/bin/node server.js
+StandardOutput=journal
+StandardError=journal
+```
+
+If the daemon truly needs two steps, put them in `ExecStartPre=` lines or a small script under `/opt/app` with an absolute path. The generator automatically moves a leading `cd /path &&` into `WorkingDirectory=` and leading `KEY=value` pairs into `Environment=` lines, because those two shell habits have exact unit-file equivalents.
+
+### 2. Percent signs and dollar signs in arguments
+
+systemd expands `%` specifiers such as `%n` and `%i` in unit files, and it expands `$VAR` inside `ExecStart=` from `Environment=` values. A literal `50%` or `$HOME` in an argument therefore changes meaning unless you escape it. The generator writes `50%%` and `$$HOME` so the program receives the literal text. `Environment=` values are different: `$` is literal there, so only `%` is doubled. If you want systemd to expand a variable inside `ExecStart`, edit the generated line and write `$VARIABLE` yourself.
+
+### 3. Hardening meets a writable folder or `/home`
+
+The hardening profile turns on `ProtectSystem=strict`, which mounts the filesystem read-only except `/dev`, `/proc`, and `/sys`, and `ProtectHome=true`, which hides `/home` and `/root`. An app that uploads files or writes a SQLite database fails with `permission denied` until you allow its data folder:
+
+```ini
+ReadWritePaths=/var/lib/inventory-api
+```
+
+`ReadWritePaths=` makes only that path writable, so the rest of the filesystem stays protected. If `WorkingDirectory` points under `/home` or `/root`, move the code to `/opt` or `/srv` instead of disabling `ProtectHome=true`. The generator raises a warning for both cases while you edit the options.
+
+## Debugging a unit that will not start
+
+Ninety percent of failures show up in three commands:
+
+```bash
+systemctl status inventory-api.service --no-pager
+journalctl -u inventory-api.service -n 50 --no-pager
+systemd-analyze verify /etc/systemd/system/inventory-api.service
+```
+
+`status` shows the last exit code and the resolved `ExecStart` path. `journalctl -u` shows what the program printed to standard error, including `203/EXEC` when the program path is wrong and `200/CHDIR` when `WorkingDirectory` does not exist. `systemd-analyze verify` checks the unit syntax before you restart anything. After editing a unit file, always run `sudo systemctl daemon-reload` first; systemd keeps using the old copy until you do.
+
+## Keep the unit readable and portable
+
+Unit files are plain INI text, so they belong in your application repository next to the deploy script. Review them like code: keep literal secrets out of `Environment=`, keep `User=` non-root, and keep the install commands in your runbook. To carry the same service definition into containers, paste the generated command into the [Docker Run to Compose Converter](/tools/docker-run-to-compose/), or validate environment JSON that feeds your unit with the [JSON Formatter](/tools/json-formatter/). If you capture API requests while testing the service, the [HAR to cURL Converter](/tools/har-to-curl/) turns network logs into reproducible commands.
+
+## Frequently asked questions
+
+### How do I write a systemd service file that restarts on crash?
+
+Set `Restart=on-failure` and `RestartSec=5` under `[Service]`, and keep `Type=simple` for a foreground program. `Restart=always` also restarts after a clean exit, which fits a daemon that should never stop, but systemd rejects it with `Type=oneshot`. Add `StartLimitIntervalSec=60` and `StartLimitBurst=5` under `[Unit]` if you want systemd to stop retrying a crash loop.
+
+### Why does systemd reject my command with && or a pipe in ExecStart?
+
+systemd starts `ExecStart` with `execve`, not through a shell, so `&&`, `|`, `>`, and command substitution are not evaluated. Put the folder in `WorkingDirectory=`, move setup steps into `ExecStartPre=` or a small script, and use `StandardOutput=` or `StandardError=` for redirection. Use `/bin/sh -c` only when the app genuinely needs a shell pipeline.
+
+### Should I use Environment= or EnvironmentFile= for secrets?
+
+Use `EnvironmentFile=` for secrets. `Environment=` values are stored in plain text in the unit file, which every local user can read. systemd reads `EnvironmentFile=` as root before dropping to `User=`, so an environment file owned by root with mode 600 keeps API keys away from unprivileged users.
+
+### Why does my app fail with permission denied after enabling ProtectSystem=strict?
+
+`ProtectSystem=strict` makes the filesystem read-only except `/dev`, `/proc`, and `/sys`, and `ProtectHome=true` hides `/home` and `/root`. Add `ReadWritePaths=/var/lib/yourapp` for any folder the app writes to. If `WorkingDirectory` is under `/home`, move the app to `/opt` or `/srv`, or remove `ProtectHome=true`.
+
+### Does the generator or my command get sent to a server?
+
+No. The [Systemd Service Unit File Generator](/tools/systemd-unit-generator/) parses the command and writes the unit file in your browser tab, so the command and options are not uploaded. Share links keep state in the URL hash fragment. Keep secrets out of the command and the unit file anyway, because the generated file stores literal `Environment=` values.
