@@ -1,0 +1,38 @@
+---
+title: "Systemd Service Unit File Generator"
+description: "Ship log: turning a pasted shell command into a hardened systemd unit file, with shell-operator errors and ExecStart escaping."
+pubDate: 2026-12-28
+author: kabir-nair
+relatedTools: ["systemd-unit-generator", "docker-run-to-compose", "json-formatter"]
+---
+
+The Systemd Service Unit File Generator is live: [Systemd Service Unit File Generator](/tools/systemd-unit-generator/).
+
+The seed was "convert systemd service command to unit file". The real task is narrower than it sounds: take the command an admin already runs in a terminal, separate the parts that systemd understands from the parts only a shell understands, and write a unit that starts on boot, restarts on failure, and does not run as root by default. The tool does that in the browser tab and explains every change it makes to the command.
+
+## What shipped
+
+- **Command parser with line and column errors.** The tokenizer handles single quotes, double quotes, backslash line continuations, `sudo` prefixes (including `-u` and `-g`), `env`, leading `KEY=value` assignments, and a leading `cd /path &&`. Unterminated quotes and shell operators return `Line X, Col Y` with a concrete fix.
+- **Shell syntax is rejected, not guessed.** `&&`, `||`, `;`, `|`, `>`, `>>`, `<`, `&`, backticks, `$(`, and subshell grouping each get a specific message: systemd runs ExecStart directly, so the operator is not evaluated. A relative program path such as `./server` is also rejected.
+- **Correct escaping per setting.** ExecStart arguments double `%` to `%%` and `$` to `$$`, then quote arguments that contain spaces, quotes, or backslashes with C-style escapes. `Environment=` values double only `%`, because `$` is literal there.
+- **Structured options.** Service name (`.service` suffix stripped, validated), Description, User, Group, WorkingDirectory, Type, Restart, RestartSec, EnvironmentFile, extra `KEY=value` lines, MemoryMax, `After=network-online.target`, and an 11-directive hardening profile.
+- **Review warnings.** Root user (high), literal secret names in `Environment=` (high), `Group=` without `User=` (medium), non-absolute program path with the fixed systemd search path explained, `sudo` removed, `Type=oneshot` with `Restart=always` or `on-success` rejected, `ProtectHome=true` hiding a `/home` working directory, and `ProtectSystem=strict` needing `ReadWritePaths=`.
+- **Install commands and sharing.** The workspace lists the `install`, `daemon-reload`, `enable --now`, and `journalctl -f` commands, validates the unit path in a hint, shares full state through the URL hash, and exposes an MCP adapter with a 64 KB byte cap.
+
+## The lesson: `$` is special in ExecStart but not in Environment
+
+The first version escaped arguments with one helper for every setting: double `%` for systemd specifiers and double `$` for variable expansion. A test that generated a unit with `PATH="$HOME/bin:/usr/bin"` in `Environment=` showed the bug. The unit file contained `Environment=PATH=$$HOME/bin:/usr/bin`, and systemd would set `PATH` to `$$HOME/bin:/usr/bin`, not the intended value, because `$` is only expanded in `ExecStart=` (and the other command settings), not in `Environment=`.
+
+The fix was two small helpers with a comment that states the rule. ExecStart arguments get `%` to `%%` and `$` to `$$`; `Environment=` values get only `%` to `%%`. The same split explains the review warning for arguments that contain `$VARIABLE`: the generator passes them literally, and the user can edit the unit if systemd substitution was the real goal.
+
+The second surprise was the `cd /path &&` prefix. Rejecting it with "remove cd" was technically right but unhelpful, because moving the folder to `WorkingDirectory=` is the obvious equivalent. The parser now extracts the folder, skips the `&&`, fills `WorkingDirectory=` when it is empty, and logs an info note. If the user already typed a different working directory, it keeps the typed value and raises a medium warning so the two folders cannot silently disagree.
+
+## Verification
+
+The tool passed Biome, `pnpm typecheck`, Vitest logic and MCP adapter tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite for the tool route with Load Example producing a non-empty unit. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with a companion guide and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guide: [Run Node.js, Python, or Go Apps as Auto-Restarting systemd Services](/blog/run-node-python-go-apps-as-systemd-services/).
