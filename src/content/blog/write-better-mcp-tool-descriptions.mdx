@@ -1,0 +1,163 @@
+---
+title: "Designing Self-Documenting MCP Tool Descriptions for Higher Agent Accuracy"
+description: "Write MCP tool and parameter descriptions that help Claude, Cursor, and other agents pick the right tool at the right time, with concrete examples."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["mcp-schema-validator", "prompt-bloat-checker", "json-formatter"]
+tags: ["mcp", "tool-calling", "prompt-engineering", "claude", "cursor"]
+howToSteps:
+  - "Write a 1-3 sentence tool description that names the action, the object it acts on, and when the model should choose this tool over similar tools."
+  - "Add a description to every property in inputSchema that states the expected format, units, and whether the parameter is required or optional."
+  - "Use enums and defaults for constrained or optional arguments so descriptions do not have to carry all the guidance alone."
+  - "Add annotations and a title so clients can display the tool and decide when confirmation is needed."
+  - "Validate the full definition in the MCP Tool JSON Schema Validator to catch thin descriptions, undocumented properties, and schema typos."
+faqs:
+  - question: "How long should an MCP tool description be?"
+    answer: "Aim for 1-3 sentences, roughly 20 to 300 characters. State what the tool does, the objects it handles, when to prefer it over similar tools, and what it returns. Descriptions over 1,024 characters consume context on every request and bury the instruction that matters most, while descriptions under 20 characters rarely give the model enough signal to choose the tool."
+  - question: "What should an MCP tool description include that a name does not?"
+    answer: "The name tells the model what the tool is called; the description tells it when to use the tool, what inputs it expects, what it returns, and what it does not do. Mention the trigger conditions, notable limits such as page size or supported file types, and the shape of the result so the model can plan the next step."
+  - question: "Should tool descriptions include examples?"
+    answer: "Short examples help most for formatting-sensitive parameters such as dates, repository paths, or filter expressions. Put narrative examples in the tool description only when they clarify when to call it, and put concrete sample values in each property's description or examples array. Avoid pasting your whole API documentation into the description."
+  - question: "How do descriptions affect MCP tool selection when a server has many tools?"
+    answer: "With many tools, the model chooses by comparing names and descriptions across the whole list. Descriptions that start with the same verb and never say when one tool is preferred over another are the main cause of wrong-tool calls. Give each tool a distinct action verb, name the resources it operates on, and state export boundaries such as read-only, destructive, or external network access."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+An MCP server can expose twenty perfectly valid schemas and still perform badly because the model cannot tell which tool to call. Tool names carry one or two words. Descriptions carry the rest: when to use the tool, what each argument means, and what comes back. Treat them as part of the interface, not as comments.
+
+> Write MCP tool descriptions that state what the action does, when to choose it over similar tools, what it returns, and how each parameter should be formatted. Put constraints in the schema with enums, defaults, and maximums, and validate the definition so thin descriptions or undocumented properties do not reach the model.
+
+<ToolCallout slug="mcp-schema-validator" />
+
+## What a self-documenting tool description contains
+
+A description that does the model's reasoning for it answers four questions in a few sentences:
+
+| Element | Weak example | Strong example | Why it helps |
+| --- | --- | --- | --- |
+| Action | "Search" | "Search open issues in a repository by keyword, label, or assignee." | Names the verb and the resource |
+| Trigger | (missing) | "Use when the user asks to find, list, or filter issues, not when they ask to create or comment on one." | Separates this tool from neighbors |
+| Return shape | (missing) | "Returns matching issue numbers, titles, and URLs." | Lets the model plan follow-up calls |
+| Parameter format | "query: string" | "query: Keywords to match in issue titles and bodies. Supports quoted phrases." | Prevents malformed arguments |
+| Units and bounds | "limit: number" | "limit: Maximum number of issues to return, 1 to 50. Defaults to 10." | Stops off-by-limit errors |
+| Side effects | (missing) | "Runs a delete and cannot be undone. Confirm with the user before calling." | Sets the right confirmation behavior |
+
+Here is the same tool described poorly and then well:
+
+```json
+{
+  "name": "search_issues",
+  "description": "Searches issues in a repo.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "repo": { "type": "string" },
+      "q": { "type": "string" }
+    },
+    "required": ["repo", "q"]
+  }
+}
+```
+
+```json
+{
+  "name": "search_issues",
+  "description": "Search open issues in a repository by keyword, label, or assignee. Use when the user asks to find, list, or filter issues; do not use it to create or comment on an issue. Returns matching issue numbers, titles, and URLs.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "repository": {
+        "type": "string",
+        "description": "Repository in owner/name format, for example octo-org/roadmap.",
+        "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+      },
+      "query": {
+        "type": "string",
+        "description": "Keywords to match in issue titles and bodies. Quote phrases to match them exactly.",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "state": {
+        "type": "string",
+        "description": "Filter by issue state. Use all to include closed issues.",
+        "enum": ["open", "closed", "all"],
+        "default": "open"
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Maximum number of issues to return, between 1 and 50.",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    },
+    "required": ["repository", "query"],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "title": "Search issues",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  }
+}
+```
+
+The second version is not longer because it uses fancy language. It is longer because every sentence removes a decision the model would otherwise guess.
+
+## Description patterns worth copying
+
+### State the boundary, not just the capability
+
+"Use when the user asks to find, list, or filter issues; do not use it to create or comment on an issue." This single sentence prevents the most common multi-tool mistake: picking `search_issues` when the user wants to create one. Boundaries are especially important when a server exposes read and write variants of the same resource.
+
+### Describe parameters at the point of use
+
+The model reads property descriptions when constructing arguments, so keep the highest-value instruction there. Put the format in the property description ("ISO 8601 date, for example 2026-12-29"), use `examples` for a concrete value, and use `minimum`, `maximum`, and `enum` when the constraint is mechanical. A long prose explanation of the date format in the tool description is less effective than one line next to the `since` property.
+
+### Keep the root description short and the property descriptions specific
+
+A 2,000-character tool description crowds the context window on every request. If the tool has twenty parameters, the root description should still be 1–3 sentences; detail belongs on the parameters, and repeated instructions belong in your server's documentation or a dedicated rules resource. The validator warns above 1,024 characters because that is where descriptions stop being skimmed and start displacing conversation context.
+
+### Use annotations as a second channel
+
+`annotations.title` gives clients a human-readable label, and the four boolean hints describe behavior: `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`. They are not a substitute for prose, but clients use them for confirmation prompts and retries. A tool named `delete_records` with no `destructiveHint` is a silent hazard; the same tool with `"destructiveHint": true` tells the client to ask first.
+
+## Three real-world edge cases
+
+### 1. Two tools whose descriptions both start with "Manage"
+
+`manage_ticket` and `manage_project` with descriptions that both begin "Manage records in the system" give the model almost nothing to separate them. The tool names differ, but cached prefixes and embedding similarity can blur them. Start each description with a distinct verb and object: "Create, update, or close a support ticket" versus "Archive or rename a project". Distinguish the entity in the first six words.
+
+### 2. Optional parameters with no default or enum
+
+An optional `format` property with the description "Output format" invites the model to pass `"json"`, `"JSON"`, `"markdown"`, or omit it unpredictably. Turn it into an enum with a default (`enum: ["json", "markdown"]`, `default: "json"`). If the set is genuinely open, say what the common values are and what happens when the parameter is omitted. The validator flags optional properties that have no default, enum, or documented intent.
+
+### 3. An output schema that contradicts the description
+
+A description that promises "Returns matching issue numbers, titles, and URLs" while `outputSchema` declares `{ "type": "object", "properties": { "ids": { "type": "array" } } }` teaches the model to expect a different result than it receives. When you add `outputSchema`, describe structured content accurately in both places. The validator requires `outputSchema` to be an object schema, checks its properties, and warns when `outputSchema` uses a non-object root type.
+
+## Validate descriptions with the rest of the schema
+
+Descriptions live inside the tool definition, so run the definition through the [MCP Tool JSON Schema Validator](/tools/mcp-schema-validator/). It flags missing tool descriptions, descriptions under 20 characters, descriptions over 1,024 characters, properties with no description, optional properties lacking defaults, and tools whose names suggest destructive behavior without the matching annotation. Each finding includes a JSON path and a concrete fix.
+
+If your tool descriptions are growing because instructions leak in from other files, check how much context your prompts and rules consume with the [Prompt Bloat Checker](/tools/prompt-bloat-checker/). For large `tools/list` responses, the [JSON Formatter](/tools/json-formatter/) sorts and pretty-prints the definition before you paste it into the validator.
+
+## Frequently asked questions
+
+### How long should an MCP tool description be?
+
+Aim for 1–3 sentences, roughly 20 to 300 characters. State what the tool does, the objects it handles, when to prefer it over similar tools, and what it returns. Descriptions over 1,024 characters consume context on every request and bury the instruction that matters most, while descriptions under 20 characters rarely give the model enough signal to choose the tool.
+
+### What should an MCP tool description include that a name does not?
+
+The name tells the model what the tool is called; the description tells it when to use the tool, what inputs it expects, what it returns, and what it does not do. Mention trigger conditions, notable limits such as page size or supported file types, and the shape of the result so the model can plan the next step.
+
+### Should tool descriptions include examples?
+
+Short examples help most for formatting-sensitive parameters such as dates, repository paths, or filter expressions. Put narrative examples in the tool description only when they clarify when to call it, and put concrete sample values in each property's description or `examples` array. Avoid pasting your whole API documentation into the description.
+
+### How do descriptions affect MCP tool selection when a server has many tools?
+
+With many tools, the model chooses by comparing names and descriptions across the whole list. Descriptions that start with the same verb and never say when one tool is preferred over another are the main cause of wrong-tool calls. Give each tool a distinct action verb, name the resources it operates on, and state boundaries such as read-only, destructive, or external network access.

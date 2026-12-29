@@ -1,0 +1,171 @@
+---
+title: "How to Write Valid Model Context Protocol (MCP) Tool Schemas That LLMs Call Reliably"
+description: "Write MCP tool JSON schemas that Claude, Cursor, and OpenAI-style clients call reliably: naming limits, strict objects, $defs, and validation checks."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["mcp-schema-validator", "json-schema-to-ts", "json-formatter"]
+tags: ["mcp", "json-schema", "claude", "cursor", "tool-calling"]
+howToSteps:
+  - "Start from a single MCP tool object with a snake_case name of 64 characters or fewer and a 1-3 sentence description that states what the tool does and when to call it."
+  - "Declare inputSchema as a JSON Schema 2020-12 object with explicit properties, types, descriptions, and a required list."
+  - "Close the object with additionalProperties: false and move shared shapes into $defs referenced by local $ref pointers."
+  - "Paste the tool definition or an entire tools/list array into the MCP Tool JSON Schema Validator to catch structural errors, typo keywords, and open objects."
+  - "Generate sample arguments from the schema and test your handler with those values before connecting the server to Claude or Cursor."
+faqs:
+  - question: "How do I write a valid MCP tool schema?"
+    answer: "Create an object with name, description, and inputSchema. Set inputSchema.type to object, declare each argument under properties with a type and description, list mandatory keys in required, and add additionalProperties: false. Validate the JSON locally so missing required keys, broken $ref pointers, and typo keywords are caught before an LLM client sees the tool."
+  - question: "Which JSON Schema draft should MCP tool definitions use?"
+    answer: "The Model Context Protocol specification uses JSON Schema Draft 2020-12 for tool inputSchema and outputSchema. Draft 2020-12 replaces tuple-style array items with prefixItems and renames definitions to $defs. Older drafts still work in some clients, but mixing Draft-07 keywords such as dependencies into a 2020-12 schema causes silent validation gaps."
+  - question: "Should MCP inputSchema set additionalProperties to false?"
+    answer: "Yes for almost every tool. Without additionalProperties: false, models occasionally invent plausible-sounding keys and the schema accepts them, so the mistake surfaces as a confusing runtime error in your handler. Closing the object makes the client reject unknown arguments before execution and keeps the tool contract honest."
+  - question: "Why do my MCP tool names fail in Claude or Cursor even though the server starts?"
+    answer: "MCP itself allows any string name, but the upstream model APIs that Claude and Cursor call restrict tool names to letters, digits, underscores, and hyphens with a 64-character maximum. Names containing dots, spaces, slashes, or Unicode characters may work in the server's tools/list response yet fail when the client forwards them to the model."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+MCP tool definitions look small: a name, a description, and an `inputSchema`. The failures they cause are rarely small. A missing `additionalProperties: false`, a `required` key that was never declared, or a `$ref` pointing at a renamed definition all produce the same symptom from the agent's side: the model calls the tool incorrectly, or does not call it at all.
+
+> A valid MCP tool schema pairs a snake_case name and a 1–3 sentence description with an `inputSchema` typed as a JSON Schema object. Declare every parameter with a type and description, list required keys explicitly, set `additionalProperties: false`, and validate locally before shipping so Claude and Cursor call the tool reliably.
+
+<ToolCallout slug="mcp-schema-validator" />
+
+## The MCP tool contract at a glance
+
+The Model Context Protocol defines a tool with three required fields and several optional ones. Clients send the serialized definition to the model provider, so the schema you write is not just documentation—it becomes part of the tool-calling prompt on every turn.
+
+| Field | Required | What clients expect | Common mistake |
+| --- | --- | --- | --- |
+| `name` | Yes | 1–64 characters matching `^[A-Za-z0-9_-]+$` in Claude and OpenAI tool APIs | Dots (`search.docs`), spaces, or names over 64 characters |
+| `title` | No | Short human-readable label, distinct from the machine name | Duplicating the description here |
+| `description` | Yes | 1–3 sentences: what the tool does, when to use it, what it returns | One-word summaries such as "Search" |
+| `inputSchema` | Yes | JSON Schema object with `"type": "object"` | Omitting `type`, or pasting a schema that describes an array |
+| `outputSchema` | No | Object schema for `structuredContent` when the tool returns structured data | Using `type: "string"` because the result is JSON text |
+| `annotations` | No | Hints such as `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint` | Marking a delete tool as read-only, or omitting hints entirely |
+| `_meta` | No | Namespaced metadata that clients may pass through | Putting arbitrary top-level fields next to `name` |
+
+A minimal valid definition for a read-only lookup tool looks like this:
+
+```json
+{
+  "name": "search_issues",
+  "description": "Search open issues in a repository by keyword, label, or assignee. Use when the user asks to find, list, or filter issues. Returns matching issue numbers and titles.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "repository": {
+        "type": "string",
+        "description": "Repository in owner/name format, for example octo-org/roadmap.",
+        "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+      },
+      "query": {
+        "type": "string",
+        "description": "Keywords to match in issue titles and bodies.",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Maximum number of issues to return.",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 10
+      }
+    },
+    "required": ["repository", "query"],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "title": "Search issues",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  }
+}
+```
+
+## Best practices that measurably improve tool calls
+
+### 1. Close every object with `additionalProperties: false`
+
+This is the single highest-leverage change in an MCP schema. When `additionalProperties` is absent, JSON Schema allows any extra key. A model that has seen thousands of API examples may confidently add `"page"`, `"sort"`, or `"owner"` to a request that only defines `limit`. With the object closed, the client rejects the argument set before your handler runs, and the model gets a clear validation error it can correct on the next turn.
+
+### 2. Put a description on every property, not just the root
+
+`inputSchema.description` is optional; property descriptions are what the model reads when deciding which value to supply. A property named `q` with no description could mean a search query, a queue name, or a quantity. A property named `query` with the description "Keywords to match in issue titles and bodies" leaves no ambiguity. Descriptions are also where you explain formats: date strings as ISO 8601, IDs as UUIDs, or paths relative to a workspace root.
+
+### 3. Prefer small enums and defaults over free-form strings
+
+Every string parameter without constraints is a chance for the model to invent a value. When a parameter accepts a known set, encode it as an `enum` and give it a `default` if one option is the common case. A `state` property with `enum: ["open", "closed", "all"]` and `default: "open"` removes guessing and shortens the reasoning the model needs before calling the tool.
+
+### 4. Use `$defs` and local `$ref` pointers instead of repeating shapes
+
+Nested filters and pagination cursors often appear in several tools. Define the shared shape once under `$defs` and reference it with `#/$defs/Filter`. Prefer local pointers over remote URLs: offline MCP clients may not fetch external schemas, and a network failure during schema resolution turns into a tool that never registers.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "filter": { "$ref": "#/$defs/Filter", "description": "Filters applied to the search." }
+  },
+  "$defs": {
+    "Filter": {
+      "type": "object",
+      "properties": {
+        "owner": { "type": "string", "description": "Login of the issue assignee." },
+        "labels": {
+          "type": "array",
+          "description": "Labels that must all be present.",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
+```
+
+### 5. Add annotation hints, especially for state-changing tools
+
+Annotations are hints, not enforcement, but clients use them to decide whether to ask for confirmation. A tool that deletes records without `destructiveHint: true` may be called automatically in an autonomous loop. Conversely, marking a read-only search tool with `readOnlyHint: true` lets clients run it without a confirmation prompt. If the name or description contains a destructive verb such as `delete`, `update`, or `send`, set the hint deliberately.
+
+## Three real-world edge cases
+
+### 1. An array item description that never reaches the model
+
+A schema like `"labels": { "type": "array", "items": { "type": "string" } }` tells the model the elements are strings, but nothing else. Adding `"description"` on the array and on `items` is not redundant: the array description explains what the collection represents, and the item description explains the expected format of each entry. This matters most for arrays of objects, where each nested property needs its own description.
+
+### 2. Draft-07 tuple `items` inside a 2020-12 schema
+
+Older examples use `"items": [{ "type": "string" }, { "type": "number" }]` to describe a tuple. In Draft 2020-12, `items` must be a single schema and positional entries belong in `prefixItems`. A client validating with a 2020-12 validator may reject the definition or silently ignore the tuple constraints. If you must stay on Draft-07, declare `"$schema": "http://json-schema.org/draft-07/schema#"` so the validator switches modes; otherwise migrate to `prefixItems`.
+
+### 3. A `required` list that names properties with different casing
+
+`"required": ["query", "Limit"]` when the property is declared as `limit` is a schema error that many hand-written validators miss. Draft 2020-12 requires every entry in `required` to match a property name exactly, and the validator should flag entries missing from `properties`. The client then needs a value for a key the model cannot see. Validate `required` against the declared property keys after every rename.
+
+## A practical validation workflow
+
+Write the tool definition in a scratch JSON file, then paste it into the [MCP Tool JSON Schema Validator](/tools/mcp-schema-validator/). The tool parses the JSON locally in your browser, reports errors with exact JSON paths such as `$.inputSchema.required`, and generates sample arguments that satisfy the schema. Use those sample arguments to test your handler directly before connecting the server to Claude Desktop, Cursor, or another MCP host.
+
+For a full server, paste the `tools/list` response instead of one object at a time. The validator checks duplicate tool names across the list, gives each tool an independent score, and reports open objects and missing descriptions per tool.
+
+If you also maintain a TypeScript client around the same schemas, [JSON Schema to TypeScript](/tools/json-schema-to-ts/) converts the validated schema into interfaces so the server and client share one contract. To pretty-print or sort larger definitions before review, run them through the [JSON Formatter](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### How do I write a valid MCP tool schema?
+
+Create an object with `name`, `description`, and `inputSchema`. Set `inputSchema.type` to `"object"`, declare every argument under `properties` with a type and description, list mandatory keys in `required`, and add `"additionalProperties": false`. Validate locally so missing required keys, broken `$ref` pointers, and typo keywords are caught before an LLM client sees the tool.
+
+### Which JSON Schema draft should MCP tool definitions use?
+
+The Model Context Protocol specification uses JSON Schema Draft 2020-12 for `inputSchema` and `outputSchema`. Draft 2020-12 replaces tuple-style array `items` with `prefixItems` and renames `definitions` to `$defs`. Older drafts still work in some clients, but mixing Draft-07 keywords such as `dependencies` into a 2020-12 schema causes silent validation gaps.
+
+### Should MCP `inputSchema` set `additionalProperties` to false?
+
+Yes for almost every tool. Without `additionalProperties: false`, models occasionally invent plausible-sounding keys and the schema accepts them, so the mistake surfaces as a confusing runtime error in your handler. Closing the object makes the client reject unknown arguments before execution and keeps the tool contract honest.
+
+### Why do my MCP tool names fail in Claude or Cursor even though the server starts?
+
+MCP itself allows any string name, but the upstream model APIs that Claude and Cursor call restrict tool names to letters, digits, underscores, and hyphens with a 64-character maximum. Names containing dots, spaces, slashes, or Unicode characters may appear in the server's `tools/list` response yet fail when the client forwards them to the model.

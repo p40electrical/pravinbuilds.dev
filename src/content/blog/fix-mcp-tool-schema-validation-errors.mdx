@@ -1,0 +1,102 @@
+---
+title: "Top 5 JSON Schema Mistakes That Break MCP Tool Calling in Claude and Cursor"
+description: "Fix MCP tool schema validation errors fast: undeclared required keys, open objects, broken $ref pointers, invalid patterns, and dropped constraints."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["mcp-schema-validator", "json-formatter", "json-schema-to-ts"]
+tags: ["mcp", "json-schema", "debugging", "claude", "cursor"]
+howToSteps:
+  - "Paste the failing MCP tool definition or the full tools/list response into the MCP Tool JSON Schema Validator."
+  - "Read each finding's JSON path and error code; errors block clients, warnings reduce how often the model calls the tool correctly."
+  - "Fix structural errors first: missing inputSchema.type, undeclared required keys, invalid regex patterns, and unresolved local $ref pointers."
+  - "Close object schemas with additionalProperties: false and add descriptions and annotations where the validator reports warnings."
+  - "Validate again until the score reaches A, then test the generated sample arguments against your handler before reconnecting Claude or Cursor."
+faqs:
+  - question: "Why does Claude say my MCP tool has an invalid schema?"
+    answer: "The most common causes are a missing or non-object inputSchema.type, a required entry that is not declared under properties, an invalid regular expression in pattern, or a $ref pointer that no longer resolves after a rename. Paste the tool definition into a validator that prints the JSON path of each error so you can fix the exact field instead of rewriting the whole schema."
+  - question: "How do I fix an MCP tool schema that validates but the model never calls?"
+    answer: "Structural validity is only half the job. Check for a vague or missing description, properties without descriptions, open objects, and arrays without items. Models choose tools from names, descriptions, and argument descriptions, so make the tool's purpose explicit, describe each parameter's format, and add defaults or enums for optional values."
+  - question: "What does additionalProperties: false change in MCP tool calling?"
+    answer: "It rejects invented argument keys before your handler runs. Without it, a model can add an extra field such as page or sort that your schema silently accepts and your code then ignores or crashes on. Closing the object produces a clear client-side validation error the model can correct on its next attempt."
+  - question: "Can one broken $ref or pattern make an entire MCP server disappear in Cursor?"
+    answer: "Yes in practice. Some clients validate the whole tools/list response and drop or reject the entire list when one definition contains an unresolvable $ref or an invalid schema. Fix errors on every tool, not just the one you are debugging, and check duplicate tool names across the list."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Most MCP tool failures are not model failures. They are schema failures that surface as vague behavior: Claude refuses to call the tool, Cursor lists it but never picks it, or the tool runs with an extra argument your handler never expected. Because MCP hosts forward tool definitions to upstream model APIs, a single structural mistake can take down more than one tool.
+
+> Broken MCP tool calling usually comes from five schema mistakes: undeclared `required` keys, open objects without `additionalProperties: false`, unresolvable `$ref` pointers, invalid or catastrophic `pattern` regexes, and keywords placed under the wrong `type`. A browser-based validator finds each one with its JSON path so you can fix it before reconnecting Claude or Cursor.
+
+<ToolCallout slug="mcp-schema-validator" />
+
+## The five mistakes and how they show up
+
+| # | Mistake | Error code from the validator | What the model or client does | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | `required` lists a key not declared in `properties` | `required-missing-property` (error) | Client rejects the tool or requests a key the model cannot see | Add the key to `properties` or remove it from `required` |
+| 2 | Object schema leaves `additionalProperties` unset | `additional-properties-open` (warning) | Model invents plausible extra keys that pass validation | Add `"additionalProperties": false` |
+| 3 | Local `$ref` points at a renamed or deleted definition | `ref-unresolved` (error) | Definition fails to resolve; some hosts drop the whole tools list | Update the pointer to `#/$defs/NewName` |
+| 4 | `pattern` is invalid ECMA-262 regex or has nested quantifiers | `pattern-invalid` (error), `pattern-redos-risk` (warning) | Validation errors, or a slow request that freezes schema checking | Escape the regex or rewrite `(a+)+`-style repeats |
+| 5 | Type-specific keyword on the wrong type | `object-keyword-mismatch`, `type-keyword-mismatch` (warning) | Constraint never applies, so invalid values reach the handler | Change `type` or move the keyword to the right property |
+
+### 1. `required` keys that do not exist in `properties`
+
+A renamed property is the usual culprit. You rename `limit` to `per_page` in `properties` and forget `required`. JSON Schema says every entry in `required` must be a string, and most validators treat a required name with no matching property as ineffective or invalid. The model never sees a definition for `limit`, so it either omits it or hallucinates a value. The validator checks every `required` entry against the declared keys and points at `$.inputSchema.properties` or `$.inputSchema.required`.
+
+### 2. Open objects
+
+JSON Schema defaults to permissive: an object without `additionalProperties` accepts any extra key. Models are trained on real APIs and love adding `page`, `sort`, or `owner`. Your handler expects none of them. With `additionalProperties: false`, the MCP client rejects the call with a validation message the model can act on. The validator reports `additional-properties-open` on every object schema that declares properties but not the keyword.
+
+### 3. Broken `$ref` pointers after a rename
+
+Moving shapes into `$defs` is good practice until someone renames `$defs/Filter` to `$defs/SearchFilter` and leaves the reference alone. A local pointer like `#/$defs/Filter` must resolve inside the same schema document; remote pointers such as `https://example.com/filter.json` are a warning because offline clients cannot fetch them. Remember JSON Pointer escaping: `/` becomes `~1` and `~` becomes `~0`, so a definition named `a/b` is referenced as `#/$defs/a~1b`.
+
+### 4. Invalid or catastrophic regex patterns
+
+`"pattern": "^[a-z]+$"` is fine. `"pattern": "^[a-z"` is a syntax error, and `"pattern": "^([a-z]+)+$"` can backtrack exponentially on a long non-matching string, which freezes any client or server that tries to validate an argument against it. The validator compiles each `pattern` in a try/catch, reports invalid syntax with the regex engine message, and flags nested quantifiers as a ReDoS risk.
+
+### 5. Keywords on the wrong type
+
+A `minimum` and `maximum` pair on a property declared `"type": "string"` never applies. The same goes for `items` on an object or `properties` on an array. The schema passes validation, but the constraint you thought guarded the handler is dead. This usually happens after copy-pasting a property block and changing the type. The validator detects numeric, string, object, and array keywords that disagree with `type`.
+
+## Three edge cases that are not on the top-five list
+
+### 1. Draft-07 keywords silently mixed into a 2020-12 schema
+
+Schemas copied from older tutorials use `definitions`, `dependencies`, or array-valued `items` for tuples. Under Draft 2020-12 these names are not active keywords, so a validator either warns or ignores them. A `dependencies` object that was supposed to require `billingAddress` when `creditCard` is present does nothing at all. Either migrate to `$defs`, `dependentRequired`, and `prefixItems`, or declare `"$schema": "http://json-schema.org/draft-07/schema#"` at the top of the schema so legacy handling applies.
+
+### 2. Tool name characters that pass MCP but fail the model API
+
+MCP allows any string for `name`. Claude and OpenAI tool APIs require `^[A-Za-z0-9_-]{1,64}$`. A server with `search.docs`, `search docs`, or a 70-character name from a generated namespace may return a clean `tools/list` response and then fail when the client forwards the tool to the model. Keep names lowercase snake_case, under 64 characters, and unique across the server.
+
+### 3. Duplicate tool names in a `tools/list` array
+
+Two tools named `search_issues` from different modules overwrite each other or cause the client to reject one. When you paste a whole `tools/list` array, the validator tracks names across the list and reports the duplicate at the second tool's path, such as `$[4].name`, so you can rename the right entry before shipping.
+
+## How to debug an MCP schema in under a minute
+
+1. Open the [MCP Tool JSON Schema Validator](/tools/mcp-schema-validator/) and paste the failing tool definition, the full `tools/list` array, or a JSON-RPC response with `result.tools`.
+2. Fix errors in order. Every finding shows a JSON path such as `$.inputSchema.properties.filter.$ref`; jump straight to that field in your source file.
+3. Re-run. Warnings are not noise: open objects, missing property descriptions, and missing destructive hints change how reliably the model calls the tool.
+4. Copy the generated sample arguments and run your handler locally with them. If the handler fails on valid sample arguments, the problem is in the handler, not the schema.
+5. Copy the JSON report if you need to share findings with a teammate, or send it to the [JSON Formatter](/tools/json-formatter/) to inspect the raw definition.
+
+If you also need TypeScript types for the corrected schema, use [JSON Schema to TypeScript](/tools/json-schema-to-ts/) to generate interfaces from the same validated JSON.
+
+## Frequently asked questions
+
+### Why does Claude say my MCP tool has an invalid schema?
+
+The most common causes are a missing or non-object `inputSchema.type`, a `required` entry that is not declared under `properties`, an invalid regular expression in `pattern`, or a `$ref` pointer that no longer resolves after a rename. Paste the tool definition into a validator that prints the JSON path of each error so you can fix the exact field instead of rewriting the whole schema.
+
+### How do I fix an MCP tool schema that validates but the model never calls?
+
+Structural validity is only half the job. Check for a vague or missing description, properties without descriptions, open objects, and arrays without `items`. Models choose tools from names, descriptions, and argument descriptions, so make the tool's purpose explicit, describe each parameter's format, and add defaults or enums for optional values.
+
+### What does `additionalProperties: false` change in MCP tool calling?
+
+It rejects invented argument keys before your handler runs. Without it, a model can add an extra field such as `page` or `sort` that your schema silently accepts, and your code then ignores or crashes on. Closing the object produces a clear client-side validation error the model can correct on its next attempt.
+
+### Can one broken `$ref` or pattern make an entire MCP server disappear in Cursor?
+
+Yes in practice. Some clients validate the whole `tools/list` response and drop or reject the entire list when one definition contains an unresolvable `$ref` or an invalid schema. Fix errors on every tool, not just the one you are debugging, and check duplicate tool names across the list.
