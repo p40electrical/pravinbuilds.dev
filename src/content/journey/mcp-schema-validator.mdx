@@ -1,0 +1,42 @@
+---
+title: "MCP Tool JSON Schema Validator"
+description: "Ship log: validating MCP tool definitions and JSON Schema 2020-12 inputSchema locally with exact JSON paths, weighted scores, and generated sample arguments."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["mcp-schema-validator", "json-schema-to-ts", "json-formatter"]
+---
+
+The MCP Tool JSON Schema Validator is live: [MCP Tool JSON Schema Validator](/tools/mcp-schema-validator/).
+
+MCP servers are easy to start and surprisingly easy to misconfigure. A tool definition passes `JSON.parse`, appears in `tools/list`, and still fails in Claude or Cursor because `required` names a key that `properties` does not declare, `additionalProperties` is unset, or `$ref` points at a definition that was renamed two commits ago. This tool checks the MCP tool contract and the JSON Schema 2020-12 body in one pass, entirely inside the browser tab, and shows the exact JSON path and suggested fix for every finding.
+
+## What shipped
+
+- **Four input shapes, one validator.** Accepts a single MCP tool object, a bare `tools/list` array, a `{ "tools": [...] }` wrapper, or a JSON-RPC `result.tools` response. Bare `inputSchema` objects are detected and validated as schema mode, so you can paste either the whole tool or just its arguments schema. Duplicate tool names across a list are reported as errors.
+- **MCP tool contract checks.** Requires `inputSchema` to be an object schema with `"type": "object"`, enforces the 64-character name limit and `[A-Za-z0-9_-]` character set used by Claude and OpenAI tool APIs, flags snake_case aliases such as `input_schema`, checks `outputSchema` and `_meta` types, and validates annotation booleans and `execution.taskSupport`.
+- **Agent reliability warnings on top of structural errors.** Reports missing, short, or overlong tool descriptions; properties with no description; objects without `additionalProperties: false`; open `additionalProperties`; arrays without `items`; destructive-sounding tools that omit `destructiveHint`; and conflicting `readOnlyHint` plus `destructiveHint`.
+- **JSON Schema 2020-12 keyword audit.** Checks `type` arrays, `required` membership and duplicates, `enum` duplicates and type mismatches, `const` and `default` mismatches, constraint types and inverted ranges, invalid or nested-quantifier `pattern` regexes, `$ref` resolution into `$defs` and `definitions` with JSON Pointer escaping, legacy Draft-07 keywords, and typo suggestions for unknown keywords such as `additionProperties`.
+- **Deterministic sample arguments.** Generates an arguments object from required fields, defaults, enums, consts, formats, and resolved local `$ref` pointers so you can exercise the handler without hand-building a payload.
+- **Weighted scoring, sharing, and MCP.** Errors cost 15 points, warnings 6, suggestions 2; the grade drops to C when any error exists. Includes URL-hash sharing, Copy and Clear actions, a chaining handoff to JSON Formatter, and a `remote-and-stdio` MCP adapter (`mcp_schema_validator`) capped at 256 KB.
+
+## One technical lesson: a missing `properties` map changes what "correct" means
+
+The first draft treated `required` entries missing from `properties` as an error unconditionally. That looked right for tool schemas, and it caught renamed keys immediately. Then I tested a Draft-07 tuple schema where `required` appeared without `properties`, and a valid `additionalProperties`-constrained schema from the JSON Schema test suite. Both were flagged as broken even though they were not.
+
+The fix was to separate three cases instead of collapsing them. When `properties` exists, any `required` entry missing from it is a structural error because the declared contract is internally inconsistent. When `properties` is absent and `additionalProperties` is false, a non-empty `required` list makes the schema unsatisfiable, which is also an error. When `properties` is absent but additional keys are allowed, the schema is valid and the real problem is discoverability, so it becomes a warning telling the author to declare those keys with types and descriptions.
+
+That distinction also shaped the JSON Pointer resolver. `$ref` values like `#/$defs/a~1b` need `~1` decoded to `/` and `~0` to `~`, in that order, and malformed percent-encoding should fail gracefully instead of throwing inside validation. Keeping those helpers pure made the ReDoS pattern check and the sample generator reuse the same resolution logic.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest unit tests covering valid, empty, malformed, legacy-draft, Unicode, oversized, and deep-schema inputs plus the MCP adapter boundary tests, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke checks at desktop and 375px mobile widths in light and dark themes.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guides:
+
+- [How to Write Valid Model Context Protocol (MCP) Tool Schemas That LLMs Call Reliably](/blog/mcp-tool-json-schema-best-practices/)
+- [Top 5 JSON Schema Mistakes That Break MCP Tool Calling in Claude and Cursor](/blog/fix-mcp-tool-schema-validation-errors/)
+- [Designing Self-Documenting MCP Tool Descriptions for Higher Agent Accuracy](/blog/write-better-mcp-tool-descriptions/)
