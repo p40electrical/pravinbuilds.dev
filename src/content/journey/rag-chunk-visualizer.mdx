@@ -1,0 +1,42 @@
+---
+title: "RAG Chunk Visualizer: Token Windows, Overlap Math, and Boundary Flags"
+description: "Build log for the RAG Chunk Visualizer: three chunking strategies, overlap duplication math, boundary flags, JSON/JSONL export, and an MCP adapter."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["rag-chunk-visualizer", "prompt-bloat-checker", "json-formatter"]
+---
+
+The RAG Chunk Visualizer is live: [RAG Chunk Visualizer](/tools/rag-chunk-visualizer/).
+
+Most chunking advice stops at "split by tokens with some overlap". When a retrieval answer goes wrong, the question is narrower: which exact tokens landed in which chunk, what got repeated, and what did the cut break? This tool shows the chunk map, lets you click any chunk to see its overlap prefix and suffix highlighted, and reports the warnings that matter for technical documents.
+
+## What shipped
+
+- **Three deterministic strategies in `logic.ts`.** Fixed token windows with exact overlap, sentence-aware packing that snaps to sentence and paragraph edges and carries whole sentences as overlap, and Markdown-heading chunking that respects heading hierarchy, ignores headings inside fenced code blocks, and can prepend the heading path to `indexText`.
+- **A transparent local tokenizer.** `local-heuristic-v1` counts words, splits long words into roughly four-character subword pieces and long digit runs into three-digit groups, counts CJK characters individually, and counts punctuation. It is deterministic and needs no network or model, and the UI states clearly that final sizing should be confirmed with the embedding model's own tokenizer.
+- **Boundary diagnostics.** Every chunk carries half-open token and character ranges plus flags for starts or ends mid-sentence, starts or ends mid-word, cuts code block, cuts table, and short tail chunk. The warnings panel turns those into plain-language advice, including high overlap, zero overlap, requested overlap that never applied, missing Markdown headings, oversized sentences, unclosed fences, and short tails.
+- **Honest cost math.** Stats report duplicate token share, the embedding multiplier over raw document tokens, raw versus indexed tokens when heading prefixes are enabled, coverage, min/max/average chunk size, and clean-boundary percentage. Every displayed number is computed from the token stream rather than estimated from word counts.
+- **Chunk inspector and report.** The output panel renders JSON or newline-delimited JSONL with the options, stats, warnings, and full chunk records, so the same payload can feed an ingestion script or a PR comment. URL-hash sharing keeps the document text and settings in the fragment, and Clear resets everything.
+- **MCP adapter.** `rag_chunk_visualizer` exposes the same chunker as `remote-and-stdio` with a 128 KB input cap, bounded integer and enum validation, field-tagged errors, and summary stats alongside the structured chunks. The adapter is isolated from the browser bundle.
+
+## The lesson: requested overlap is not the same as applied overlap
+
+The first version treated `overlapTokens` as a guarantee. Fixed windows honor it exactly, so every chunk reported the requested overlap and the math looked right. Then the sentence and Markdown strategies were wired in and the numbers diverged.
+
+In sentence mode, overlap is carried as whole sentences. If the previous sentence is longer than the overlap budget, nothing can move into the next chunk without exceeding the budget or cutting a sentence. In the 37-token refund example shipped in the [boundary hallucination guide](/blog/bad-chunk-boundaries-rag-hallucinations-fix/), sentence strategy with a 6-token overlap request produces two clean chunks and zero duplicated tokens, because the previous sentence is 15 tokens. In Markdown mode, sections are independent by design, so overlap never crosses a heading boundary; a section that fits in one chunk has nothing to overlap with.
+
+The tempting shortcut was to force synthetic overlap by slicing token windows even in sentence mode. That would have brought back mid-sentence cuts and mid-word starts, defeating the strategy. The fix was to measure actual overlap from the finished token ranges and warn when requested overlap produced none, naming which strategy behavior caused it:
+
+- `duplicateTokens` is now computed from the `overlapPrevTokens` of the final ranges, not derived from the requested option.
+- An info warning explains when overlap was requested but not applied, with a strategy-specific reason.
+- Without that check, a user could raise overlap to 40 tokens in Markdown mode and see zero change in the chunk map with no explanation.
+
+A second, smaller bug came from Markdown fences. An opening ```` ``` ```` fence could be "closed" by a `~~~` line because the scanner only tracked whether a line was a fence marker, not which marker opened it. The parser now tracks the opening marker character, and also keeps heading detection disabled inside an unclosed fence so a missing closing line cannot turn shell comments into fake sections.
+
+## Verification
+
+Checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests (valid, empty, oversized, malformed options, exact overlap math, sentence overlap budget, Markdown hierarchy and fences, Unicode surrogate pairs, sample document, a 15,000-token payload, JSON and JSONL formatting), `pnpm build`, `pnpm test:seo`, the indexing cadence gate, and filtered Playwright smoke tests for `/tools/rag-chunk-visualizer/`.
+
+## Progress
+
+Build log for the RAG Chunk Visualizer. Companion guides shipped with it: [Best RAG Chunk Size and Overlap for Technical Documentation](/blog/rag-chunk-size-overlap-technical-documentation/), [Fixed vs Semantic vs Markdown-Header Chunking for Vector Search](/blog/fixed-vs-semantic-vs-markdown-chunking-vector-search/), and [Why Bad Chunk Boundaries Cause LLM Hallucinations in RAG Pipelines](/blog/bad-chunk-boundaries-rag-hallucinations-fix/).

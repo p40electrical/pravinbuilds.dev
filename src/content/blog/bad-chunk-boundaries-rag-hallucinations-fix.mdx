@@ -1,0 +1,87 @@
+---
+title: "Why Bad Chunk Boundaries Cause LLM Hallucinations in RAG Pipelines"
+description: "See how a single chunk boundary splits 'Do not' from 'close the account' in RAG, why overlap alone can miss or mangle it, and the fixes that work."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["rag-chunk-visualizer", "prompt-bloat-checker", "json-formatter"]
+tags: ["rag", "hallucinations", "chunking", "retrieval", "embeddings"]
+howToSteps:
+  - "Paste the source document into the chunk visualizer and pick the token size your index uses."
+  - "Scan the boundary flags for mid-sentence cuts, mid-word cuts, split code blocks, split tables, and short tails."
+  - "Open the chunk that starts or ends next to a negation, condition, or numbered step and read it in isolation."
+  - "Compare sentence-aware packing and a small overlap against the fixed window that broke the rule."
+  - "Reindex only chunks whose boundaries changed and keep the token ranges in your metadata so retrieval failures can be traced."
+faqs:
+  - question: "Can bad chunking really cause hallucinations in RAG?"
+    answer: "Chunking does not make a model invent facts out of nothing, but a boundary that strands half a rule removes the evidence the model needs. A chunk that says 'close the account before the refund posts' while 'Do not' sits at the end of the previous chunk is a confident, wrong instruction drawn from real text. The model completes the pattern with what it was given."
+  - question: "Is increasing overlap always the fix for bad chunk boundaries?"
+    answer: "No. More overlap can restore the missing words across a cut, but a large overlap raises duplicate embeddings and can still start inside a long word or split a code block or table. It also does nothing for a boundary at the edge of a Markdown heading section. Structural fixes and sentence-aware chunking often solve the problem with fewer vectors than a large overlap."
+  - question: "Why did my chunk start in the middle of a word?"
+    answer: "A fixed token window begins at a token index, and long words can be split into multiple subword tokens. If the overlap count lands on a subword boundary, the next chunk starts with a word fragment. The visualizer flags this as 'starts mid-word'. Sentence strategy avoids it because chunks and overlap start at sentence edges."
+  - question: "Should I retrieve neighboring chunks around a hit?"
+    answer: "Retrieving the previous and next chunk alongside a hit is a practical guard, and Pinecone's chunking guide recommends it as chunk expansion. It restores context for a boundary cut without storing more vectors, though it costs context window tokens at query time. Pair it with clean chunk metadata, including token ranges and heading paths, so the expansion is easy to implement and debug."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Bad chunk boundaries cause RAG hallucinations when a cut separates a condition, negation, or step from the words it governs, so the retrieved chunk reads as a complete but opposite instruction. In the example below, a fixed 29-token window strands "Do not" at the end of chunk one and retrieves "close the account before the refund posts" on its own. Fix it by inspecting boundary flags, snapping to sentence or heading edges, and using overlap only as targeted insurance.
+
+<ToolCallout slug="rag-chunk-visualizer" />
+
+## A concrete boundary-cut instruction
+
+Take one 37-token refund policy, pasted into the [RAG Chunk Visualizer](/tools/rag-chunk-visualizer/) with strategy Fixed, chunk size 29, and overlap 0:
+
+```text
+Refunds are available within 30 days of purchase. To request a refund, open Billing > Invoices and click Request refund. Do not close the account before the refund posts.
+```
+
+Here is what the fixed window produces:
+
+| Chunk | Tokens | Text | Boundary flags |
+| --- | --- | --- | --- |
+| 1 | 29 | `Refunds are available within 30 days of purchase. To request a refund, open Billing > Invoices and click Request refund. Do not ` | ends mid-sentence |
+| 2 | 8 | `close the account before the refund posts.` | starts mid-sentence, short tail |
+
+Chunk 2 looks like a self-contained sentence. It reads naturally, it is short enough to score sharply in vector search, and it tells the reader the exact opposite of the policy. The word "Do not" is 29 tokens into the source and stranded at the end of chunk 1. A query like "What do I need to do to my account before a refund posts?" can pull chunk 2 without chunk 1, and a model answering from that chunk has no signal that a negation existed.
+
+The same cut also shreds the support instruction: chunk 1 ends with "click" and chunk 2 starts with "Request refund." If the retriever returns only chunk 1 for a how-to question, the user sees a button label with no verb.
+
+## What each fix does to the same sentence
+
+Re-running the same 37-token policy in the visualizer gives a clear comparison. Every value below is measured by the tool.
+
+| Setting | Chunk 2 text | Negation preserved? | Duplicate tokens | Clean cuts | Boundary flags |
+| --- | --- | --- | --- | --- | --- |
+| Fixed 29 / 0 | `close the account before the refund posts.` | No | 0.0% | 0% | starts mid-sentence, short tail |
+| Fixed 29 / 6 | `click Request refund. Do not close the account before the refund posts.` | Yes | 14.0% | 0% | starts mid-sentence |
+| Fixed 29 / 8 | `ices and click Request refund. Do not close the account before the refund posts.` | Yes | 17.8% | 0% | starts mid-sentence, starts mid-word |
+| Sentence 29 / 6 | `Do not close the account before the refund posts.` | Yes | 0.0% | 100% | none |
+| Fixed 27 / 0 | `Do not close the account before the refund posts.` | Yes | 0.0% | 100% | none |
+
+Three lessons hide in that table.
+
+**Overlap works, but its size matters.** Six tokens of overlap (about 21% of a 29-token window) pulls "click Request refund. Do not" into chunk 2, restoring the prohibition. Eight tokens also restores it, but now the chunk starts with `ices`, the second half of "Invoices" split into subword tokens. That chunk is flagged `starts mid-word`. A fixed overlap count has no idea where words begin.
+
+**Sentence mode fixes the example without overlap.** Phrasing the window as 29 tokens with 6 overlap and choosing Sentence strategy returns the two whole sentences with a 100% clean-boundary score. It does not use the 6 overlap tokens at all, because carrying the previous 15-token sentence would already exceed the budget and the boundary is already clean. The visualizer reports this with a "requested overlap, no tokens shared" info message instead of pretending overlap happened. That is a feature: overlap is unnecessary when boundaries are clean.
+
+**Lowering chunk size to 27 also works, by luck.** The cut lands on the sentence break before "Do not". It works for this document and breaks on the next edit that adds or removes a word. Sentence strategy makes that boundary reliable.
+
+## Why overlap is not a blanket fix
+
+Overlap reduces the chance that a boundary cuts a fact, but it does not make boundaries smart. Four failure modes survive a naive overlap setting:
+
+1. **Subword cuts.** Fixed overlap counts tokens, and a long identifier, URL, or word can be split into subword tokens. Starting an overlap on one of those pieces produces a chunk that begins mid-word, as `ices` does above.
+2. **Structural cuts.** A window can still split a fenced code block or a Markdown table. A table split across chunks loses its header row, so rows in the second chunk have no column labels. The visualizer flags both `cuts code block` and `cuts table` and warns when they happen.
+3. **Heading-section boundaries.** Markdown strategy chunks each heading section independently, so overlap never crosses a heading. If two adjacent sections belong together, overlap will not bridge them; you need to adjust the heading structure or use sentence or fixed strategy for that file.
+4. **Cost without benefit.** Each overlapping token is embedded twice. On the sample handbook in the [chunk size and overlap guide](/blog/rag-chunk-size-overlap-technical-documentation/), a 256-token window with 200 overlap turns a 678-token document into 2,278 indexed tokens, a 3.36× multiplier, while every boundary still ends mid-sentence.
+
+## A boundary-hardening checklist for RAG
+
+1. **Check boundaries before indexing.** Run representative documents through the visualizer with your production chunk size and overlap. Sort the warnings by severity: split code blocks and tables first, then mid-sentence cuts, then short tails.
+2. **Protect negations and conditions.** If a policy sentence carries "not", "unless", "before", "after", or "except", a boundary must not separate it from its clause. Sentence-aware chunking is the cheapest guarantee; if you keep fixed windows, size overlap to carry at least one full sentence.
+3. **Make structure the first splitter.** Split Markdown by headings, keep code fences and tables intact, and only chunk with token windows inside oversized blocks.
+4. **Add context instead of only duplicating text.** Prefixing the heading path, or generating chunk-specific context as described in [Anthropic's contextual retrieval](https://www.anthropic.com/news/contextual-retrieval), gives a chunk information it is missing rather than repeating what it already has.
+5. **Expand at retrieval time.** [Pinecone's chunking guide](https://www.pinecone.io/learn/chunking-strategies/) suggests post-processing retrieved chunks by pulling in neighbors within a window. This covers a stranded sentence without paying for overlap vectors on every chunk.
+6. **Store provenance in each vector's metadata.** Keep the chunk index, token range, character range, heading path, and document checksum. When an answer looks wrong, you can find the exact chunk and see whether its boundary was the cause. The visualizer exports those fields as JSON or one chunk per line in JSONL.
+
+To reproduce every number on this page, load the refund text into the [RAG Chunk Visualizer](/tools/rag-chunk-visualizer/) and step through those settings. For the bigger picture on choosing window sizes, read the [chunk size and overlap guide](/blog/rag-chunk-size-overlap-technical-documentation/), and for a side-by-side strategy decision matrix see [fixed vs semantic vs Markdown-header chunking](/blog/fixed-vs-semantic-vs-markdown-chunking-vector-search/).

@@ -1,0 +1,82 @@
+---
+title: "Fixed vs Semantic vs Markdown-Header Chunking for Vector Search"
+description: "Compare fixed, sentence-aware, Markdown-header, and semantic chunking for RAG: boundaries, overlap cost, failure modes, and a decision matrix."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["rag-chunk-visualizer", "prompt-bloat-checker", "json-formatter"]
+tags: ["rag", "chunking", "semantic-chunking", "markdown", "vector-search"]
+howToSteps:
+  - "Check whether your documents have reliable Markdown headings, tables, and fenced code blocks."
+  - "Run fixed 256-token windows with about 15% overlap as a baseline and note the warning flags."
+  - "Switch to sentence-aware packing when mid-sentence cuts dominate and you want clean edges without an embedding pass."
+  - "Switch to Markdown-heading sections when headings map to topics and sections are short enough to fit one or two chunks."
+  - "Reserve embedding-based semantic chunking for unstructured prose where headings and sentence edges are not enough."
+faqs:
+  - question: "Is sentence-aware chunking the same thing as semantic chunking?"
+    answer: "No. Semantic chunking, as described in Pinecone's chunking guide, embeds groups of sentences and splits where semantic distance jumps between topics. Sentence-aware packing is a rule-based method that packs complete sentences up to a token budget. It produces clean linguistic boundaries without calling an embedding model during ingest, but it does not detect topic shifts."
+  - question: "When is Markdown-header chunking better than fixed-size chunking?"
+    answer: "When the document uses descriptive headings and most sections fit within your embedding window. Heading sections keep a topic together, prevent overlap across unrelated sections, and let you prepend the heading path to each chunk. Fixed windows are better when headings are missing, inconsistent, or followed by a single huge section that must still be split."
+  - question: "Why did Markdown chunking report zero overlap when I asked for 40 tokens?"
+    answer: "Markdown strategy treats each heading section as an independent group so chunks never repeat content across a heading boundary. If every section fits in one chunk, there are no within-section windows to overlap, so duplicate tokens are zero. The visualizer reports this rather than hiding it."
+  - question: "Does semantic chunking eliminate bad boundaries?"
+    answer: "No. Semantic chunking changes where boundaries fall, but an embedding-based split can still separate a heading from its table, break a code block, or exceed an embedding model's token limit. It also adds an embedding pass and makes output harder to reproduce. Validate the resulting chunks against structural rules regardless of the strategy."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Use fixed-size token windows as the baseline, sentence-aware packing when you want clean boundaries without extra model calls, and Markdown-header chunking when documents have reliable headings. Embedding-based semantic chunking is worth its extra ingest cost only for unstructured prose where neither structure nor sentence edges capture topics. The right choice is the one whose failure mode you can inspect and fix before indexing.
+
+<ToolCallout slug="rag-chunk-visualizer" />
+
+## What each strategy actually does
+
+| Strategy | Boundary decision | Overlap behavior | Needs embedding model at ingest? | Typical failure mode |
+| --- | --- | --- | --- | --- |
+| Fixed token window | Every `chunkSize - overlap` tokens | Exact token overlap | No | Cuts sentences, code blocks, and tables mid-structure |
+| Sentence-aware packing | End of sentence, paragraph, list item, or block | Whole sentences up to the overlap budget | No | Oversized single sentences fall back to fixed splits; effective overlap can be zero |
+| Markdown-header sections | Start of each heading section, then fixed windows inside a section | None across heading sections; fixed overlap inside long sections | No | Heading-free docs fall back to fixed windows; heading prefixes add indexed tokens |
+| Semantic chunking | Embedding distance between sentence groups | Usually none; adjacent groups can be retrieved together | Yes | Extra ingest cost, non-deterministic cuts, still needs structural guards |
+
+The semantic row follows [Pinecone's description](https://www.pinecone.io/learn/chunking-strategies/) of semantic chunking: embed sentence groups, compare semantic distance between neighboring groups, and cut at topic shifts. The RAG Chunk Visualizer implements the first three row-by-row because they are deterministic and need no model call. It does not pretend to simulate semantic chunking.
+
+## Decision matrix
+
+| If your corpus looks like this | Start with | Why |
+| --- | --- | --- |
+| Consistent Markdown docs with descriptive H2/H3 headings and sections under 500 tokens | Markdown headings | Boundaries follow the author's structure; heading prefixes restore context cheaply |
+| Runbooks, policies, or prose with paragraphs but few headings | Sentence-aware | Clean sentence and paragraph edges; overlap carries whole sentences |
+| Mixed exports, logs, transcripts, or docs with unreliable headings | Fixed 256 tokens + 10–15% overlap | Predictable sizing; inspect warnings for the specific structural damage |
+| Huge Markdown sections (thousands of tokens under one heading) | Markdown headings or sentence-aware, with overlap inside sections | Section mode alone produces many windows under the same heading; overlap inside the section protects cuts |
+| Unstructured essays where topic shifts ignore sentence edges | Semantic chunking, then structural review | Embedding distance can find topic boundaries that rules miss |
+| Code, tables, and API schemas mixed with prose | Structure-first splitting, then chunk each block | No token window should cut a fence or table if you can split on document structure first |
+
+## Measured comparison on one technical handbook
+
+Here is the same 678-token, 2,699-character Markdown handbook used in the [chunk size and overlap guide](/blog/rag-chunk-size-overlap-technical-documentation/) (load it with **Load Example** in the visualizer). Each run uses a 256-token target and 40-token overlap request. Counts come from the local heuristic tokenizer.
+
+| Strategy | Chunks | Avg tokens | Duplicate tokens | Clean cuts | Indexed tokens | Warnings |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fixed | 3 | 252.7 | 10.6% | 50% | 758 | mid-sentence cuts, code block cut |
+| Sentence-aware | 4 | 198.0 | 14.4% | 100% | 792 | code block cut |
+| Markdown headings | 7 | 96.9 | 0.0% | 100% | 781 | requested overlap not used across sections |
+
+The Markdown run is the most interesting. It creates seven chunks, all with clean edges and no duplicated text, because the sample has seven headings and every section fits in one chunk at that target size. The raw chunk tokens total exactly 678, but heading prefixes raise indexed tokens to 781, about 15% more embedded tokens. That is the real trade: you pay a small prefix on every chunk to give each chunk its section context, and you stop paying for overlap across sections. [Anthropic's contextual retrieval](https://www.anthropic.com/news/contextual-retrieval) explores the heavier version of this idea, generating a chunk-specific context with the full document before embedding.
+
+The sentence-aware run keeps every edge clean, but the sample's fenced shell block lands close enough to a budget boundary that a cut still splits it. Clean sentence edges do not protect code blocks or tables. That is why the visualizer reports boundary flags separately from the clean-cut percentage: a chunk can end on a period and still slice a command in half.
+
+## When headings help and when they hurt
+
+Markdown-header chunking is strong when three conditions hold:
+
+1. **Headings describe topics.** A heading like `Reindexing runbook` tells the embedding model what follows. `Notes` or `More` does not.
+2. **Sections fit the window.** If most sections are under the target size, each chunk maps to one topic. If a single section is thousands of tokens, you get several windows under the same heading, and overlap inside that section becomes relevant.
+3. **Chunking follows heading hierarchy, not raw lines.** Headings inside fenced code blocks are code comments, not document structure. In Markdown, a shell comment `# restart service` inside a `bash` fence must not start a new section. The visualizer tracks fence state and ignores headings inside fences; it also flags an unclosed fence so a broken document does not silently shred the outline.
+
+Heading prefixes are not free. If a document has deep nesting, a prefix can add dozens of tokens to every chunk. Compare raw chunk tokens with indexed tokens before enabling prefixes globally, and skip prefixes on documents where headings are not descriptive.
+
+## Where fixed windows still win
+
+Fixed windows remain the default for two good reasons. They are **predictable**: every chunk is at most the configured token budget, which matters when your embedding model or downstream context window has a hard limit. And they are **easy to test**: changing size or overlap gives a clear, reproducible change in chunk count and duplication.
+
+Pinecone's guide also recommends starting with fixed-size chunking and iterating only when it proves insufficient. The key is to inspect what fixed slicing breaks rather than assuming overlap repaired it. The [boundary hallucination walkthrough](/blog/bad-chunk-boundaries-rag-hallucinations-fix/) shows a concrete sentence where a fixed cut separates "Do not" from "close the account," turning a prohibition into an instruction in the retrieved chunk.
+
+If you want to compare strategies on your own docs, open the [RAG Chunk Visualizer](/tools/rag-chunk-visualizer/), load the example, switch between Fixed, Sentence, and Markdown, and read the warnings and indexed-token counts. For related tooling, browse the [AI tools category](/tools/category/ai/).

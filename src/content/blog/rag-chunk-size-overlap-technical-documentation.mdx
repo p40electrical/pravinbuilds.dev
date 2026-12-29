@@ -1,0 +1,102 @@
+---
+title: "Best RAG Chunk Size and Overlap for Technical Documentation"
+description: "Choose RAG chunk size and overlap for technical docs with measured 128, 256, and 512-token runs, overlap duplication math, and boundary fixes."
+pubDate: 2026-12-29
+author: kabir-nair
+relatedTools: ["rag-chunk-visualizer", "prompt-bloat-checker", "llm-image-token-calculator"]
+tags: ["rag", "chunking", "embeddings", "vector-search", "technical-documentation"]
+howToSteps:
+  - "Measure the document in tokens with the tokenizer or heuristic your pipeline uses, not by word count."
+  - "Start with 256-token chunks and an overlap between 10 and 20 percent of the window (about 26 to 51 tokens)."
+  - "Inspect where boundaries land: keep fenced code blocks, tables, and numbered runbook steps whole."
+  - "Compare 128, 256, and 512-token windows on the same document and watch duplicate tokens, clean boundaries, and short tails."
+  - "Tune overlap only after boundaries are clean; raise it when a split fact appears in neither neighboring retrieval, not by default."
+faqs:
+  - question: "What is the best chunk size and overlap for technical documentation in RAG?"
+    answer: "Start at 256 tokens with 10 to 20 percent overlap (about 26 to 51 tokens) for runbooks, API references, and guides. Use 128-token windows for short FAQ or config entries and 512 tokens for long architecture prose. The right value depends on your documents and embedding model, so test a small range on a representative sample and inspect where cuts land."
+  - question: "Is 10 percent or 20 percent overlap enough for RAG chunking?"
+    answer: "Ten to twenty percent covers a sentence or two around most boundaries. Below 10 percent, a split condition often falls outside both chunks; above 30 to 40 percent, duplicate embeddings climb quickly. The correct amount depends on sentence length: carry at least one typical sentence if a single cut can flip the meaning of a rule."
+  - question: "Should RAG chunk size be measured in tokens or characters?"
+    answer: "Tokens. Embedding models and context windows are limited in tokens, and the ratio of characters or words to tokens shifts with code, tables, numbers, and non-Latin scripts. A character splitter set to 1,000 characters can land above or below your embedding limit depending on the document."
+  - question: "Why does the same overlap percentage cost more tokens on some documents?"
+    answer: "Duplicate tokens are counted at every boundary, so a document that produces more chunks pays overlap more times. Short tail chunks and heading prefixes also add indexed tokens without adding new information. Measure total embedded tokens, not just overlap divided by chunk size."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Start with 256-token chunks and 10 to 20 percent overlap (about 26 to 51 tokens) for most technical documentation. Keep fenced code blocks, tables, and numbered steps whole, then test 128, 256, and 512-token windows on a real sample before committing to an index. Overlap is insurance for facts that straddle a cut, not a substitute for clean boundaries.
+
+Those defaults are a starting point, not a universal law. [Pinecone's chunking guide](https://www.pinecone.io/learn/chunking-strategies/) recommends starting with fixed-size chunks and testing a range such as 128, 256, 512, and 1024 tokens against representative queries, because chunk quality depends on the embedding model, the document type, and how the retrieved text is used.
+
+<ToolCallout slug="rag-chunk-visualizer" />
+
+## Why token windows beat word or character counts
+
+Chunk size must be measured in tokens because that is what the embedding model sees. Word counts undercount code, JSON, tables, and non-Latin text. Character counts drift with formatting. The token count is also what your overlap budget is denominated in when you size a window.
+
+The catch is that "token" means different things to different tools. Our [RAG Chunk Visualizer](/tools/rag-chunk-visualizer/) uses a deterministic local heuristic: each word is one token, long words split into roughly four-character subword pieces, long digit runs split into three-digit groups, each CJK character is one token, and punctuation is counted. That tracks vendor BPE tokenizers closely on plain English prose and intentionally exposes the places where they differ, such as identifiers and code. Use the numbers here to compare settings, then confirm the final window against your embedding model's tokenizer.
+
+## Starting ranges by document type
+
+| Document type | Starting chunk size | Overlap range | Boundary rule to protect |
+| --- | --- | --- | --- |
+| FAQ entries, config keys, short API fields | 128 tokens | 12–26 tokens (10–20%) | Keep one question or field definition per chunk |
+| Runbooks, how-to guides, README sections | 256 tokens | 26–51 tokens (10–20%) | Never split numbered steps or fenced commands |
+| Architecture docs, long-form prose | 512 tokens | 51–102 tokens (10–20%) | Prefer paragraph and heading edges over fixed windows |
+| Code-heavy reference pages | 256–512 tokens | 10–15% | Keep whole functions or code blocks in one chunk |
+| Markdown with reliable headings | Section-sized, split further if long | 0% across headings, 10–20% inside long sections | Repeat the heading path in the indexed text |
+
+The overlap percentages are ranges, not targets to hit exactly. Sentence-aware chunking snaps overlap to whole sentences, so the effective overlap can be lower than the request. Markdown-section chunking does not overlap across headings at all.
+
+## Measured example: one 678-token handbook, seven settings
+
+To make the trade-offs concrete, here is the same 2,699-character Markdown handbook (the sample loaded by the visualizer's **Load Example** button) run through several settings. The document contains prose, a bullet list, a numbered runbook, a fenced shell block, a table, and Japanese and French text. Every number below is reproduced by the tool with the local heuristic tokenizer, so you can check any row yourself.
+
+| Strategy | Size / overlap | Chunks | Avg tokens | Duplicate tokens | Clean cuts | Main warnings |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fixed | 128 / 20 | 7 | 114.0 | 15.0% | 17% | mid-sentence cuts, code block cut, table cut |
+| Fixed | 256 / 40 | 3 | 252.7 | 10.6% | 50% | mid-sentence cuts, code block cut |
+| Fixed | 512 / 80 | 2 | 379.0 | 10.6% | 0% | mid-sentence cuts, code block cut |
+| Sentence | 256 / 40 | 4 | 198.0 | 14.4% | 100% | code block cut |
+| Markdown | 256 / 40 | 7 | 96.9 | 0.0% | 100% | requested overlap not used across sections |
+| Fixed | 256 / 128 | 5 | 238.0 | 43.0% | 0% | high overlap, mid-sentence cuts, code block cut |
+| Fixed | 256 / 200 | 9 | 253.1 | 70.2% | 0% | high overlap, mid-sentence cuts, code block cut, table cut |
+
+Three things stand out.
+
+First, **bigger windows are not automatically cleaner**. The 512-token window produced two chunks and a 0% clean-boundary score because its single cut happened to land mid-sentence. The 256-token window made three chunks with half its cuts clean. Clean-boundary percentage measures where cuts land, not how large the chunks are.
+
+Second, **overlap percentage is not the same as duplicate-token percentage**. At 256 / 128 the request is 50% overlap, but the measured duplicate share is 43% because the final chunk is a short tail and the repeated tokens are counted against all chunk tokens. At 256 / 200 (78% overlap) duplicate tokens reach 70.2% and the embedding multiplier is 3.36: the index embeds 2,278 tokens for a 678-token document. That is real storage and embedding cost for a marginal chance of rescuing a cut fact.
+
+Third, **overlap is cheap when the document is long and expensive when chunks are short**. With only 678 tokens, 256/40 adds 80 duplicate tokens (two boundaries × 40 tokens), which is 10.6% of chunk tokens and lifts embedded tokens from 678 to 758, a 1.12× multiplier. The same 40-token overlap on a 10,000-token runbook adds roughly 1,600 duplicate tokens.
+
+## How to compute the real cost of overlap
+
+For a pure fixed-window run with no heading prefixes, the arithmetic is explicit:
+
+```text
+step              = chunkSize - overlap
+chunk count       ≈ ceil(totalTokens / step)   (before the tail clamp)
+duplicate tokens  = overlap × (chunkCount - 1)
+embedded tokens   = raw tokens + duplicate tokens (+ heading prefix tokens)
+multiplier        = embedded tokens / raw tokens
+```
+
+This is why doubling overlap from 10% to 20% does more than add 10 percentage points. The window steps forward more slowly, creating more chunks, each of which repeats the overlap. At the extreme, chunkSize = 256 with 200 overlap gives a 56-token step and 3.36× embedded tokens on our sample.
+
+Overlap also interacts with token boundaries. Subword splitting means a fixed overlap can start in the middle of a long word: the boundary flags in the chunk inspector call this out as `starts mid-word` or `ends mid-word`. Sentence strategy avoids that by carrying whole sentences instead of a raw token count. The [fixed vs semantic vs Markdown chunking comparison](/blog/fixed-vs-semantic-vs-markdown-chunking-vector-search/) covers when each mode is worth its trade-offs.
+
+## Add heading paths only when they earn their tokens
+
+Markdown strategy can prepend the current heading path, such as `Acme Retrieval Gateway Operations Handbook > Reindexing runbook`, to each chunk's `indexText`. That gives the embedding model section context without changing the raw chunk text. The cost appears in indexed tokens: on the sample, raw chunk tokens total 678, but heading prefixes push indexed tokens to 781, a 1.15× multiplier. That extra cost is paid on every chunk in the index.
+
+For docs with clear heading hierarchies, that trade is usually better than a large overlap, because the prefix adds context that is missing rather than duplicating text that is already present. [Anthropic's contextual retrieval](https://www.anthropic.com/news/contextual-retrieval) makes the same argument in a more expensive form: generate a chunk-specific context summary using the full document, then embed the summary with the chunk. Heading prefixes are a deterministic, free approximation when your headings are descriptive.
+
+## A practical tuning loop
+
+1. **Pick a representative sample** of 5–10 documents from the collection: one runbook, one API reference, one prose doc, and any doc with tables or code.
+2. **Test three window sizes** (for example 128, 256, and 512) at roughly 10–15% overlap. Record chunk count, average tokens, duplicate percent, and clean-boundary percent.
+3. **Read the warnings before the averages.** A cut code block or table usually hurts retrieval more than a mid-sentence cut in prose. Fix those by shortening the section, changing strategy, or splitting the structure-aware piece out first.
+4. **Only then tune overlap** up or down. If a rule that straddles a cut matters, grow overlap enough to include its full sentence. If duplicate tokens exceed roughly 25–30% of embedded tokens, reduce overlap or move to sentence chunking.
+5. **Check the tail.** A final chunk with fewer than 20% of the target tokens (the tool flags short tails under that threshold) often retrieves weakly. A small size adjustment can absorb it into the previous window or give it enough content to stand alone.
+
+If your question is specifically why a lost negation or half a step can turn into a confident wrong answer, read [why bad chunk boundaries cause hallucinations](/blog/bad-chunk-boundaries-rag-hallucinations-fix/). If you also want to check how much of your embedding budget is going to redundant text before you index, the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) and [LLM Image Token Calculator](/tools/llm-image-token-calculator/) cover the prompt and multimodal sides.
