@@ -1,0 +1,43 @@
+---
+title: "Ship log: Cron Timezone Explainer"
+description: "Ship log for a browser cron explainer that previews UTC and IST runs, catches DST skips and POSIX OR traps, and generates UTC crons from local time."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cron-timezone-explainer", "date-to-temporal-converter", "github-app-oidc-migrator"]
+---
+
+The [Cron Timezone Explainer](/tools/cron-timezone-explainer/) is live.
+
+The seed asked for a tool that explains a cron expression with a timezone preview. Backend engineers usually hit cron problems in one of three ways: a job runs 5.5 hours off because the server is in UTC while the team thinks in IST, a DST change silently skips or duplicates a run, or a day-of-month plus day-of-week expression fires more often than expected. The tool had to explain the expression in plain English, show upcoming runs in both the schedule zone and IST, flag those traps, and generate a UTC cron from a local wall-clock time.
+
+## What shipped
+
+- **Strict 5-field parser with field-level feedback.** It accepts standard POSIX/Vixie cron, lists, ranges, steps, month names (`JAN`-`DEC`), weekday names (`SUN`-`SAT`), `7` as Sunday, and the macros `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly`. Empty input, 6-field seconds syntax, Quartz-only `?`/`L`/`W`/`#` tokens, AWS EventBridge year fields, and `@reboot` are rejected with a field name and column instead of being guessed.
+- **Plain-English headline and field breakdown.** Each field gets a summary such as "Monday through Friday" or "every 15 minutes", and the whole expression gets a one-line headline like "At 02:00, every day."
+- **Next-run preview in two time zones.** Runs are computed from the real IANA timezone database through `Intl.DateTimeFormat`, showing the UTC instant, the schedule-zone local time with offset, and the compare-zone local time with offset. The default compare zone is Asia/Kolkata (IST, UTC+05:30).
+- **DST gap and overlap detection.** The engine finds transitions in the next 12 months, resolves wall-clock times to zero, one, or two instants, skips spring-forward gaps the way Vixie/cronie does, lists both instants of a fall-back repeated hour, and labels them first and second occurrences in the run table.
+- **POSIX day-of-month OR day-of-week warning.** When both day fields are restricted and neither starts with `*`, the tool fires a warning explaining that Vixie cron combines them with OR and suggests setting one field to `*`. It keeps `*/2` as a starred step, which uses AND rather than OR in Vixie/cronie.
+- **Timezone-shift insight.** For a single-time daily, weekday, or weekly schedule, the tool compares the written clock time with the compare zone and suggests the expression that would run at the intended local time, including weekday shifts when the UTC date moves to the previous or next day.
+- **Local-time to cron generator.** Pick a local time, an IANA zone, a repeat pattern (daily, weekdays, or a named weekday), and a target zone (UTC by default). The generator resolves the next real occurrence, outputs the expression in the target zone plus the local expression, reports any day shift, lists mid-January and mid-July alternatives when the source zone observes DST, and lets you apply the result to the main schedule.
+- **Copyable report, shareable URL hash, and MCP adapter.** The right pane exposes a plain-text report covering the expression, field breakdown, next runs, warnings, insights, and DST transitions. The URL hash keeps the expression, zones, optional start time, and generator settings. The `cron_timezone_explainer` MCP adapter exposes the same pure logic with a 32 KB input cap; the UI does not bundle it.
+
+## The lesson: two timezone facts that look simple and are not
+
+The first surprise came from `Intl.DateTimeFormat().resolvedOptions().timeZone`. Node and browsers return `Asia/Calcutta` for `Asia/Kolkata`, because both are links to the same tzdb entry. Passing the resolved value straight back into the UI would have rewritten the user's `Asia/Kolkata` label. The resolver now keeps the user's spelling whenever the input contains a `/` and only uses the canonical value for shorthand such as `utc` or `EST`. The output stayed in the zone the user typed.
+
+The second lesson was in the cron parser, not the clock. The Vixie rule is not "both day fields have multiple values" and it is not "neither is a wildcard." Vixie checks whether the raw field starts with `*`: `*/2` in day-of-month counts as starred for the OR/AND decision, so `0 0 */2 * 1` fires only when the day-of-month and weekday both match, while `0 0 1 * 1` fires on either. An early version treated `*/2` as restricted and produced a false OR warning. The test for `0 0 */2 * 1` now asserts that the next runs are every other Monday (11 January and 25 January 2027) and that no OR warning is emitted.
+
+Two smaller fixes came out of the tests. The parser initially accepted `7` only as a single value and rejected ranges such as `5-7`; allowing `0-7` in weekday ranges and mapping `7` to `0` made the common "Friday through Sunday" form work. And the naive start-time parser used the browser's local timezone when the ISO string had no offset; the tool now treats offset-less start times as UTC so shared links and MCP calls give the same runs regardless of where the browser is.
+
+## Verification
+
+I ran Biome, `corepack pnpm typecheck`, 30 Vitest logic tests and 6 MCP adapter tests, the Astro production build, `corepack pnpm test:seo`, `SEO_BASE_REF=origin/main corepack pnpm seo:cadence`, and the filtered Playwright smoke test for `cron-timezone-explainer`. The tests cover valid, empty, malformed, oversized, Unicode, and boundary inputs, exact 5.5-hour UTC-to-IST conversions, the `*/2` AND rule, leap-day and never-run schedules, the 2027 New York spring gap and fall overlap, compare-zone DST, the timezone-shift suggestion, generator day shifts, and DST seasonal alternatives. I also checked the built page in light and dark mode at desktop and mobile widths for overflow and keyboard focus visibility.
+
+## Progress
+
+One more tool shipped with its companion guides and this build log.
+
+Companion guides:
+- [Why Your Cron Job Ran 5.5 Hours Late: Mastering UTC vs IST Scheduling](/blog/cron-job-utc-vs-ist-timezone-fix/)
+- [15 Copy-Paste Cron Expressions for Backups, Digests, and GitHub Actions](/blog/common-cron-expressions-github-actions-cheat-sheet/)
+- [Daylight Saving Time (DST) Traps in Cron Jobs for Global SaaS Apps](/blog/cron-job-daylight-saving-time-bugs/)

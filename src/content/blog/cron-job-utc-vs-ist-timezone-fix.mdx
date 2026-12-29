@@ -1,0 +1,162 @@
+---
+title: "Why Your Cron Job Ran 5.5 Hours Late: Mastering UTC vs IST Scheduling"
+description: "Why a cron job set for 02:00 runs at 07:30 IST, exact UTC to IST conversion tables, and fixes for Linux cron, Kubernetes, and GitHub Actions."
+pubDate: 2026-12-25
+author: kabir-nair
+relatedTools: ["cron-timezone-explainer", "date-to-temporal-converter", "github-app-oidc-migrator"]
+tags: ["cron", "timezone", "utc", "ist", "devops", "github-actions"]
+howToSteps:
+  - "Check which time zone the scheduler evaluates the expression in: system crontab on the host zone, cronie or distro cron with CRON_TZ, Kubernetes CronJob spec.timeZone, or UTC in GitHub Actions."
+  - "Convert the intended local time to the scheduler zone before writing the expression; subtract 05:30 to go from IST to UTC and add 05:30 to go from UTC to IST."
+  - "Paste the expression into the Cron Timezone Explainer with UTC as the schedule zone and Asia/Kolkata as the compare zone to verify the next runs and the date shift."
+  - "Update the test or runbook that asserts the old time, then confirm the first live trigger in the scheduler's history or logs."
+faqs:
+  - question: "Why does a 02:00 cron job run at 07:30 instead of 02:00?"
+    answer: "The server evaluated 02:00 in UTC, not IST. India Standard Time is UTC+05:30 all year, so 02:00 UTC is 07:30 IST. Write 30 20 * * * for 02:00 IST, or set the scheduler's time zone to Asia/Kolkata when it supports IANA zones."
+  - question: "Does India observe daylight saving time?"
+    answer: "No. Asia/Kolkata is a fixed UTC+05:30 offset with no DST transitions, so the conversion between UTC and IST never changes. Zones such as America/New_York do change, which is why a UTC cron expression written for an IST time can drift by an hour for a team in New York."
+  - question: "Does GitHub Actions support CRON_TZ or a timezone setting for schedules?"
+    answer: "No. GitHub Actions schedule triggers accept only standard 5-field POSIX cron and always evaluate it in UTC. Set the trigger to the UTC equivalent of the intended IST time, remembering that a late-evening IST time falls on the previous UTC calendar day."
+  - question: "Can I set CRON_TZ=Asia/Kolkata in a Linux crontab?"
+    answer: "cronie and several distribution cron builds accept a CRON_TZ line in the crontab, while others ignore it. Do not assume it works across containers, BusyBox, or CI runners. Check your daemon's documentation or run a test job, and prefer UTC expressions for anything that moves between hosts."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A cron job that runs at 07:30 IST when you wrote `0 2 * * *` is almost never a cron bug. The scheduler evaluated 02:00 in UTC, and the 5 hour 30 minute IST offset turned that into 07:30. Fix the expression or the scheduler time zone, and verify the next run dates in both zones before deploying.
+
+<ToolCallout slug="cron-timezone-explainer" />
+
+The trap is so common that many backend teams have a story about a midnight report that landed at breakfast, a cleanup job that ran during peak traffic, or a nightly backup that fired at 05:30 instead of 00:00. The cron syntax was valid. The time zone was wrong.
+
+## Direct answer: what the cron daemon actually does
+
+Standard 5-field cron does not carry a time zone inside the expression. The fields describe wall-clock time in whatever zone the scheduler uses:
+
+- **System crontab (`/etc/crontab`, `crontab -e`)** normally uses the host's system time zone. Most Linux servers and containers run UTC, so the expression executes in UTC unless the host was configured otherwise.
+- **cronie and several distro cron builds** understand a `CRON_TZ=Asia/Kolkata` line at the top of a crontab. Support is not universal, so verify on the exact daemon and image you deploy.
+- **Kubernetes CronJob** evaluates schedules in UTC by default. Its `spec.timeZone` field accepts IANA names such as `Asia/Kolkata` in modern clusters.
+- **GitHub Actions `on.schedule`** accepts only standard 5-field cron and always evaluates it in UTC.
+
+When the scheduler is UTC and the team thinks in IST, every expression needs a conversion before it is committed.
+
+## Exact UTC to IST conversion table
+
+India Standard Time is UTC+05:30 with no daylight saving time. To convert UTC to IST, add 5 hours 30 minutes. To convert IST to UTC, subtract 5 hours 30 minutes, which moves the date back one day whenever the IST time is earlier than 05:30.
+
+| UTC | IST (UTC+05:30) | Note |
+| --- | --- | --- |
+| 00:00 | 05:30 same day | UTC midnight is early morning in India |
+| 02:00 | 07:30 same day | Typical "02:00 job" that runs at breakfast |
+| 06:30 | 12:00 same day | UTC morning equals IST noon |
+| 12:00 | 17:30 same day | Overlaps end of the Indian workday |
+| 18:30 | 00:00 next day | UTC evening equals IST midnight |
+| 20:30 | 02:00 next day | The UTC expression for a 02:00 IST job |
+| 23:30 | 05:00 next day | Late UTC runs land at dawn in IST |
+
+Read the same table backwards when you start from the IST time:
+
+| Intended IST time | UTC time | Same or previous UTC day? |
+| --- | --- | --- |
+| 00:00 | 18:30 | Previous day |
+| 02:00 | 20:30 | Previous day |
+| 05:30 | 00:00 | Same day |
+| 09:00 | 03:30 | Same day |
+| 12:00 | 06:30 | Same day |
+| 18:30 | 13:00 | Same day |
+| 21:00 | 15:30 | Same day |
+| 23:30 | 18:00 | Same day |
+
+The date boundary is where most bugs hide. An IST job scheduled for 02:00 Monday is `30 20 * * 1` in UTC only if you mean Monday 02:00 IST; 20:30 UTC on Monday is 02:00 IST on Tuesday. In UTC the expression must fire on Sunday evening: `30 20 * * 0`.
+
+## The five most common UTC vs IST mistakes
+
+1. **Writing IST wall time into a UTC crontab.** `0 2 * * *` in a UTC system runs at 07:30 IST, 5.5 hours late. Use `30 20 * * *` for 02:00 IST.
+2. **Shifting the hour but forgetting the weekday or month boundary.** A weekday digest at 02:00 IST is `30 20 * * 0-4` in UTC (Sunday through Thursday evening UTC), not `30 20 * * 1-5`. A monthly job on the 1st at 02:00 IST is `30 20 31 * *` only in months with 31 days; for the last calendar day in every month, write `30 20 * * *` with a scheduler that supports `L`, or keep the job in a zone-aware scheduler (for example `spec.timeZone`).
+3. **Assuming `CRON_TZ` works everywhere.** A crontab copied from a VM into a container may lose the variable or hit a different cron implementation. GitHub Actions ignores it completely.
+4. **Rounding 5.5 hours to 5 or 6.** IST is exactly UTC+05:30. Rounding half an hour moves the job to :00 or :30 incorrectly and can put it inside a deploy window.
+5. **Forgetting that logs print UTC.** A job triggered by `30 20 * * *` in UTC logs at 20:30, not at 02:00. When you grep logs for a 02:00 IST event, look for 20:30 UTC on the previous day.
+
+## Fixing each scheduler
+
+### Linux system crontab
+
+If the host runs UTC, convert the time yourself:
+
+```cron
+30 20 * * * /opt/jobs/nightly-report.sh
+```
+
+If your cron implementation supports `CRON_TZ`, you can keep local wall time instead:
+
+```cron
+CRON_TZ=Asia/Kolkata
+0 2 * * * /opt/jobs/nightly-report.sh
+```
+
+Test the variable with a temporary job that writes `date -u` and `date` to a file before trusting it in production.
+
+### Kubernetes CronJob
+
+Modern Kubernetes accepts an IANA zone directly, which avoids hand-converting the expression:
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-report
+spec:
+  schedule: "0 2 * * *"
+  timeZone: "Asia/Kolkata"
+  jobTemplate: {}
+```
+
+Older clusters ignore unknown fields or reject them. Set `schedule: "30 20 * * *"` and omit `timeZone` if `spec.timeZone` is not available.
+
+### GitHub Actions
+
+Schedules run in UTC. A 02:00 IST job becomes a UTC schedule on the previous day:
+
+```yaml
+on:
+  schedule:
+    - cron: "30 20 * * *"
+```
+
+GitHub Actions has two extra constraints worth checking at the same time. The minimum interval is 5 minutes, and scheduled runs can be delayed during periods of high load, so do not use a schedule when minute-level precision matters. Scheduled workflows are also disabled in public repositories after 60 days without repository activity.
+
+## Quick verification workflow
+
+Paste the expression into the [Cron Timezone Explainer](/tools/cron-timezone-explainer/), set the schedule time zone to `UTC` and the compare time zone to `Asia/Kolkata`. The tool lists the next runs as both UTC instants and IST local times, warns when the conversion means you probably wrote IST wall time into a UTC field, and shows the shifted UTC expression. For example, `30 2 * * *` in UTC is 08:00 IST, and the tool suggests `0 21 * * *` for a true 02:00 IST schedule.
+
+If you also work with ISO timestamps in logs or APIs, the [Date to Temporal Converter](/tools/date-to-temporal-converter/) helps convert between instant formats before you compare them with scheduler history.
+
+## Edge cases that still bite
+
+- **Half-past offsets.** Only a few zones use a 30 or 45 minute offset (IST is one). If your team spans IST and a zone such as Australia/Adelaide or Asia/Kathmandu, confirm each conversion in the tool rather than assuming whole-hour offsets.
+- **Zones that observe DST.** A UTC schedule set for 09:00 IST is a fixed 03:30 UTC instant, which is what you want for India. The same UTC job viewed by a New York team will appear at 22:30 EST in winter and 23:30 EDT in summer. That is a display shift, not a duplicate run.
+- **Docker containers.** Many slim images ship BusyBox or no cron daemon at all. Do not assume a base image's `crond` supports `CRON_TZ` or even the same 5-field syntax without testing.
+- **Day-of-month and day-of-week together.** In POSIX/Vixie cron, if both fields are restricted, they combine with OR. A expression like `0 2 1 * 1` runs on the 1st of the month and on every Monday, which can look like an extra timezone bug when you were only expecting one weekday schedule.
+
+## Frequently asked questions
+
+### Why does my cron job run 5.5 hours late?
+
+You wrote an IST wall-clock time into a crontab that the daemon evaluates in UTC. `0 2 * * *` in UTC is 07:30 IST. Subtract 5 hours 30 minutes from the IST time and move the day back when needed, or set the scheduler time zone to `Asia/Kolkata` where supported.
+
+### Is UTC to IST always 5 hours 30 minutes?
+
+Yes. India Standard Time has no daylight saving time, so the offset is permanently UTC+05:30. Weekday and date boundaries still change, which is why weekday and monthly expressions must be checked in UTC.
+
+### Should I schedule jobs in UTC or IST?
+
+Prefer UTC expressions for jobs that may run on servers, containers, or CI in different regions. It gives one unambiguous trigger instant and avoids DST surprises in zones outside India. Convert the trigger to IST in dashboards, reports, and alert messages so on-call engineers see local time.
+
+### Does the tool send my cron expression anywhere?
+
+No. The [Cron Timezone Explainer](/tools/cron-timezone-explainer/) parses expressions and runs timezone math inside your browser tab. Shared links keep state in the URL hash, which browsers do not send to a server.
+
+## Related reading
+
+- [15 Copy-Paste Cron Expressions for Backups, Digests, and GitHub Actions](/blog/common-cron-expressions-github-actions-cheat-sheet/)
+- [Daylight Saving Time (DST) Traps in Cron Jobs for Global SaaS Apps](/blog/cron-job-daylight-saving-time-bugs/)
