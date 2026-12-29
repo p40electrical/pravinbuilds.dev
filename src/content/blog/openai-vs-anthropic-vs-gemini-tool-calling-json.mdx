@@ -1,0 +1,165 @@
+---
+title: "OpenAI vs Anthropic vs Gemini Tool Calling JSON Format"
+description: "Compare OpenAI Chat Completions, OpenAI Responses, Anthropic, and Gemini function-calling JSON with side-by-side schemas from one OpenAPI endpoint."
+pubDate: 2026-12-29
+author: ananya-iyer
+relatedTools: ["openapi-to-llm-tools", "json-to-openapi", "json-formatter"]
+tags: ["function-calling", "openai", "anthropic", "gemini", "json-schema"]
+faqs:
+  - question: "Is the JSON Schema for tool parameters the same across OpenAI, Anthropic, and Gemini?"
+    answer: "The input schema body is close to the same JSON Schema object in all three, but the wrapper around it differs. OpenAI nests it under function.parameters in Chat Completions, Anthropic puts it under input_schema, and Gemini accepts it under parametersJsonSchema. Each provider also has its own name rules and strict-mode behavior."
+  - question: "Why does Gemini have both parameters and parametersJsonSchema?"
+    answer: "parameters takes a select OpenAPI 3.0-style schema with uppercase type names and a fixed set of fields, while parametersJsonSchema takes standard JSON Schema with lowercase types, anyOf, additionalProperties, and $defs. They are mutually exclusive in a function declaration. parametersJsonSchema preserves more of a converted OpenAPI schema."
+  - question: "What does OpenAI strict mode require in a tool schema?"
+    answer: "Strict mode requires additionalProperties: false on every object, every property listed in required, and only supported keywords. Optional fields are expressed by adding null to the type instead of leaving the property out of required. Keywords such as pattern, minimum, maximum, format, and default are rejected or unsupported, so the converter removes them and lists what it removed."
+  - question: "Do Anthropic and Gemini support OpenAI strict mode?"
+    answer: "No. strict is an OpenAI field. Anthropic accepts a JSON Schema input_schema and Gemini accepts parametersJsonSchema, but neither has the same strict flag or the all-required rule. The converter only applies strict mode for OpenAI Chat Completions and OpenAI Responses."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The same endpoint looks almost identical once it is a JSON Schema object. The differences sit in the wrapper keys, the schema field name, type casing, name limits, and the strict flag.
+
+> All three providers take JSON Schema for tool arguments, but the wrapper differs. OpenAI Chat Completions uses `{ type: "function", function: { name, description, parameters } }`, OpenAI Responses flattens the function fields, Anthropic uses `{ name, description, input_schema }`, and Gemini uses `{ name, description, parametersJsonSchema }`. Anthropic and Gemini have no strict mode flag.
+
+<ToolCallout slug="openapi-to-llm-tools" />
+
+## Side-by-side wrapper comparison
+
+| Field | OpenAI Chat Completions | OpenAI Responses | Anthropic Messages | Google Gemini |
+| --- | --- | --- | --- | --- |
+| Where tools go | `tools: [...]` | `tools: [...]` | `tools: [...]` | `tools: [{ functionDeclarations: [...] }]` |
+| Outer wrapper | `type: "function"` plus a `function` object | Flat object with `type: "function"` | Flat object, no `type` | Declaration inside `functionDeclarations` |
+| Name key | `function.name` | `name` | `name` | `name` |
+| Description key | `function.description` | `description` | `description` | `description` |
+| Schema key | `function.parameters` | `parameters` | `input_schema` | `parametersJsonSchema` |
+| Strict flag | `function.strict` | `strict` | Not available | Not available |
+| Schema type names | Lowercase JSON Schema | Lowercase JSON Schema | Lowercase JSON Schema | Lowercase in `parametersJsonSchema` |
+| Name rules | Letters, digits, `_`, `-`, up to 64 characters | Same as Chat Completions | Up to 64 characters, letters, digits, `_`, `-` | Must start with a letter or `_`; letters, digits, `_`, `.`, `:`, `-`; up to 128 characters |
+
+The converter uses lowercase snake_case names that start with a letter or underscore, capped at 64 characters, so one name passes all four providers without edits.
+
+## The same endpoint in four formats
+
+Convert `GET /orders/{orderId}` with `operationId: getOrder` from an OpenAPI spec and you get the following. Only the wrapper changes; the schema body is identical.
+
+**OpenAI Chat Completions**
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "get_order",
+    "description": "GET /orders/{orderId} — Get one order",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "description": "[path] Order identifier, for example ord_8f3ca1."
+        }
+      },
+      "additionalProperties": false,
+      "required": ["orderId"]
+    }
+  }
+}
+```
+
+**OpenAI Responses API**
+
+```json
+{
+  "type": "function",
+  "name": "get_order",
+  "description": "GET /orders/{orderId} — Get one order",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "orderId": {
+        "type": "string",
+        "description": "[path] Order identifier, for example ord_8f3ca1."
+      }
+    },
+    "additionalProperties": false,
+    "required": ["orderId"]
+  }
+}
+```
+
+**Anthropic Messages**
+
+```json
+{
+  "name": "get_order",
+  "description": "GET /orders/{orderId} — Get one order",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "orderId": {
+        "type": "string",
+        "description": "[path] Order identifier, for example ord_8f3ca1."
+      }
+    },
+    "additionalProperties": false,
+    "required": ["orderId"]
+  }
+}
+```
+
+**Google Gemini function declaration**
+
+```json
+{
+  "name": "get_order",
+  "description": "GET /orders/{orderId} — Get one order",
+  "parametersJsonSchema": {
+    "type": "object",
+    "properties": {
+      "orderId": {
+        "type": "string",
+        "description": "[path] Order identifier, for example ord_8f3ca1."
+      }
+    },
+    "additionalProperties": false,
+    "required": ["orderId"]
+  }
+}
+```
+
+For Gemini, place declarations inside the request as `tools: [{ functionDeclarations: [ ... ] }]`.
+
+## Three format differences that cause real failures
+
+### 1. Gemini `parameters` vs `parametersJsonSchema`
+
+Gemini's older `parameters` field is a Schema object that reflects an OpenAPI 3.0 subset: fixed fields, uppercase type names such as `OBJECT` and `STRING`, and no `additionalProperties` or `$defs`. The newer `parametersJsonSchema` field takes standard JSON Schema and is mutually exclusive with `parameters`. A converted OpenAPI schema uses lowercase types, `anyOf` for `oneOf`, and `additionalProperties: false`, so it belongs in `parametersJsonSchema`. Sending the same object in `parameters` fails or silently loses keywords.
+
+### 2. OpenAI strict mode changes optional fields
+
+Strict function calling requires `additionalProperties: false` on every object and every property in `required`. Optional fields stay optional by allowing `null`. On the sample orders API, the strict version of `list_orders` turns `limit` from an optional integer with `default: 20` into a required `["integer", "null"]` with no default and removes `format: "uuid"` from the header property. That raises the sample from 1,372 to 1,546 estimated tokens. The full transform is described in the [converter guide](/blog/convert-openapi-spec-to-llm-tools/).
+
+### 3. Name and property limits differ
+
+OpenAI, Anthropic, and Gemini all reject tool names that contain spaces or start with a digit. Gemini's documentation also restricts `parameters` property names to letters, digits, and underscores starting with a letter or underscore, while a raw OpenAPI header such as `X-Request-Id` keeps its hyphens. The converter sanitizes property names to a portable ASCII pattern and rewrites non-ASCII parameter names to `param`, so the same schema works across providers even when the source spec uses localized names.
+
+## Frequently asked questions
+
+### Is the JSON Schema for tool parameters the same across OpenAI, Anthropic, and Gemini?
+
+The schema body is close: lowercase types, `properties`, `required`, `enum`, `items`, and `additionalProperties` work everywhere. The wrapper and the schema field name differ, and strict mode is OpenAI-only.
+
+### Why does Gemini have both `parameters` and `parametersJsonSchema`?
+
+`parameters` takes a select OpenAPI 3.0-style schema with uppercase type names and a fixed set of fields, while `parametersJsonSchema` takes standard JSON Schema with lowercase types, `anyOf`, and `additionalProperties`. Converted OpenAPI schemas include those keywords, so the converter emits `parametersJsonSchema`.
+
+### What does OpenAI strict mode require in a tool schema?
+
+`additionalProperties: false` on every object, every property listed in `required`, and only supported keywords. Optional fields are expressed by adding `null` to the type. The converter removes unsupported keywords such as `pattern`, `minimum`, `format`, and `default`, then lists what it removed.
+
+### Do Anthropic and Gemini support OpenAI strict mode?
+
+No. `strict` is an OpenAI field. Anthropic takes a JSON Schema `input_schema` and Gemini takes `parametersJsonSchema`, but neither has the strict flag or the all-required rule. The converter applies strict mode only to OpenAI Chat Completions and OpenAI Responses.
+
+## Convert once, wrap per provider
+
+One OpenAPI source can produce every wrapper in this table. Compare the JSON output with [JSON Formatter](/tools/json-formatter/) when you want a clean diff between two versions, or revisit how endpoints map into tools in the [OpenAPI conversion guide](/blog/convert-openapi-spec-to-llm-tools/). More AI utilities are under the [AI tooling category](/tools/category/ai/).

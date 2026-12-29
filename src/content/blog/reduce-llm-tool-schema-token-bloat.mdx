@@ -1,0 +1,101 @@
+---
+title: "Reduce LLM Function Calling Token Bloat for 20+ Endpoints"
+description: "Cut tool schema token costs when exposing 20+ endpoints to an LLM. Measured numbers for tag and method filters, compact descriptions, and tool routing."
+pubDate: 2026-12-29
+author: ananya-iyer
+relatedTools: ["openapi-to-llm-tools", "prompt-bloat-checker", "json-formatter"]
+tags: ["function-calling", "token-optimization", "ai-agents", "openapi", "llm"]
+faqs:
+  - question: "How many tokens do tool definitions cost per request?"
+    answer: "Tool definitions are sent with every request that includes them, so they cost tokens on each turn whether the model calls a tool or not. In the converter's estimate, a 6-endpoint orders sample takes about 1,372 tokens for OpenAI, and 24 similar endpoints with medium descriptions take about 6,258 tokens."
+  - question: "What is the biggest token saving when exposing many endpoints?"
+    answer: "Exposing fewer tools. Filtering by tag reduced the sample from 1,372 tokens across 6 tools to 157 tokens for one tool, and filtering to GET cut it to 560 tokens across 3 tools. Description shortening and dropping defaults save much less unless the source descriptions are long."
+  - question: "Should I use one agent with 20 tools or several agents with fewer tools each?"
+    answer: "Split tools by task or tag when the groups do not need each other in one turn. A smaller list saves tokens and makes tool choice easier. Only keep write and delete operations in the list of an agent that is allowed to run them."
+  - question: "Does compact mode remove information the model needs?"
+    answer: "Compact mode caps each description at 100 characters and drops default values. It can cut a long description in the middle of a sentence, so write summaries under 100 characters in the spec or keep compact mode off for the few tools where detail matters."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Twenty endpoints sounds small until you multiply the schema by every turn in a conversation. Tool definitions are input tokens on each request, and estimates are easy to check before you ship the agent.
+
+> Tool schema tokens come from one repeated block sent on every model call, so cut it at the source: expose only the endpoints an agent needs by filtering methods and tags, then shorten descriptions and drop defaults. In a measured 6-tool sample, tag filtering reduced 1,372 estimated tokens to 157; compact descriptions alone saved only 23 tokens.
+
+<ToolCallout slug="openapi-to-llm-tools" />
+
+## Where the tokens actually go
+
+A converted tool definition repeats four things: the wrapper keys, the tool name, the description (HTTP method, path, summary, and operation description), and the parameter schema. On a real API the parameter schema is usually the largest part because of nested objects, enums, and per-field descriptions. The description is the second largest when operations carry long paragraphs.
+
+The converter estimates tokens at four characters per token, the same heuristic used by [Prompt Bloat Checker](/tools/prompt-bloat-checker/) for agent rules. Treat the numbers as a relative guide: code and JSON punctuation tokenize a little heavier than English prose, so measure with your provider's tokenizer when you need an exact count.
+
+## Measured on the built-in sample
+
+The converter's Load Example spec is an orders API with 6 exposed operations, 14 input properties, one `x-llm-tool: false` endpoint, and short summaries. Running `convertOpenApiToTools` with the default options gives these estimates:
+
+| Configuration | Tools | Properties | Estimated tokens | Output bytes |
+| --- | --- | --- | --- | --- |
+| OpenAI Chat Completions, all 6 operations | 6 | 14 | 1,372 | 5,497 |
+| OpenAI, compact descriptions | 6 | 14 | 1,349 | 5,412 |
+| OpenAI strict mode | 6 | 14 | 1,546 | 6,196 |
+| Anthropic wrapper | 6 | 14 | 1,211 | 4,855 |
+| Gemini `parametersJsonSchema` wrapper | 6 | 14 | 1,223 | 4,903 |
+| GET operations only | 3 | 7 | 560 | 2,244 |
+| Tag `orders` only | 5 | 12 | 1,216 | 4,873 |
+| Tag `customers` only | 1 | 2 | 157 | 627 |
+| Tag `orders` + GET only | 2 | 5 | 404 | 1,620 |
+
+Every number is reproducible: load the example in the tool and switch the options. The first row is the baseline. Tag `customers` drops the block by about 89% because one tool replaces six. GET-only drops it by about 59%. Compact mode saves about 2% on this spec because the descriptions were already short.
+
+Now take a synthetic spec with 24 similar `GET` endpoints, each with three parameters and a 32-word description. It produces 6,258 estimated tokens and 25,077 bytes. Turning on compact mode gives 5,111 tokens, about 18% less. An 8-endpoint subset of the same spec is 2,083 tokens, about 87 tokens per endpoint.
+
+## Ranking the cuts by effect
+
+| Strategy | How to apply it | Measured effect on the sample | When to use it |
+| --- | --- | --- | --- |
+| Expose fewer endpoints | Tag filter or `x-llm-tool: false` | 6 tools to 1 tool: 1,372 to 157 tokens | Always first; most agents do not need every endpoint |
+| Split read from write | Method filter or separate tool lists | 6 tools to 3 GET tools: 1,372 to 560 tokens | When the agent only reads, or writes run in a later step |
+| Separate agents per domain | One agent per tag or task | Depends on domain size; roughly linear in tools | When domains do not share a single conversation |
+| Compact descriptions | Toggle in the converter | 1,372 to 1,349 (sample), 6,258 to 5,111 (24 long descriptions) | Long descriptions or many endpoints |
+| Drop defaults and formats | Compact mode, or strict mode for OpenAI | Defaults removed; strict mode grows the schema to 1,546 | When the model does not need the hint |
+| Remove response schemas | Automatic | Not included in any output | Always; the model never sees response definitions |
+
+Strict mode is worth calling out: it makes the schema longer, not shorter, because every property moves into `required` and optional ones get a nullable type. Use strict mode for reliable arguments, not for token savings.
+
+## Practical routing rules
+
+1. **Start with one tag per agent.** Most REST APIs already group operations by resource. An orders agent rarely needs customer lists, and the tag field is simpler than maintaining a separate allowlist.
+2. **Keep destructive operations out of read agents.** A `DELETE` operation adds tokens and a way to fail. Put it in a write agent that runs after a confirmation step, or hide it with `x-llm-tool: false` in the spec you convert for the agent.
+3. **Write summaries that fit the cap.** The converter always starts a description with `METHOD /path — `, which eats roughly 15 to 30 characters. A summary under 60 characters plus a one-sentence description stays under the 100-character compact cap without being cut mid-sentence.
+4. **Do not delete enums to save space.** An enum of four statuses costs a few tokens and prevents a retry loop caused by an invented status value. Trim prose, not constraints the API enforces.
+5. **Keep nested schemas shallow.** Deep objects repeat their property descriptions at every level. Flatten the request body where the API allows it, or keep only the fields the model must set.
+
+## Three edge cases that change the math
+
+### Repeated shared schemas
+
+When 10 endpoints reference the same `Address` schema, inlining `$ref` duplicates it 10 times. That is the price of self-contained tool schemas that strict validators accept. If the duplication dominates, merge endpoints or expose fewer of them; the converter reports the total estimated tokens and bytes so the trade-off is visible before deploy.
+
+### Described versus undocumented fields
+
+The sample's `country` field has a description and `postalCode` does not. Removing descriptions you wrote yourself saves tokens only once; keeping descriptions on fields whose format is unclear reduces wrong arguments. Cut descriptions on obvious fields (`id`, `name`) before cutting them on `currency` or `country`.
+
+### Strict mode with optional fields
+
+Strict mode raises the sample to 1,546 tokens and 6,196 bytes. On a 20-endpoint API the added `null` types and enlarged `required` arrays add up. Compare the strict output with the regular one in the tool before you choose; run both through the token count and through your eval set.
+
+## Frequently asked questions
+
+### How many tokens do tool definitions cost per request?
+
+They are input tokens on every request that includes them. The converter estimates the 6-endpoint sample at about 1,372 tokens for OpenAI and a 24-endpoint synthetic spec at about 6,258 tokens. Check the count in the tool for your own spec.
+
+### What is the biggest saving when exposing many endpoints?
+
+Exposing fewer tools. Filtering by tag took the sample from 1,372 tokens to 157; compact mode saved about 18% on a spec with long descriptions and about 2% on one with short ones.
+
+### Should I split 20+ endpoints across several agents?
+
+Yes, when the groups rarely appear in the same task. Smaller tool lists cost less and lower the chance of a wrong tool call. Keep an agent that can delete data separate from one that only reads.
+
+Companion guides: [Convert OpenAPI spec to LLM tools](/blog/convert-openapi-spec-to-llm-tools/) and [OpenAI vs Anthropic vs Gemini tool calling JSON](/blog/openai-vs-anthropic-vs-gemini-tool-calling-json/). More tools live under the [AI tooling category](/tools/category/ai/).

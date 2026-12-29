@@ -1,0 +1,195 @@
+---
+title: "Convert OpenAPI Spec to LLM Tools: REST API to Agent Tools"
+description: "Map OpenAPI paths, parameters, and request bodies into OpenAI, Anthropic, and Gemini tool schemas. Worked orders API example, $ref inlining, and edge cases."
+pubDate: 2026-12-29
+author: ananya-iyer
+relatedTools: ["openapi-to-llm-tools", "json-to-openapi", "json-formatter"]
+tags: ["openapi", "function-calling", "ai-agents", "json-schema", "llm"]
+howToSteps:
+  - "Pick the endpoints an agent should call and describe them in an OpenAPI 3.0 or 3.1 document."
+  - "Convert the spec with the OpenAPI to LLM Tool Calling JSON Converter and choose the provider wrapper."
+  - "Review the tool list: each tool name, its description, and the flattened input schema."
+  - "In your agent runtime, map tool arguments back to the HTTP method, path, query, headers, and JSON body."
+  - "Register the tool handler that executes the HTTP request and returns the response as the tool result."
+faqs:
+  - question: "How do I turn an OpenAPI endpoint into an LLM tool schema?"
+    answer: "Give the tool a name from operationId, a description built from the HTTP method, path, summary, and description, and an input schema whose properties are the path, query, header, and cookie parameters plus the JSON request body fields. Inline local $refs so the schema is self-contained, then wrap it in the format your provider expects."
+  - question: "Can I pass an OpenAPI spec directly to an LLM without converting it?"
+    answer: "You can put the YAML in the prompt, but it wastes tokens on responses, servers, and unused endpoints, and models often misread 3.0 nullable or YAML anchors. Tool-calling APIs also want JSON Schema in a specific wrapper, with parameters described as an object and no response definitions. A converter keeps only what the model needs."
+  - question: "What happens to path parameters when the endpoint becomes a tool?"
+    answer: "A path parameter such as orderId becomes a top-level property and is always listed in required. Its description is prefixed with [path] so the model understands where the value belongs. The description of the tool also includes the method and path template, so the model can see that the call maps to GET /orders/{orderId}."
+  - question: "How should the agent runtime use the tool arguments?"
+    answer: "Read the tool name, fill the path template with the path parameters, add query parameters to the URL, set header parameters, and send the remaining fields as the JSON body. The schema does not include the base URL, so your runtime joins the server URL from the spec before calling fetch."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+An exposed REST API is already most of an agent tool: it has a name, inputs, and documented behavior. The missing step is translating OpenAPI vocabulary into the JSON Schema wrapper each LLM provider accepts.
+
+> To convert an OpenAPI spec to LLM tools, extract each operation into one self-contained tool: `operationId` becomes the name, method plus path plus summary becomes the description, and the path, query, header, and JSON body fields become one flat input object with local `$ref`s inlined. Then wrap that object as `function.parameters` for OpenAI, `input_schema` for Anthropic, or `parametersJsonSchema` for Gemini.
+
+<ToolCallout slug="openapi-to-llm-tools" />
+
+## Why not paste the spec into the prompt
+
+An OpenAPI document is written for code generators and docs portals. It carries `responses`, `servers`, `securitySchemes`, headers nobody sends, and internal endpoints. None of that helps a model choose an argument. Worse, three common constructs break tool schemas:
+
+- **OpenAPI 3.0 `nullable: true`** is not JSON Schema. A 3.1-only validator ignores it, and models that support it expect a type array like `["string", "null"]`.
+- **`$ref` pointers** such as `#/components/schemas/OrderItem` are fine in an OpenAPI document, but many tool APIs reject reference indirection in parameters.
+- **Wrapped bodies** force the model to emit `{"body": {"customerEmail": ...}}` when the endpoint really takes the fields directly.
+
+A converter fixes those once, and it also drops the parts that only cost tokens.
+
+## Worked example: one endpoint, one tool
+
+Start with a small OpenAPI 3.0.3 document:
+
+```yaml
+openapi: 3.0.3
+info:
+  title: Acme Orders API
+  version: 2.1.0
+paths:
+  /orders:
+    post:
+      operationId: createOrder
+      summary: Create an order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrder"
+components:
+  schemas:
+    CreateOrder:
+      type: object
+      required: [customerEmail, items]
+      properties:
+        customerEmail:
+          type: string
+          format: email
+          description: Email address for the receipt.
+        note:
+          type: string
+          nullable: true
+          description: Optional delivery note.
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/OrderItem"
+```
+
+The converter inlines both `$ref`s, turns `nullable` into a type array, and emits this OpenAI Chat Completions tool:
+
+```json
+{
+  "type": "function",
+  "function": {
+    "name": "create_order",
+    "description": "POST /orders — Create an order",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "customerEmail": {
+          "description": "Email address for the receipt.",
+          "type": "string",
+          "format": "email"
+        },
+        "note": {
+          "description": "Optional delivery note.",
+          "type": ["string", "null"]
+        },
+        "items": {
+          "description": "Line items to order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "sku": { "type": "string" },
+              "quantity": { "type": "integer", "minimum": 1 },
+              "giftWrap": { "type": "boolean", "default": false }
+            },
+            "required": ["sku", "quantity"]
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["customerEmail", "items"]
+    }
+  }
+}
+```
+
+The tool description starts with `POST /orders —` so the model sees the method and path even when the summary is vague. The same spec with OpenAI Responses, Anthropic, and Gemini wrappers is compared in [OpenAI vs Anthropic vs Gemini tool calling JSON](/blog/openai-vs-anthropic-vs-gemini-tool-calling-json/).
+
+## Mapping rules: OpenAPI element to tool schema
+
+| OpenAPI element | Tool schema location | Rule used by the converter |
+| --- | --- | --- |
+| `operationId` | Tool name | Camel case becomes snake case, invalid characters become `_`, length capped at 64, duplicates get `_2` |
+| `summary`, `description` | Tool description | Prefixed with `METHOD /path —`, whitespace collapsed, capped at 400 characters |
+| `parameters` with `in: path` | Input property + `required` | Always required, description prefixed `[path]` |
+| `parameters` with `in: query`, `header`, `cookie` | Input property | Required only when `required: true`, description prefixed `[query]`, `[header]`, or `[cookie]` |
+| JSON `requestBody` object schema | Input properties | Flattened beside parameters; a name clash adds a `body_` prefix |
+| Array or scalar `requestBody` | `body` property | Kept nested, required only when `requestBody.required` is true |
+| `$ref` under `#/` | Inlined recursively | Cycles and unresolved targets are cut and reported as notices |
+| `allOf` | Merged object | Properties and `required` lists are unioned |
+| `nullable: true` | Type array with `"null"` | Also adds `null` to the `enum` when one exists |
+| `x-llm-tool: false` | Excluded | Internal endpoints never reach the model |
+| `deprecated: true` | Excluded | Listed in the skipped notice |
+
+## Wiring the tool back to HTTP
+
+The tool schema tells the model what to send. Your runtime still has to send it. After flattening, a call to `update_order` looks like this:
+
+```ts
+const { orderId, note, ...body } = args;
+const url = new URL(`/orders/${encodeURIComponent(orderId)}`, baseUrl);
+const response = await fetch(url, {
+  method: "PATCH",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  body: JSON.stringify(body),
+});
+```
+
+Keep that mapping explicit. Do not let the model choose the URL, host, or HTTP method, because a tool argument that alters the target turns one endpoint into every endpoint.
+
+## Three edge cases that break naive converters
+
+### 1. Nullable plus a type array inside an enum
+
+`nullable: true` with `enum: [paid, refunded]` produces `type: ["string", "null"]` **and** `enum: ["paid", "refunded", null]`. Without the added `null`, a strict validator rejects a real `null` value even though the type allows it. The same rule applies to OpenAPI 3.1 specs that already use a type array, covered in [OpenAPI 3.0 vs 3.1 nullable fields](/blog/openapi-3-0-vs-3-1-nullable/).
+
+### 2. A body property with the same name as a parameter
+
+A `POST /orders/{id}` operation with an `id` path parameter and an `id` body field cannot have both properties at the top level. The converter keeps the path parameter as `id` and renames the body field to `body_id`. The descriptions still say which is which, so the model sends both values correctly.
+
+### 3. Optional request bodies are flattened
+
+When `requestBody.required` is false but its schema is an object, the converter still flattens the properties and keeps the body's own `required` list. If your endpoint rejects a partial body, mark the body required in the spec or keep the fields optional there. This trade-off keeps tool calls simple: the model sends fields, not a nested wrapper.
+
+## Manual JSON vs script vs browser converter
+
+| Approach | Effort per endpoint | Handles `$ref`, `allOf`, `nullable` | Provider wrappers | Token controls |
+| --- | --- | --- | --- | --- |
+| Hand-write each tool | High, drifts from the spec | Only if you do it by hand | Manual | Manual |
+| Custom build script | One-time code, then rerun on CI | Depends on the JSON Schema library | Manual | Manual |
+| OpenAPI to LLM Tool Calling JSON Converter | Paste or upload once | Yes, local `$ref`s inlined, cycles cut | OpenAI Chat, OpenAI Responses, Anthropic, Gemini | Method and tag filters, compact mode, strict mode |
+
+The converter runs in your browser tab: the spec stays on your machine, and the share link stores the spec in the URL hash, which the browser does not send to a server. If you are starting from sample JSON responses instead of a spec, generate one first with [JSON to OpenAPI](/tools/json-to-openapi/), then convert it. More AI and API utilities are listed under the [AI tooling category](/tools/category/ai/).
+
+## Frequently asked questions
+
+### How do I turn an OpenAPI endpoint into an LLM tool schema?
+
+Use `operationId` for the name, combine method, path, summary, and description into the tool description, and build one object schema from the parameters and JSON body with `$ref`s inlined. Wrap the object in the provider's expected shape.
+
+### Should I expose every endpoint to the agent?
+
+No. Expose the endpoints an agent needs, filtered by method or tag. A smaller tool list cuts tokens and reduces wrong-tool calls; token math and measurements are in [reducing LLM tool schema token bloat](/blog/reduce-llm-tool-schema-token-bloat/).
+
+### What does the agent runtime still need to do?
+
+Map arguments to the path template, query string, headers, and JSON body, execute the request server-side with your own credentials, and return the response body as the tool result. Never let the model set the host or auth header.

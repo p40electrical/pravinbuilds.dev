@@ -1,0 +1,45 @@
+---
+title: "OpenAPI to LLM Tool Calling JSON Converter"
+description: "Ship log: converting OpenAPI 3 YAML or JSON into OpenAI, Anthropic, and Gemini tool schemas in the browser with $ref inlining, filters, and strict mode."
+pubDate: 2026-12-29
+author: ananya-iyer
+relatedTools: ["openapi-to-llm-tools", "json-to-openapi", "json-formatter", "prompt-bloat-checker"]
+---
+
+The OpenAPI to LLM Tool Calling JSON Converter is live: [OpenAPI to LLM Tool Calling JSON Converter](/tools/openapi-to-llm-tools/).
+
+Most AI agent teams already own an OpenAPI document, then hand-write function schemas for their LLM and watch them drift. This tool turns the spec into tool definitions for OpenAI Chat Completions, OpenAI Responses, Anthropic, and Gemini in one paste, with the boring parts handled: `$ref` inlining, parameter and body flattening, nullable types, method and tag filters, and an OpenAI strict mode.
+
+## What shipped
+
+- **YAML and JSON input with real line numbers.** The YAML parser is a small self-contained reader for block mappings, block sequences, flow collections, quoted scalars, and block scalars. JSON input gets the same `Line X, Col Y` error format. Malformed input reports the position instead of failing silently.
+- **One input object per operation.** Path, query, header, and cookie parameters and JSON request body properties are flattened into one object schema. Descriptions are prefixed `[path]`, `[query]`, `[header]`, or `[cookie]`. Body name clashes get a `body_` prefix, and non-object bodies stay nested under `body`.
+- **Local `$ref` inlining with guards.** Pointers under `#/` are resolved recursively, `allOf` members are merged, `oneOf` becomes `anyOf`, recursive cycles are cut at depth 16, and unresolved refs are replaced with an object schema plus a notice.
+- **Four provider wrappers from one spec.** OpenAI Chat Completions (`function.parameters`), OpenAI Responses (flat), Anthropic (`input_schema`), and Gemini (`parametersJsonSchema`).
+- **OpenAI strict mode.** Sets `additionalProperties: false`, moves every property into `required`, makes optional properties nullable, and removes keywords that strict function calling does not accept, with a notice that lists each removed keyword.
+- **Filtering and vendor extension.** Uncheck methods, filter by tag, skip `deprecated: true` operations, and use `x-llm-tool: false` to hide internal endpoints or `x-llm-tool: { name, description }` to override the generated name and description.
+- **Token and size estimate, export, sharing, and MCP.** Shows tool count, parameter count, and an estimate at four characters per token; saves the JSON, shares state through the URL hash, sends output to the JSON Formatter, and ships a `remote-and-stdio` MCP adapter (`openapi_to_llm_tools`, 128 KB cap).
+
+## One technical lesson: a "harmless" YAML subset fails on anchors
+
+The first YAML parser draft copied the block-and-flow reader used by the frontmatter converter. It parsed the sample orders API cleanly and passed every test. Then I checked what real OpenAPI YAML often contains: anchors and aliases such as `&common` and `*common`, and merge keys like `<<: *common`. That parser would have read `*common` as the literal string `*common` and produced a tool schema with a string where an object belonged, with no error.
+
+Instead of expanding anchors, the parser now detects anchor and alias values and merge keys before parsing and returns `Line N: YAML anchors, aliases, and merge keys are not supported. Inline them or convert the spec to JSON first.` A clear rejection is better than a schema that looks valid and lies to the model. A unit test locks that behavior in.
+
+Two smaller decisions came from the same "do not guess" rule. First, parameter names that are not ASCII are rewritten to `param` because function-calling APIs restrict argument keys, while descriptions and enum values keep their Unicode text. Second, Gemini output uses `parametersJsonSchema` instead of `parameters`, because the older `parameters` field is an OpenAPI 3.0 subset with uppercase types and rejects `additionalProperties`; the converted schema keeps that keyword for every other provider.
+
+I did not call the OpenAI, Anthropic, or Gemini APIs with the generated JSON. The wrapper shapes follow each provider's documented tool definitions, and the unit tests assert the wrapper keys, strict-mode transformation, and naming rules. Validate one converted tool against your provider before exposing a large spec.
+
+## Verification
+
+Verified with Biome, `pnpm typecheck`, Vitest unit and MCP adapter tests (24 tests in this tool), `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop and 375 px mobile widths.
+
+## Guides shipped alongside it
+
+- [Convert OpenAPI Spec to LLM Tools: REST API to Agent Tools](/blog/convert-openapi-spec-to-llm-tools/) — mapping table, worked orders API example, runtime dispatch snippet, and edge cases.
+- [Reduce LLM Function Calling Token Bloat for 20+ Endpoints](/blog/reduce-llm-tool-schema-token-bloat/) — measured token counts from the tool and a ranked list of cuts.
+- [OpenAI vs Anthropic vs Gemini Tool Calling JSON Format](/blog/openai-vs-anthropic-vs-gemini-tool-calling-json/) — side-by-side wrapper table and the same endpoint in all four formats.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, companion guides, and a build log. Display numbers are assigned at build time, so parallel branches never collide.

@@ -103,6 +103,8 @@ export default defineConfig({
     }),
     AstroPWA({
       registerType: "autoUpdate",
+      // The eager ToolRunner island holds every tool UI and passed Vite's 2 MiB default.
+      maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
       manifest: {
         name: "PravinBuilds — Utility Tools",
         short_name: "PravinBuilds",
