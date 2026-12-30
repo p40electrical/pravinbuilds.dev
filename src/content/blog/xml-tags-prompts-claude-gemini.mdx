@@ -1,0 +1,133 @@
+---
+title: "Why XML Tags Improve Instruction Following in Claude and Gemini"
+description: "Learn why XML tags help Claude and Gemini follow instructions, how to structure a system prompt with them, and how to test the change safely."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["xml-prompt-formatter", "prompt-bloat-checker", "llm-token-cost-calculator"]
+tags: ["prompt-engineering", "xml", "claude", "gemini", "system-prompts"]
+howToSteps:
+  - "Separate your prompt into role, context, rules, constraints, examples, and output format."
+  - "Paste the plain prompt into the XML Prompt Formatter and review the mapped tags."
+  - "Escape bare < and & characters, and keep any existing tags that you rely on."
+  - "Test the formatted prompt on real inputs and compare failures against the original."
+  - "Check token overhead and trim empty or redundant sections."
+faqs:
+  - question: "Do XML tags improve Claude and Gemini accuracy?"
+    answer: "Tags reduce ambiguity about which text is an instruction and which is data, which helps on long prompts with mixed sections. Treat it as a structural aid, not a guarantee. Measure on your own test inputs before and after the change."
+  - question: "Which XML tag names should I use in a system prompt?"
+    answer: "Use short lowercase names that describe the content, such as role, context, rules, constraints, examples, and output_format. Anthropic's documentation recommends descriptive XML tags, and consistency across prompts helps you read and maintain them."
+  - question: "Do XML tags work with Gemini as well as Claude?"
+    answer: "Yes. Google's Gemini prompting docs use XML-style tags such as example and instruction in their own examples. Both models read tags as text tokens, so the structure helps either way."
+  - question: "How many tokens do XML tags add?"
+    answer: "Each section adds an opening and closing tag, usually two to six tokens depending on the tag name. A prompt with seven sections typically adds well under 100 tokens, which the formatter shows as a before-and-after estimate."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+XML tags give a model explicit boundaries between role, context, rules, examples, and user input, so it can tell instructions from data. Anthropic's prompt engineering documentation recommends XML tags for complex prompts, and Google's Gemini prompting guides use the same convention in their examples. Wrap each section in a short, consistent tag, then test the output on your own inputs before relying on it.
+
+<ToolCallout slug="xml-prompt-formatter" />
+
+## Why XML tags improve instruction following
+
+A long system prompt usually mixes several kinds of text: who the model is, facts about the project, hard rules, examples, and the shape of the answer. When all of that sits in plain paragraphs, the model has to infer where one instruction ends and reference material begins. Ambiguity grows with prompt length and with headings that look like ordinary prose.
+
+XML tags make the boundaries literal. The model sees `<rules>…</rules>` next to `<context>…</context>` and can weight each block differently. Anthropic's documentation says tags help Claude recognize how instructions and data are separated and recommends them especially for complex prompts. Google's Gemini guides use tags such as `<example>` and `<instruction>` in their own prompt examples. Neither vendor promises that tags alone raise accuracy; the gain comes from clearer structure and from testing what works for your task.
+
+## How to structure a system prompt with XML tags
+
+A practical system prompt usually has six to eight sections. The formatter maps common headings to this vocabulary automatically:
+
+| Section | XML tag | What goes inside |
+| --- | --- | --- |
+| Role | `<role>` | One or two sentences about who the model is |
+| Context | `<context>` | Project facts, audience, or reference material |
+| Task | `<task>` | The single job to do on this request |
+| Rules | `<rules>` | Positive instructions and required checks |
+| Constraints | `<constraints>` | Hard limits: never, do not, avoid |
+| Examples | `<examples>` | One or two input and output pairs |
+| Output format | `<output_format>` | Exact structure, fields, and fallback text |
+| Style | `<style>` | Tone, voice, length, formatting preferences |
+
+Keep tag names short and consistent across prompts. Do not nest tags deeply unless the content really is hierarchical, such as `<examples>` containing several `<example>` blocks. Every opening tag needs a closing tag.
+
+## Before and after: a plain prompt versus an XML prompt
+
+Here is the same instruction written both ways. The wording is identical; only the boundaries changed.
+
+```text
+Before:
+You are a code reviewer. The repo uses pnpm and Vitest.
+Read the changed files before commenting.
+Never approve a PR that fails tests.
+Return Markdown with Summary, Blocking Issues, and Suggestions.
+
+After:
+<system_prompt>
+  <role>
+    You are a code reviewer.
+  </role>
+  <context>
+    The repo uses pnpm and Vitest.
+  </context>
+  <rules>
+    Read the changed files before commenting.
+  </rules>
+  <constraints>
+    Never approve a PR that fails tests.
+  </constraints>
+  <output_format>
+    Return Markdown with Summary, Blocking Issues, and Suggestions.
+  </output_format>
+</system_prompt>
+```
+
+The XML version adds five tag pairs. At about four characters per token, the tags cost roughly 20 tokens, while the original sentence-level content is unchanged. The formatter reports this overhead instead of hiding it.
+
+## Edge cases to handle before you paste the prompt
+
+XML tags are still text to the model, so a few characters can break the structure.
+
+**Bare angle brackets and ampersands.** A rule like "use `x < y`" or "keep Q&A short" contains characters that make XML invalid if left raw. Escape `<` as `&lt;` and `&` as `&amp;`. The [XML Prompt Formatter](/tools/xml-prompt-formatter/) does this automatically and reports how many characters it escaped.
+
+**Tags that are already in the prompt.** If your prompt already uses `<email>` or `<untrusted_content>` delimiters, do not escape them. The formatter keeps well-formed tag tokens as markup and only escapes stray characters.
+
+**Fenced code blocks.** A `# comment` inside a Python or shell sample must not become a heading. The parser tracks code fences and leaves their contents untouched.
+
+**Prompts that are already XML.** Wrapping a prompt that already has a `<system_prompt>` root produces nested roots. The formatter detects this and skips the extra wrapper.
+
+## Compare XML tags with other structuring options
+
+| Approach | Strengths | Weaknesses | Best for |
+| --- | --- | --- | --- |
+| Plain paragraphs | Fast to write, natural | Weak boundaries in long prompts | Very short prompts |
+| Markdown headings | Readable, familiar | Headings look like content to a model | Human docs and short prompts |
+| XML tags | Explicit boundaries, vendor docs use them | Adds a few tokens, needs escaping | System prompts with mixed sections |
+| JSON block | Strict types for structured data | Hard to write long prose inside | Configuration and schemas |
+| Random delimiters | Harder to guess for attackers | Unreadable, easy to typo | Untrusted-input isolation (with escaping) |
+
+## Test the change instead of assuming it
+
+Formatting is a hypothesis, not a result. Pick five to ten real inputs that your prompt must handle, including one adversarial or unusual case. Run them against the plain and XML versions, and compare failures, not just the average. Keep the version that wins on the cases you care about.
+
+If the formatted prompt feels bloated, send it to the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) to find duplicate rules, opposite-polarity conflicts, and filler. When you want to estimate the price of the extra tokens per request, use the [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/).
+
+For a ready-to-copy starting point, see the [XML system prompt templates](/blog/xml-system-prompt-templates-coding-writing-extraction/). For untrusted input, read the [prompt injection delimiter guide](/blog/prevent-prompt-injection-xml-delimiters/).
+
+## Frequently asked questions
+
+### Do XML tags improve Claude and Gemini accuracy?
+
+Tags reduce ambiguity about which text is an instruction and which is data, which helps on long prompts with mixed sections. Treat it as a structural aid, not a guarantee. Measure on your own test inputs before and after the change.
+
+### Which XML tag names should I use?
+
+Short lowercase names that describe the content: `role`, `context`, `rules`, `constraints`, `examples`, `output_format`. Anthropic's documentation recommends descriptive XML tags, and consistency across prompts makes them easier to maintain.
+
+### Do XML tags work with Gemini as well as Claude?
+
+Yes. Google's Gemini prompting docs use XML-style tags such as `<example>` and `<instruction>` in their own examples. Both models read tags as text tokens, so the structure helps either way.
+
+### How many tokens do XML tags add?
+
+Each section adds an opening and closing tag, usually two to six tokens depending on the tag name. A prompt with seven sections typically adds well under 100 tokens. The formatter shows a before-and-after estimate using about four characters per token.
