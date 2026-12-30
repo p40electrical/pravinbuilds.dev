@@ -1,0 +1,188 @@
+---
+title: "How Zero-Width Spaces and Hidden Unicode Characters Break Code and JSON"
+description: "Zero-width spaces, BOMs, and non-breaking spaces look blank but break code and JSON. See the invisible code points and how to detect and remove them."
+pubDate: 2026-12-30
+author: ananya-iyer
+relatedTools: ["invisible-unicode-cleaner", "json-formatter", "prompt-injection-highlighter"]
+tags: ["unicode", "zero-width-space", "json", "debugging", "ai-text"]
+howToSteps:
+  - "Copy the failing text into a plain-text editor that shows code points, or paste it into a browser scanner that reads every Unicode character."
+  - "Look for U+200B, U+FEFF, U+00A0, smart quotes, bidi controls, variation selectors, and tag characters; each one is a real character even when nothing appears on screen."
+  - "Remove hidden format characters and normalize non-breaking spaces, then re-run the parser or compiler to confirm the fix."
+  - "Validate JSON in a formatter after cleaning and add a regex check to CI so invisible characters do not return."
+faqs:
+  - question: "What is the code point for a zero-width space?"
+    answer: "U+200B ZERO WIDTH SPACE. It has zero display width and is not a space character according to JavaScript's \\s class, so trimming with .trim() does not remove it. Other common invisible code points are U+FEFF (BOM or ZERO WIDTH NO-BREAK SPACE), U+2060 WORD JOINER, U+200C ZERO WIDTH NON-JOINER, and U+200D ZERO WIDTH JOINER."
+  - question: "Why does JSON.parse reject a file with a BOM?"
+    answer: "JSON whitespace is limited to space, tab, line feed, and carriage return. U+FEFF before the opening brace is not valid JSON whitespace, so JavaScript throws an unexpected token error, and U+00A0 outside a string fails the same way. Strip the BOM or decode the file with an explicit UTF-8 decoder that drops it before calling JSON.parse."
+  - question: "Can invisible characters hide inside a valid JSON string?"
+    answer: "Yes. JSON allows most Unicode characters inside string values, including U+200B, so JSON.parse succeeds. The string is still not equal to the clean version, which breaks API keys, map lookups, URL comparisons, and hashes. Search the parsed values for the flagged code points when a value looks identical but comparisons fail."
+  - question: "Are these invisible characters an AI watermark?"
+    answer: "Usually not in the formal sense. Mainstream AI providers do not document character-based watermarks, but LLM output often picks up zero-width spaces, non-breaking spaces, smart quotes, and variation selectors from web training data, PDFs, or office tools. Variation selectors and tag characters can also carry hidden payloads, which is why scanners flag them."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A pasted snippet can look perfectly clean and still fail with `Invalid or unexpected token`, `invalid non-printable character U+200B`, or `Unexpected token` from `JSON.parse`. The cause is often a character that has no visible width: a zero-width space between two letters, a BOM before the first brace, or a non-breaking space where a normal space should be.
+
+> Zero-width spaces (U+200B), BOMs (U+FEFF), non-breaking spaces (U+00A0), smart quotes, bidi controls, variation selectors, and tag characters are Unicode code points that render as nothing or as ordinary punctuation. Parsers treat them as real characters, so pasted code, JSON, and CSV fail or compare unequal. Detect them with the code-point table and regex below, then remove them with the browser cleaner.
+
+<ToolCallout slug="invisible-unicode-cleaner" />
+
+## The invisible Unicode code points that break files
+
+Copy-paste is lossy in both directions. Web pages, PDFs, design tools, and chat interfaces often insert characters that a code editor does not show.
+
+| Code point | Unicode name | Category | Common effect |
+| --- | --- | --- | --- |
+| `U+200B` | ZERO WIDTH SPACE | zero-width | Joins two tokens (`const count`), breaks JavaScript/Python identifiers, survives `.trim()` |
+| `U+200C` | ZERO WIDTH NON-JOINER | zero-width | Breaks identifiers in code, meaningful in Persian and Indic text |
+| `U+200D` | ZERO WIDTH JOINER | zero-width | Glues emoji sequences and some scripts, breaks identifiers in strict parsers |
+| `U+FEFF` | ZERO WIDTH NO-BREAK SPACE (BOM) | zero-width | Invalid before a JSON value, shows as an invisible first character in files |
+| `U+00AD` | SOFT HYPHEN | zero-width | Appears inside pasted words, breaks exact string comparison |
+| `U+2060` | WORD JOINER | zero-width | Prevents line breaks, invisible in editors, breaks tokens |
+| `U+00A0` | NO-BREAK SPACE | space | Looks like a space, fails JSON and YAML indentation, breaks shell commands |
+| `U+202E` | RIGHT-TO-LEFT OVERRIDE | bidi control | Reorders displayed text (Trojan Source), can disguise an extension or comment |
+| `U+FE0F` | VARIATION SELECTOR-16 | watermark | Changes emoji presentation, can carry hidden bits |
+| `U+E0041` | TAG CHARACTER (A) | watermark | Invisible payload built from ASCII mapped into the tag block |
+
+Tag characters occupy `U+E0000` to `U+E007F`, and the supplementary variation selectors occupy `U+E0100` to `U+E01EF`. Both ranges are invisible in normal text. Researchers have shown that hidden instructions can be encoded in tag characters, and scanners such as the [Prompt Injection Highlighter](/tools/prompt-injection-highlighter/) treat them as suspicious when they appear in pasted HTML or prompts.
+
+## Why code fails even when the editor looks normal
+
+Every language has its own tokenizer, and each one reacts differently to characters that render as blank.
+
+### JavaScript and TypeScript
+
+`U+200B` is not allowed in an identifier, so this line fails to parse even though it looks like a normal declaration:
+
+```js
+const\u200Bcount = 1;
+// SyntaxError: Invalid or unexpected token
+```
+
+A non-breaking space between `const` and the name can also fail, because JavaScript whitespace does not include `U+00A0` in every position where people expect it. In browsers, the error often points at a column that looks like the middle of a word.
+
+### Python
+
+Python 3 reports the exact code point for invalid non-printing characters:
+
+```python
+count\u200B = 1
+# SyntaxError: invalid non-printable character U+200B
+```
+
+This message is helpful because it names the character. Other languages are less specific and only report an unexpected token.
+
+### JSON
+
+JSON has a small, strict grammar. Whitespace is only space (`U+0020`), tab (`U+0009`), line feed (`U+000A`), and carriage return (`U+000D`). A BOM at the start of the file or a non-breaking space between `{` and a key is rejected:
+
+```js
+JSON.parse("\uFEFF{\"ok\":true}");
+// SyntaxError: Unexpected token '\uFEFF' ... is not valid JSON
+
+JSON.parse("{\u00A0\"ok\":true}");
+// SyntaxError: Expected double-quoted property name in JSON
+```
+
+Smart quotes cause the same class of error. `JSON.parse("\u201Cok\u201D: true")` fails because JSON requires `"` (U+0022) around keys and strings.
+
+### Inside a JSON string, the parser may not complain
+
+This is the quiet failure. `U+200B` inside a string value is legal JSON, so parsing succeeds and comparisons still fail:
+
+```js
+const a = JSON.parse('{"key":"value\u200B"}');
+a.key === "value"; // false
+"value\u200B".length; // 6, not 5
+new Set([a.key]).has("value"); // false
+```
+
+The same problem hits API keys, feature flags, URL slugs, cache keys, and HMAC inputs. If two values look identical in logs but do not match in code, compare their code points before you blame the database.
+
+## Detection regex and a code-point check
+
+A regex with the `u` flag finds the most common invisible characters in one pass:
+
+```js
+const INVISIBLE_RE =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
+const found = "zero\u200Bwidth".match(INVISIBLE_RE) ?? [];
+console.log(found.length, found[0].codePointAt(0).toString(16));
+// 1 "200b"
+```
+
+Use `String.prototype.match` with a global regex rather than `RegExp.prototype.test`, because `test` advances `lastIndex` on a global regex and gives different answers on repeated calls. The regex above does not include `U+00A0` or smart quotes, because those need a separate decision: editorial prose may want to keep curly quotes.
+
+For a full scan, loop over code points instead of UTF-16 code units so astral characters such as `U+E0041` are inspected as one unit:
+
+```js
+const targets = new Set([0x200b, 0xfeff, 0x00a0, 0x202e, 0xe0041]);
+let line = 1;
+let column = 1;
+for (const ch of text) {
+  const cp = ch.codePointAt(0);
+  if (targets.has(cp)) console.log(`line ${line}, col ${column}: U+${cp.toString(16).toUpperCase()}`);
+  if (cp === 0x0a) {
+    line += 1;
+    column = 1;
+  } else {
+    column += 1;
+  }
+}
+```
+
+## Cleanup workflow that keeps positions visible
+
+The [Invisible Unicode & AI Watermark Cleaner](/tools/invisible-unicode-cleaner/) runs this scan in the browser tab and shows the result as a table:
+
+1. Paste the failing draft or snippet into the input.
+2. Read the **Detected in input** table: each row shows the code point, Unicode name, category, count, first line and column, and whether the character was removed, replaced, or kept.
+3. Click a row to select the first occurrence in the input and confirm it is where you expected.
+4. Keep zero-width joiners if the text contains emoji sequences or Persian, Arabic, and Indic scripts; enable **Smart quotes, dashes & ellipsis** when the text is code, JSON, CSV, or terminal output rather than prose.
+5. Copy the cleaned text, or send it straight to the [JSON Formatter & Validator](/tools/json-formatter/) to confirm the document parses.
+
+## Comparing cleanup approaches
+
+| Approach | Finds line and column? | Handles astral tag characters? | Normalizes smart punctuation? | Runs without install? |
+| --- | --- | --- | --- | --- |
+| Manual find and replace in an editor | Only if you search each code point | No | One character at a time | Yes |
+| Regex in a script | Only if you add an index loop | Yes, with `u` and `\u{...}` | Separate rules needed | Yes |
+| Word processor spell check | No | No | No | Yes |
+| Browser cleaner | Yes, first occurrence per code point | Yes | Optional toggles | Yes |
+| Hex editor | Yes, as raw bytes | Yes | No | No |
+
+## Edge cases to check before cleaning everything
+
+- **Emoji sequences.** Family and profession emoji use `U+200D` between people or objects. Removing every joiner turns one emoji into several. Keep zero-width joiners when the text is marketing copy, chat, or social posts.
+- **Right-to-left scripts.** `U+200C` and `U+200D` are part of normal spelling in Persian, Arabic, and some Indic languages. Bidi control characters are different: `U+202A` to `U+202E` and `U+2066` to `U+2069` are formatting overrides that rarely belong in pasted source code.
+- **Smart quotes in code comments.** A curly quote inside a comment is harmless; inside a string it changes the value. Clean code and JSON with typography normalization on, and keep prose curly if your style guide requires it.
+- **BOM at the start of UTF-8 files.** Some Windows tools add `U+FEFF` when saving UTF-8. Remove it in the content, and also decode files with `TextDecoder("utf-8", { ignoreBOM: false })` or strip the first character before `JSON.parse`.
+- **Variation selectors on emoji.** `U+FE0F` forces emoji presentation and `U+FE0E` forces text presentation. Removing them can change how an emoji renders, so check the output if your text contains emoji.
+
+## Frequently asked questions
+
+### What is the code point for a zero-width space?
+
+`U+200B ZERO WIDTH SPACE`. It has zero display width and is not matched by JavaScript's `\s` class, so `trim()` does not remove it. Other common invisible code points are `U+FEFF` (BOM), `U+2060` WORD JOINER, `U+200C` ZERO WIDTH NON-JOINER, and `U+200D` ZERO WIDTH JOINER.
+
+### Why does `JSON.parse` reject a file with a BOM?
+
+JSON whitespace is limited to space, tab, line feed, and carriage return. `U+FEFF` before the opening brace is not valid JSON whitespace, so JavaScript throws an unexpected token error. `U+00A0` outside a string fails the same way. Strip the BOM or decode the file with an explicit UTF-8 decoder that drops it before calling `JSON.parse`.
+
+### Can invisible characters hide inside a valid JSON string?
+
+Yes. JSON allows most Unicode characters inside string values, including `U+200B`, so `JSON.parse` succeeds. The string is still not equal to the clean version, which breaks API keys, map lookups, URL comparisons, and hashes. Search parsed values for flagged code points when a value looks identical but comparisons fail.
+
+### Are these invisible characters an AI watermark?
+
+Usually not in the formal sense. Mainstream AI providers do not document character-based watermarks, but LLM output often picks up zero-width spaces, non-breaking spaces, smart quotes, and variation selectors from web training data, PDFs, or office tools. Variation selectors and tag characters can also carry hidden payloads, which is why scanners flag them.
+
+## Related reading
+
+- [Cleaning Non-Breaking Spaces and Smart Quotes from AI-Generated Copy](/blog/clean-non-breaking-spaces-smart-quotes-ai-copy/)
+- [Why Pasted LLM Code Fails Compilation (And How to Detect Invisible Characters)](/blog/pasted-llm-code-fails-compilation-invisible-unicode/)
+- [Fixing "Unexpected Token" Errors When Parsing NDJSON Files in JavaScript](/blog/fix-unexpected-token-json-parse-ndjson/)
+- [Format and validate JSON safely](/blog/format-and-validate-json-safely/)
