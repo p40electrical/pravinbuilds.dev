@@ -1,0 +1,141 @@
+---
+title: "What Is llms.txt and How Does It Help Your Site Get Cited by AI Search?"
+description: "llms.txt is a Markdown index at your site root that lists key pages for AI crawlers. See its structure, what it does for citations, and how to test it."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["llms-txt-generator", "xml-sitemap-to-csv"]
+tags: ["llms.txt", "generative-engine-optimization", "ai-search", "seo"]
+howToSteps:
+  - "Write a one-sentence summary of the site and list the canonical pages that answer your main questions."
+  - "Group those pages under short H2 headings, and put secondary links such as changelogs and status pages in an Optional section."
+  - "Publish the file as plain Markdown at https://yourdomain.com/llms.txt and verify it returns 200 with a text content type."
+  - "Re-crawl the links and update the file when pages move, so the index never points at redirects or 404s."
+faqs:
+  - question: "Who invented llms.txt and is it an official standard?"
+    answer: "Jeremy Howard of Answer.AI proposed llms.txt in September 2024, and the specification is published at llmstxt.org. It is a community proposal, not a ratified web standard like robots.txt (RFC 9309) or the sitemap protocol. No major AI search vendor documents llms.txt as a required or ranking signal, so treat it as a clear, low-cost signal for crawlers and agents that choose to read it."
+  - question: "Does an llms.txt file make ChatGPT or Perplexity cite my page?"
+    answer: "No file can guarantee a citation. AI search answers draw from crawled pages, and the systems that rank those passages are not public. An llms.txt file can still help: it names your strongest pages, says what each one covers, and points to the canonical URL rather than a duplicate. That removes guesswork for an agent that uses the file, but page quality, crawl access, and internal links do more of the work."
+  - question: "Should I block training crawlers in robots.txt if I publish llms.txt?"
+    answer: "Those are separate decisions. robots.txt controls access for all crawlers; llms.txt only lists pages. Do not block AI search fetchers such as OAI-SearchBot, Claude-SearchBot, or PerplexityBot if you want your pages to appear in AI answers. Training-only crawlers like GPTBot are a separate policy choice that you can disallow without affecting the search fetchers."
+  - question: "What is the difference between llms.txt and llms-full.txt?"
+    answer: "llms.txt is a compact Markdown index: an H1 project name, a blockquote summary, and H2 sections of link lists with one-line notes. llms-full.txt is an optional companion that expands those entries into full page text, so a crawler can read the whole documentation set in one request. Publishing llms.txt is enough to start; add llms-full.txt when your docs are small enough to duplicate as one file."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+llms.txt is a plain Markdown file placed at the root of a website to give large language models and AI agents a short, curated list of the site's most useful pages. The proposal was published by Jeremy Howard of Answer.AI in September 2024, and the format is documented at [llmstxt.org](https://llmstxt.org/). It is designed to sit beside the messy parts of a site: navigation, cookie banners, JavaScript-rendered menus, and marketing pages that add no context.
+
+> llms.txt is a Markdown index at your site root with an H1 project name, a blockquote summary, and H2 sections of annotated links to the pages worth reading. AI crawlers and agents that support the convention can read it for a clean map of the site. It is a community proposal, not a ranking standard, and it complements robots.txt and sitemap.xml rather than replacing them.
+
+<ToolCallout slug="llms-txt-generator" />
+
+## The structure the specification describes
+
+The format is deliberately small, which is why a plain text editor is enough to write it:
+
+```markdown
+# Acme Analytics
+
+> Privacy-first product analytics for indie SaaS teams: one script tag, cookieless tracking, and a SQL query API.
+
+Acme Analytics is a hosted product. Start with the install guide, then use the query API for automation.
+
+## Documentation
+
+- [Install the tracking script](https://acme-analytics.example/docs/install/): Add one 2 KB script tag served from your own domain.
+- [Query API reference](https://acme-analytics.example/docs/api/): REST and SQL endpoints with sample responses.
+
+## Optional
+
+- [Changelog](https://acme-analytics.example/changelog/): Every release with dates and migration notes.
+```
+
+Each part has a job:
+
+| Element | Markdown | Purpose | Common mistake |
+| --- | --- | --- | --- |
+| Project name | `# Name` | Required H1 that names the site or product | Using a tagline or a keyword string instead of the name |
+| Summary | `> sentence` | Required blockquote that explains what the site is | Leaving it out or writing three paragraphs |
+| Details | paragraph | Optional context between the summary and the first section | Repeating the marketing hero copy |
+| Sections | `## Group` | H2 headings that group related links | Mixing tutorials, pricing, and legal pages in one list |
+| Link entries | `- [Title](URL): note` | One line per page with a short, factual note | Links that redirect, 404, or point to duplicates |
+| Optional | `## Optional` | Secondary links a crawler can skip when context is short | Hiding your best pages in Optional |
+
+The specification calls for links to be the main content. llms.txt is not a place for embedded HTML, tracking scripts, or long essays. If you need the full text, the companion file `llms-full.txt` holds expanded page content, and the index stays short.
+
+## What llms.txt can and cannot do for AI citations
+
+Here is the honest version, because the internet has plenty of hype about this file.
+
+**What it can do:**
+
+- **Reduce ambiguity.** When an agent reads your llms.txt, it gets your canonical URLs and a one-line description of each. It does not have to guess whether `/pricing/` or `/pricing-old/` is current.
+- **Name your best pages.** A crawler that budgets its reads can pick the installation guide and API reference first instead of the ninth feature landing page.
+- **Cost almost nothing.** It is a static text file. No JavaScript, no build step required, no server dependency.
+- **Signal intent to AI-focused tools.** Coding agents, documentation assistants, and some browser agents look for `/llms.txt` before crawling a documentation site.
+
+**What it cannot do:**
+
+- **It is not a ratified standard.** robots.txt is defined in RFC 9309 and sitemaps follow a protocol adopted by Google, Bing, and others. llms.txt is a community proposal with no IETF or W3C status.
+- **It does not guarantee crawling or citation.** Major AI search engines do not document llms.txt as a ranking input. Google Search still discovers pages through links and the XML sitemap. An answer engine cites a page because its content answers the question, not because a text file asked it to.
+- **It does not control access.** Use robots.txt for crawl rules. A `Disallow` in robots.txt is still respected whether or not llms.txt lists the URL.
+- **It does not repair bad pages.** If a page is thin, blocked, slow, or behind a login wall, listing it in llms.txt will not make it useful.
+
+The practical framing: llms.txt is a site map for readers that prefer Markdown. Build it because it is cheap and clear, not because it is a cheat code.
+
+## llms.txt compared with sitemap.xml and robots.txt
+
+| File | Location | Format | Answers the question | Read by |
+| --- | --- | --- | --- | --- |
+| `robots.txt` | `/robots.txt` | Text directives | "Which URLs may a crawler fetch?" | Search and AI crawlers, as an access rule (RFC 9309) |
+| `sitemap.xml` | `/sitemap.xml` | XML | "Which URLs exist and when did they change?" | Google, Bing, and other search crawlers |
+| `llms.txt` | `/llms.txt` | Markdown | "Which pages are most useful, and what are they about?" | AI agents and crawlers that choose to read it |
+
+A healthy site publishes all three. robots.txt allows the crawlers you want, sitemap.xml gives search engines the complete URL inventory, and llms.txt gives AI-focused readers a curated summary. The [three-file comparison guide](/blog/llms-txt-vs-robots-txt-vs-sitemap-xml/) covers the exact bot names and directives for each.
+
+## How to make an llms.txt file that survives real crawlers
+
+The syntax is easy. The hard part is the page list: most sites have more pages than belong in a short index, and stale links make the file worse than no file at all.
+
+1. **Start from your sitemap, not from memory.** Export the live URLs with the [XML sitemap to CSV extractor](/tools/xml-sitemap-to-csv/), then keep the rows that answer real questions: product pages, pricing, docs, guides, and comparison pages.
+2. **Choose one section per intent.** Group pages under plain names such as `Docs`, `Guides`, `Compare`, and `Pricing`. A crawler reads headings as topic labels; a heading called "Resources" tells it nothing.
+3. **Write a factual note for every link.** "Free up to 10k events per month, then $19 per month" is useful. "Learn more" is not. If you cannot write a sentence about a page, ask whether it belongs in the index.
+4. **Match the canonical URL.** If `/pricing` redirects to `/pricing/`, list the trailing-slash version. Redirect chains waste the crawler's budget and split signals.
+5. **Keep Optional truly optional.** Changelogs, status pages, legal terms, and press kits belong in `## Optional` so a crawler with a small context budget can stop after the main sections.
+6. **Publish the file at the site root and test it.** Fetch `https://yourdomain.com/llms.txt` in a private window and confirm a 200 status, a `text/plain` or `text/markdown` content type, and no HTML wrapper around the Markdown.
+
+The [llms.txt generator](/tools/llms-txt-generator/) does steps 2 through 5 from a pasted page list or sitemap export: it validates every URL, resolves relative paths, removes duplicates after trailing-slash normalization, keeps Optional last, and flags entries with no description. It runs in your browser tab, so your draft page list stays on your device. For a ready-to-edit file, the [portfolio template walkthrough](/blog/llms-txt-template-solo-developer-portfolio/) includes a complete copy-paste example.
+
+## Three edge cases that make a valid-looking file fail
+
+### 1. The site is served under a subpath or a non-canonical host
+
+If your docs live at `docs.example.com` or `example.com/docs/`, a relative link like `/install/` in llms.txt points at the wrong host or path once a tool resolves it against the wrong base. Write absolute `https://` URLs in the file. If you build from relative rows, set the base URL correctly and check the output before you commit it.
+
+### 2. File links get a trailing slash they should not have
+
+A trailing-slash rule that applies to every URL turns `https://example.com/llms.txt` into `https://example.com/llms.txt/` and `https://example.com/feed.xml` into a 404. Only directory-style paths should get the slash. Extension-like last segments (`.txt`, `.xml`, `.json`, `.pdf`) should stay untouched.
+
+### 3. The page list drifts after a redesign
+
+An llms.txt file is a manual index, and manual indexes rot. Add a check to your release routine: fetch the file, follow every link, and confirm each one returns 200 without a redirect. If you already audit `sitemap.xml` on a schedule, audit llms.txt in the same pass. A file full of 301s teaches a crawler that the index is unreliable.
+
+## Frequently asked questions
+
+### Who invented llms.txt and is it an official standard?
+
+Jeremy Howard of Answer.AI proposed llms.txt in September 2024, and the specification is published at llmstxt.org. It is a community proposal, not a ratified web standard like robots.txt (RFC 9309) or the sitemap protocol. No major AI search vendor documents llms.txt as a required or ranking signal, so treat it as a clear, low-cost signal for crawlers and agents that choose to read it.
+
+### Does an llms.txt file make ChatGPT or Perplexity cite my page?
+
+No file can guarantee a citation. AI search answers draw from crawled pages, and the systems that rank those passages are not public. An llms.txt file can still help: it names your strongest pages, says what each one covers, and points to the canonical URL rather than a duplicate. That removes guesswork for an agent that uses the file, but page quality, crawl access, and internal links do more of the work.
+
+### Should I block training crawlers in robots.txt if I publish llms.txt?
+
+Those are separate decisions. robots.txt controls access for all crawlers; llms.txt only lists pages. Do not block AI search fetchers such as OAI-SearchBot, Claude-SearchBot, or PerplexityBot if you want your pages to appear in AI answers. Training-only crawlers like GPTBot are a separate policy choice that you can disallow without affecting the search fetchers.
+
+### What is the difference between llms.txt and llms-full.txt?
+
+llms.txt is a compact Markdown index: an H1 project name, a blockquote summary, and H2 sections of link lists with one-line notes. llms-full.txt is an optional companion that expands those entries into full page text, so a crawler can read the whole documentation set in one request. Publishing llms.txt is enough to start; add llms-full.txt when your docs are small enough to duplicate as one file.
+
+Next, compare the three site-root files in [llms.txt vs robots.txt vs sitemap.xml](/blog/llms-txt-vs-robots-txt-vs-sitemap-xml/), or generate your first file with the [llms.txt Generator](/tools/llms-txt-generator/).

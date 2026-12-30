@@ -1,0 +1,39 @@
+---
+title: "Build Log: llms.txt Generator for Website AI Indexing"
+description: "Ship log for the llms.txt generator: one-page format that accepts pipe rows, Markdown links, and plain URLs, plus why Optional always renders last."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["llms-txt-generator", "xml-sitemap-to-csv", "prompt-bloat-checker"]
+---
+
+Today I shipped the [llms.txt Generator for Website AI Indexing](/tools/llms-txt-generator/), a browser tool that turns a page list, Markdown links, or plain URLs into a valid `llms.txt` or `llms-full.txt` file.
+
+The format itself is small: an H1 name, a blockquote summary, H2 sections of annotated links, and an Optional section. Writing it by hand is easy until the page list grows past twenty entries. Then relative links resolve against the wrong host, `/pricing` and `/pricing/` both appear, and a stale `ftp://` or `javascript:` row slips into a file you publish at the root of your site.
+
+## What shipped
+
+- **Three input formats in one textarea.** Rows in `URL | Title | Description | Section` form, Markdown link lists with `- [Title](URL): note`, plain URLs, and `## Section` headings that set the section for the lines below. The parser picks the format per line, so a list pasted from a sitemap export and a section pasted from a doc page can be combined in one pass.
+- **URL validation and canonical cleanup.** Relative paths resolve against the base URL, only `http://` and `https://` links are kept, fragments are removed, and trailing slashes are added only when the last path segment has no file extension, so `/llms.txt` and `/report.pdf` keep their exact form. Duplicate URLs after normalization are dropped and counted.
+- **Optional always last.** Entries grouped under an `Optional` heading render at the end even when the input declares that section first, matching the order the specification suggests for secondary links.
+- **Titles derived when missing.** A row with no title gets one from the last URL path segment, with a note in the review list so you can replace it.
+- **Two outputs.** `llms.txt` produces the compact link index. `llms-full.txt` expands each entry into a heading link and description paragraph, ready for page body text to be pasted below.
+- **Audit counts and inline notes.** Pages, sections, output bytes, an estimated token count, duplicates removed, invalid rows skipped, and line-numbered notes for missing descriptions or derived titles.
+- **Share state and download.** Share links keep the page list and options in the URL hash, and the file downloads as `llms.txt` or `llms-full.txt`. Everything runs in the browser tab; nothing is uploaded.
+
+## The lesson: a parser must not treat every token as a URL
+
+The first draft accepted any single token with no whitespace as a plain URL. That seemed harmless until the test suite fed it a line from a hostile paste: `<script>alert(1)</script>`. It has no spaces, so the parser handed it to `new URL(value, base)`, and the browser happily resolved it as a percent-encoded relative path on the base host. The "invalid entry" became a valid page in the output, wrapped in a Markdown link.
+
+The fix was to separate candidate parsing from URL resolution. A plain token only counts as a URL when it starts with `/` or an explicit `http://` or `https://` scheme. Everything else must use the pipe format or a Markdown link, and the URL check still rejects non-HTTP schemes such as `javascript:` and `ftp:`. The test now includes that `<script>` line and asserts it never reaches the output, along with `ftp://` rows and relative paths with no base URL.
+
+The second lesson was ordering. The first generator emitted sections in first-seen order, which meant a pasted file with `## Optional` near the top produced an index where the low-priority links appeared before the documentation. Sorting the map keys was not enough because the Optional heading can be cased or positioned anywhere. The builder now pulls the Optional section out of the name list and appends it at the end, and a test feeds Optional first to lock the behavior in.
+
+I have not measured whether any specific AI crawler fetches `/llms.txt` for a given site, and the tool does not claim a ranking effect. It checks the structure the specification describes and keeps the link list canonical.
+
+## Progress
+
+Companion guides:
+
+- [What Is llms.txt and How Does It Help Your Site Get Cited by AI Search?](/blog/what-is-llms-txt-ai-search-citations/)
+- [How to Structure llms.txt and llms-full.txt for Solo Developer Portfolios](/blog/llms-txt-template-solo-developer-portfolio/)
+- [llms.txt vs robots.txt vs sitemap.xml: What Each File Does in 2026](/blog/llms-txt-vs-robots-txt-vs-sitemap-xml/)

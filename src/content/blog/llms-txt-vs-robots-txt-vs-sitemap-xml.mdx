@@ -1,0 +1,158 @@
+---
+title: "llms.txt vs robots.txt vs sitemap.xml: What Each File Does in 2026"
+description: "Compare llms.txt, robots.txt, and sitemap.xml by purpose, format, and the bots that read them. See which file fixes your indexing problem."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["llms-txt-generator", "xml-sitemap-to-csv", "gsc-generative-ai-audit-cli"]
+tags: ["llms.txt", "robots.txt", "sitemap", "technical-seo"]
+howToSteps:
+  - "Confirm robots.txt allows the search and AI search crawlers you want to reach your pages."
+  - "Keep sitemap.xml complete and submit it to Google Search Console and Bing Webmaster Tools."
+  - "Publish llms.txt as a curated Markdown index of your best canonical pages, separate from crawl rules."
+  - "Check all three after a migration or URL change so none of them points at redirects or gone pages."
+faqs:
+  - question: "Does llms.txt replace robots.txt or sitemap.xml?"
+    answer: "No. Each file answers a different question. robots.txt states which crawlers may fetch which paths, sitemap.xml lists every URL you want indexed and its last modification date, and llms.txt summarizes the key pages in Markdown for AI agents. A site needs robots.txt and sitemap.xml for search indexing; llms.txt is an optional addition for AI-focused readers."
+  - question: "Can I put Disallow in llms.txt to block a crawler?"
+    answer: "No. llms.txt has no access-control syntax and crawlers do not treat it as a rule file. Use robots.txt to disallow paths or a specific user agent. If you block an AI search crawler in robots.txt, it will not read your llms.txt either, because it cannot fetch the file."
+  - question: "Which bots read llms.txt in 2026?"
+    answer: "No major search engine documents llms.txt as a required input. The file is read by tools and agents that choose to support the community proposal at llmstxt.org, such as some documentation assistants, coding agents, and site-aware browser tools. Google Search and Bing still rely on links, the XML sitemap, and page content for discovery and ranking."
+  - question: "Should I block AI crawlers in robots.txt or control them with another file?"
+    answer: "Use robots.txt user-agent groups to allow or disallow specific crawlers. Separate AI search fetchers such as OAI-SearchBot, Claude-SearchBot, and PerplexityBot from training-only crawlers like GPTBot. Blocking the search fetchers removes your pages from AI answers; blocking training crawlers is a separate copyright policy choice. Do not rely on llms.txt to enforce either."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Websites now carry three root-level files that mention machines: robots.txt, sitemap.xml, and llms.txt. They are often mentioned together, which makes people assume they overlap. They do not. One controls access, one lists the URL inventory for search engines, and one recommends pages to AI readers in plain Markdown.
+
+> robots.txt controls which crawlers may fetch which paths, sitemap.xml lists every URL you want indexed with its last modification date, and llms.txt is a Markdown index of the pages that best explain your site to AI agents. They do not replace each other. robots.txt and sitemap.xml are core search files; llms.txt is an optional companion.
+
+<ToolCallout slug="llms-txt-generator" />
+
+## The three-file comparison table
+
+| | robots.txt | sitemap.xml | llms.txt |
+| --- | --- | --- | --- |
+| **Primary purpose** | Access rules for crawlers | URL inventory for search indexing | Curated reading list for AI agents |
+| **Question it answers** | "May I fetch this URL?" | "Which URLs exist, and when did they change?" | "Which pages are most useful, and what are they about?" |
+| **Location** | `/robots.txt` | `/sitemap.xml` (declared in robots.txt or submitted) | `/llms.txt` |
+| **Format** | Plain text directives | XML (`urlset` or `sitemapindex`) | Markdown with H1, blockquote, and H2 link lists |
+| **Defined by** | RFC 9309 (standard) | sitemaps.org protocol (widely adopted) | llmstxt.org community proposal (not a standard) |
+| **Tells a crawler what it may do** | Yes: `Allow`, `Disallow`, `Crawl-delay`, `Sitemap` | No, but it is treated as a hint that listed pages are worth crawling | No. It names pages but grants no access |
+| **Lists every page** | No | Yes, up to 50,000 URLs per file and 50 MB uncompressed | No. It lists a curated subset |
+| **Per-URL notes** | None | `lastmod`, optional `changefreq` and `priority` | One-line note per link |
+| **Who reads it** | Googlebot, Bingbot, AI crawlers, SEO tools | Google, Bing, and other search crawlers | Crawlers and agents that choose to support the convention |
+| **Fails open or closed** | Fails open: a missing file means no restrictions | Fails open: pages can still be discovered through links | Fails open: nothing breaks if the file is absent |
+| **What it fixes** | Crawl waste, duplicate paths, scraper access | Slow discovery of new or orphaned pages | Ambiguous page lists and non-canonical links for AI readers |
+
+## robots.txt: the access rule
+
+robots.txt lives at the domain root and applies per host and protocol. A crawler reads it before fetching anything else. The core directives are `User-agent`, `Allow`, and `Disallow`, plus `Sitemap` to point at the XML sitemap.
+
+```text
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /search?
+
+Sitemap: https://example.com/sitemap.xml
+```
+
+Two things are worth knowing in 2026:
+
+- **A single wildcard group is not enough for bot policy.** To allow search crawlers and block a training crawler, add a specific `User-agent` group for the crawler you want to block. Crawlers follow the most specific group that names them.
+- **AI search fetchers are not training crawlers.** OAI-SearchBot, Claude-SearchBot, and PerplexityBot are documented as search or user-requested fetchers. If you want your pages to appear in AI answers, do not disallow them. Training-only crawlers such as GPTBot are a separate policy decision. Robots.txt is where either choice is enforced, not llms.txt.
+
+robots.txt does not rank pages and does not guarantee crawling. A `Disallow` stops fetches; a missing file allows everything.
+
+## sitemap.xml: the inventory
+
+A sitemap is an XML list of URLs that you want search engines to know about, with an optional `lastmod` date for each one. Google, Bing, and other crawlers use it to find pages, especially new pages and pages with few internal links. The sitemap protocol allows up to 50,000 URLs and 50 MB uncompressed per file, and a sitemap index to split larger sites.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://example.com/pricing/</loc>
+    <lastmod>2026-12-12</lastmod>
+  </url>
+  <url>
+    <loc>https://example.com/docs/install/</loc>
+    <lastmod>2026-12-09</lastmod>
+  </url>
+</urlset>
+```
+
+A sitemap is an inventory, not a ranking boost. Listing a page does not make Google index it, and `priority` and `changefreq` are ignored by Google. What matters is that every `loc` is a canonical, indexable URL that returns 200, and that `lastmod` is truthful. If you need to audit a large sitemap or an index of child sitemaps, the [XML sitemap to CSV extractor](/tools/xml-sitemap-to-csv/) turns it into a spreadsheet with one row per URL.
+
+## llms.txt: the reading list
+
+llms.txt is a Markdown file at the site root that describes the site and lists key pages in sections. The structure is an H1 project name, a blockquote summary, optional details, then H2 sections of annotated links. The full structure is covered in [What Is llms.txt and How Does It Help Your Site Get Cited by AI Search?](/blog/what-is-llms-txt-ai-search-citations/).
+
+```markdown
+# Example Docs
+
+> Open-source toolkit for validating CSV files in the browser.
+
+## Docs
+
+- [Quick start](https://example.com/docs/quick-start/): Install the package and validate a first file.
+- [CSV to SQL](https://example.com/docs/csv-to-sql/): Quote rules, batch sizes, and Postgres limits.
+
+## Optional
+
+- [Changelog](https://example.com/changelog/): Release notes with dates.
+```
+
+What llms.txt is not:
+
+- **Not an access rule.** There is no `Disallow` syntax. Use robots.txt.
+- **Not a full URL inventory.** Listing every tag archive and pagination page defeats the purpose. Use sitemap.xml for completeness and llms.txt for curation.
+- **Not a ranking guarantee.** No major AI search engine documents it as a citation signal. It helps crawlers and agents that read it because it is clear and canonical.
+
+The file is cheap to publish and easy to audit. The [llms.txt generator](/tools/llms-txt-generator/) builds it from a page list or sitemap export, validates every URL, removes duplicates, and keeps Optional last.
+
+## Which file fixes which problem
+
+| Symptom | Likely cause | File to change |
+| --- | --- | --- |
+| New pages take weeks to appear in search | Weak internal links, sitemap out of date | `sitemap.xml` plus internal links |
+| Google reports "Crawled – currently not indexed" | Thin or duplicate content, not a file issue | Page content and canonical tags |
+| Faceted URLs and `?sort=` pages waste crawl budget | No crawl rules | `robots.txt` |
+| An AI agent cites an outdated pricing page | Old URL still linked, new page not canonical | `llms.txt`, canonical tags, and redirects |
+| A bot policy blocks your pages from AI answers | Disallow for a search fetcher | `robots.txt` user-agent group |
+| Sitemap index children are not loaded into your audit | Index lists child sitemaps | Open children in the [sitemap converter](/tools/xml-sitemap-to-csv/) |
+
+## Three edge cases that cross file boundaries
+
+### 1. A page is in the sitemap but blocked in robots.txt
+
+A `Disallow` in robots.txt prevents a crawler from fetching the URL, so the sitemap entry is wasted and Search Console may report the page as blocked. Either allow the URL or remove it from the sitemap. Keep the two files consistent by generating them from the same list of canonical pages.
+
+### 2. llms.txt lists a page that robots.txt blocks for AI crawlers
+
+Listing a URL in llms.txt does not override robots.txt. If a search fetcher is disallowed, it cannot fetch the page or the llms.txt file that lists it. Before you publish an llms.txt, confirm that the paths it lists are allowed for the crawlers you expect to read them.
+
+### 3. A migration changes the host or path structure
+
+After a migration, sitemap.xml, internal links, and llms.txt all need the new URLs, and old URLs need 301 redirects. Check sitemap entries first because that file is the inventory; then check llms.txt so the curated index does not send an agent through a redirect chain. The [nested sitemap migration guide](/blog/extract-urls-from-sitemap-index/) walks through a URL-by-URL reconciliation.
+
+## Frequently asked questions
+
+### Does llms.txt replace robots.txt or sitemap.xml?
+
+No. Each file answers a different question. robots.txt states which crawlers may fetch which paths, sitemap.xml lists every URL you want indexed and its last modification date, and llms.txt summarizes the key pages in Markdown for AI agents. A site needs robots.txt and sitemap.xml for search indexing; llms.txt is an optional addition for AI-focused readers.
+
+### Can I put Disallow in llms.txt to block a crawler?
+
+No. llms.txt has no access-control syntax and crawlers do not treat it as a rule file. Use robots.txt to disallow paths or a specific user agent. If you block an AI search crawler in robots.txt, it will not read your llms.txt either, because it cannot fetch the file.
+
+### Which bots read llms.txt in 2026?
+
+No major search engine documents llms.txt as a required input. The file is read by tools and agents that choose to support the community proposal at llmstxt.org, such as some documentation assistants, coding agents, and site-aware browser tools. Google Search and Bing still rely on links, the XML sitemap, and page content for discovery and ranking.
+
+### Should I block AI crawlers in robots.txt or control them with another file?
+
+Use robots.txt user-agent groups to allow or disallow specific crawlers. Separate AI search fetchers such as OAI-SearchBot, Claude-SearchBot, and PerplexityBot from training-only crawlers like GPTBot. Blocking the search fetchers removes your pages from AI answers; blocking training crawlers is a separate copyright policy choice. Do not rely on llms.txt to enforce either.
+
+Generate the third file with the [llms.txt Generator](/tools/llms-txt-generator/), or start from the [portfolio template](/blog/llms-txt-template-solo-developer-portfolio/) if you need a concrete example.
