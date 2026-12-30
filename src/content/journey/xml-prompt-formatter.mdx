@@ -1,0 +1,42 @@
+---
+title: "XML Prompt Formatter: Plain System Prompts to XML Tags"
+description: "Ship log: turning plain system prompts into semantic XML sections with heading inference, safe escaping, and honest token overhead."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["xml-prompt-formatter", "prompt-bloat-checker", "prompt-injection-highlighter"]
+---
+
+The XML Prompt Formatter is live: [XML Prompt Formatter for Claude & Gemini](/tools/xml-prompt-formatter/).
+
+Anthropic's prompting documentation recommends XML tags to separate instructions, context, examples, and user input. Google's Gemini prompting guides use a similar tag convention. In practice, most prompts are still written as Markdown headings or plain paragraphs, and rewriting them by hand is tedious and easy to get wrong: one unescaped `<` makes the whole prompt ambiguous. This tool converts a plain system prompt into indented, well-formed XML tags in the browser tab, with a section map and a token-overhead estimate.
+
+## What shipped
+
+- **Heading-to-tag mapping.** A pure TypeScript parser reads Markdown headings (`## Rules`), numbered or bold labels (`**Output Format:**`), bullet lists, paragraphs, and fenced code blocks. It maps common headings to semantic tags: `role`, `context`, `security`, `output_format`, `examples`, `style`, `task`, `constraints`, `rules`, `instructions`, and `tools`. Unknown headings become lowercase underscore tags, and repeated tags merge into one section.
+- **Heading-less inference.** When a prompt has no headings, blank-line blocks are classified from content cues such as "You are…", "Never…", or "Return JSON…". Leading persona blocks become `<role>` and the rest land in `<constraints>`, `<output_format>`, or `<instructions>`. The output warns that these sections were inferred.
+- **Safe escaping with tag preservation.** Bare `<` characters and ampersands are escaped to `&lt;` and `&amp;`, while well-formed tag tokens like `<untrusted_input>` and existing entities like `&amp;` stay as markup. The stats panel reports both counts so you can see exactly what changed.
+- **Format controls and shareable state.** Pretty or compact output, an optional `<system_prompt>` root wrapper (with a custom root tag), and an escape toggle. The prompt and options round-trip through a compressed URL hash, and the result can be sent straight to the Prompt Bloat Checker.
+- **Four starter templates.** Coding review, technical writing, data extraction, and injection defense presets show how the same tag vocabulary works across tasks. Fenced code blocks stay intact, so a `# comment` inside a Python sample is never mistaken for a heading.
+- **MCP adapter.** A `remote-and-stdio` adapter exposes the formatter to the MCP server and REST API with a 128 KB input cap and JSON-serializable results.
+
+## One technical lesson: escaping must not destroy tags the user already trusts
+
+The first escaping pass replaced every `<` with `&lt;`. That is correct for text nodes, but it broke the most important case: a prompt that already contains a few deliberate tags, such as the extraction template that wraps user email in `<email>` tags or the security prompt that references `<untrusted_content>`. After escaping, those delimiters turned into visible text, which silently weakened the isolation pattern the prompt depended on.
+
+The fix is a small tokenizer instead of a blanket replace. When it sees `<`, it checks for a well-formed opening, closing, or self-closing tag token and keeps it intact; otherwise it emits `&lt;`. Ampersands are escaped only when they are not already a valid entity reference. The output still stays well-formed for normal text, and the UI shows two separate counts: escaped characters and preserved tags.
+
+This is a heuristic, not a validator. A comparison like `a<b and c>d` can look like a tag token and will be preserved, and an unclosed `<context>` in the source will pass through unchanged. That is why the tool reports warnings instead of claiming the prompt was validated, and why the companion guide explains how to check the result before you paste it into a production prompt.
+
+## Verification
+
+Verified with Biome formatting and linting, Astro and TypeScript type checking, Vitest tests for the formatter, templates, and MCP adapter plus the repository contract checks, a production build with Pagefind indexing, the automated SEO and cadence gates, and Playwright smoke tests for the tool page.
+
+## Progress
+
+Every utility in this series ships with pure TypeScript logic tests, companion guides, and a build log. Journey display numbers are assigned at build time from publication order, so parallel branches never collide with hardcoded numbering.
+
+Companion guides:
+
+- [Why XML Tags Improve Instruction Following in Claude and Gemini](/blog/xml-tags-prompts-claude-gemini/)
+- [5 Reusable XML System Prompt Templates](/blog/xml-system-prompt-templates-coding-writing-extraction/)
+- [Preventing Prompt Injection with XML Delimiters](/blog/prevent-prompt-injection-xml-delimiters/)
