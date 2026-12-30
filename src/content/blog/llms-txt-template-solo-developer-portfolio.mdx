@@ -1,0 +1,145 @@
+---
+title: "How to Structure llms.txt and llms-full.txt for Solo Developer Portfolios"
+description: "Copy-paste llms.txt template for a solo developer portfolio, plus when to add llms-full.txt, section choices, and URL rules for canonical links."
+pubDate: 2026-12-30
+author: kabir-nair
+relatedTools: ["llms-txt-generator", "xml-sitemap-to-csv", "prompt-bloat-checker"]
+tags: ["llms.txt", "portfolio", "template", "ai-search"]
+howToSteps:
+  - "List the portfolio URLs that answer a real question: home, projects, case studies, writing, about, and contact."
+  - "Write one factual sentence for each URL and group the links under three or four H2 sections."
+  - "Generate the file with absolute canonical URLs, keep an Optional section for low-priority links, and publish it at /llms.txt."
+  - "Add llms-full.txt only when you can maintain a single Markdown copy of your key case studies and guides."
+faqs:
+  - question: "What should a solo developer portfolio include in llms.txt?"
+    answer: "Include the pages that answer who you are, what you built, and how to reach you: the home page, a projects or work index, one page per strong case study, your writing index, an about page, and a contact or hire page. Leave out tag archives, pagination pages, drafts, and campaign URLs. A portfolio needs about five to fifteen entries to be useful."
+  - question: "Should I put my whole resume in llms.txt?"
+    answer: "No. llms.txt is an index of links with one-line notes, not a resume. A recruiter or an AI agent reading the file wants the canonical page for your experience and projects. Put the full details on the about page or a case study and link to it, which also keeps the index short enough to read in one pass."
+  - question: "When is llms-full.txt worth maintaining?"
+    answer: "Add llms-full.txt when your site has a small set of evergreen pages whose full text fits in one Markdown file, such as three or four case studies and five guides. Paste each page body under its heading and regenerate the file whenever a page changes. If you publish daily or your docs exceed a few hundred kilobytes, the index alone is easier to keep accurate."
+  - question: "Does a portfolio llms.txt help with recruiting or clients?"
+    answer: "It can help when a tool or agent reads it, because your best case studies are named with a note about the outcome and the stack. It is not a job-board feature and no major AI search engine promises to read it. The measurable benefit is clearer, canonical links for any crawler that supports the convention, plus a forcing function to keep your project pages current."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A solo developer portfolio usually has fewer than thirty real pages, which makes it a good fit for llms.txt: the file can list almost every page that matters and still read in a minute. The goal is not to stuff keywords into a text file. It is to hand an AI crawler or agent a clean, current list of the pages that prove what you build and how you think.
+
+> An llms.txt file for a developer portfolio lists the canonical home page, projects index, strongest case studies, writing, about, and contact pages under grouped H2 headings with one-line notes. Publish it at the site root as plain Markdown. Add llms-full.txt only when your key pages are few enough to keep as one Markdown copy.
+
+<ToolCallout slug="llms-txt-generator" />
+
+## Copy-paste llms.txt template for a developer portfolio
+
+Replace the names and URLs, keep the structure, and delete lines you do not need. This example is a fictional portfolio for a full-stack developer, written exactly as it would be published at `https://jordan-dev.example/llms.txt`.
+
+```markdown
+# Jordan Ellis — Full-Stack Developer
+
+> Independent full-stack developer building booking, billing, and internal tools for small teams with TypeScript, Postgres, and Astro.
+
+Portfolio of Jordan Ellis. Case studies include the problem, the stack, and measured outcomes. Available for contract work through the contact page.
+
+## Work
+
+- [Projects](https://jordan-dev.example/projects/): Index of shipped products, open-source tools, and client work with links to case studies.
+- [Booking platform for a physiotherapy clinic](https://jordan-dev.example/projects/clinic-booking/): Scheduling, reminders, and Stripe deposits that cut no-shows by 38% across 4 clinics.
+- [Usage-based billing for a B2B API](https://jordan-dev.example/projects/api-billing/): Metered billing with Stripe, idempotent webhooks, and a reconciliation report that handles 1.2M events per month.
+- [Open-source CSV import toolkit](https://jordan-dev.example/projects/csv-kit/): Browser-only CSV cleaner with column mapping and validation; used by 40+ repositories.
+
+## Writing
+
+- [Writing index](https://jordan-dev.example/writing/): Guides on TypeScript, Postgres, and shipping small software businesses.
+- [Why I moved Astro sites to Workers Static Assets](https://jordan-dev.example/writing/astro-workers-static-assets/): The cost and latency trade-offs after a year on a 12,000-page site.
+- [Idempotent Stripe webhooks in practice](https://jordan-dev.example/writing/idempotent-stripe-webhooks/): Schema, retries, and the three bugs that double-charge customers.
+
+## About
+
+- [About Jordan](https://jordan-dev.example/about/): Background, stack, and the kinds of projects that fit best.
+- [Contact and availability](https://jordan-dev.example/contact/): Brief form, email address, and the current booking window.
+
+## Optional
+
+- [Now page](https://jordan-dev.example/now/): What I am working on this month.
+- [Uses](https://jordan-dev.example/uses/): Hardware, editor, and self-hosted tools.
+- [Colophon](https://jordan-dev.example/colophon/): How this site is built and hosted.
+```
+
+Four things make this template work:
+
+- **The H1 is your name or your studio name, not a keyword list.** A crawler uses it to identify the page's subject.
+- **The blockquote is one sentence with a concrete scope.** "Full-stack developer building booking, billing, and internal tools" is specific enough to separate you from a generic "web developer".
+- **Case studies carry the outcome in the note.** A number such as "cut no-shows by 38%" tells a reader why the page is worth fetching. Keep every claim true and reproducible on the page itself.
+- **Optional holds pages that are nice to have.** A Now page or Uses page is not the reason someone visits; if the crawler stops early, it should still have your work and writing.
+
+## How to choose sections for a portfolio
+
+Sections are topic labels. Three to five is the practical range for a personal site.
+
+| Template section | Use it for | Do not put here |
+| --- | --- | --- |
+| `Work` or `Projects` | Project index, case studies, open-source tools | Tag archives, draft ideas |
+| `Writing` | Article index and your best evergreen guides | Monthly archive pages and pagination |
+| `About` | About page, contact or hire page, resume download | Blog author pages that repeat the about page |
+| `Optional` | Now, Uses, Colophon, press kit, social profiles | Your strongest case study |
+
+If you only have two case studies, list them under `Work` with the project index first. If you freelance, add a `Services` section with one page per service and say the price range or engagement shape in the note; that is the information a prospective client or an agent summarizing your site actually needs.
+
+## llms.txt vs llms-full.txt for a small site
+
+The two files answer different questions.
+
+| Question | llms.txt | llms-full.txt |
+| --- | --- | --- |
+| What is this? | Short Markdown index of links | Expanded Markdown with page text |
+| Typical size | 1–4 KB | 20–300 KB |
+| Best for | Every site | Docs sites and small portfolios with evergreen content |
+| Maintenance | Update the list when URLs change | Re-sync the full text when any page changes |
+| Risk | Low; short and easy to review | Rots quietly when the source pages change |
+
+For a portfolio, start with llms.txt only. If your case studies and guides are stable and total under roughly 100 KB of text, add llms-full.txt using the `llms-full.txt (expanded blocks)` mode in the [llms.txt generator](/tools/llms-txt-generator/), then paste each page body under its heading. If you publish new writing every week, the index is enough; a second file you forget to update is worse than no second file.
+
+## Building the file from a sitemap export without mistakes
+
+Most solo sites are generated by a framework, and the framework already knows the page list. Use it instead of typing URLs by hand.
+
+1. **Export your URLs.** Open your generated sitemap and convert it with the [XML sitemap to CSV extractor](/tools/xml-sitemap-to-csv/). You get one row per page with the section and last-modified date.
+2. **Cut the list down hard.** Keep the home page, project and writing indexes, case studies, about, and contact. Remove tags, pagination, drafts, and query-string campaign URLs.
+3. **Write notes before you generate.** One sentence per kept page. If you cannot explain why a page matters, leave it out.
+4. **Normalize to canonical URLs.** Turn on trailing-slash normalization so `/projects/clinic-booking` becomes `/projects/clinic-booking/` when your host redirects to that form. File links such as `/resume.pdf` stay unchanged.
+5. **Generate and review.** Paste the rows into the [llms.txt generator](/tools/llms-txt-generator/), check the duplicate and skipped counts, and read the output once. The generator runs in your browser tab; nothing is uploaded.
+6. **Publish and verify.** Commit the file to your static output so it serves from `/llms.txt` with a 200 status and a text content type. Then fetch it once in a private window to confirm the Markdown renders as plain text.
+
+## Three portfolio edge cases worth fixing before launch
+
+### 1. Your portfolio lives on a subdomain or under a project path
+
+If your portfolio is hosted at `jordan-dev.example` but your case studies live on a separate docs or blog subdomain, links must carry the full `https://` host. A relative `/projects/` link resolves against the wrong origin and sends the crawler to a 404. Write absolute URLs for every cross-host entry.
+
+### 2. You have two URLs for every project
+
+Static hosts often serve both `/projects/csv-kit` and `/projects/csv-kit/`, or both `/index.html` and `/`. Listing both duplicates the page and splits crawl attention. Keep the canonical form only: trailing slash on directory pages, no slash on files, and no `index.html`. The generator's duplicate check catches the trailing-slash pair, and the skipped count shows you when something was removed.
+
+### 3. Your homepage is a JavaScript-only shell
+
+An llms.txt file points a crawler to pages; it does not render them. If your project index is client-rendered and the case studies are static, list the static pages first. That way an agent that fetches with a simple HTML parser still gets real content from the links in the file.
+
+For a deeper look at what the file can and cannot do for citations, read [What Is llms.txt and How Does It Help Your Site Get Cited by AI Search?](/blog/what-is-llms-txt-ai-search-citations/) and the [three-file comparison of llms.txt, robots.txt, and sitemap.xml](/blog/llms-txt-vs-robots-txt-vs-sitemap-xml/).
+
+## Frequently asked questions
+
+### What should a solo developer portfolio include in llms.txt?
+
+Include the pages that answer who you are, what you built, and how to reach you: the home page, a projects or work index, one page per strong case study, your writing index, an about page, and a contact or hire page. Leave out tag archives, pagination pages, drafts, and campaign URLs. A portfolio needs about five to fifteen entries to be useful.
+
+### Should I put my whole resume in llms.txt?
+
+No. llms.txt is an index of links with one-line notes, not a resume. A recruiter or an AI agent reading the file wants the canonical page for your experience and projects. Put the full details on the about page or a case study and link to it, which also keeps the index short enough to read in one pass.
+
+### When is llms-full.txt worth maintaining?
+
+Add llms-full.txt when your site has a small set of evergreen pages whose full text fits in one Markdown file, such as three or four case studies and five guides. Paste each page body under its heading and regenerate the file whenever a page changes. If you publish daily or your docs exceed a few hundred kilobytes, the index alone is easier to keep accurate.
+
+### Does a portfolio llms.txt help with recruiting or clients?
+
+It can help when a tool or agent reads it, because your best case studies are named with a note about the outcome and the stack. It is not a job-board feature and no major AI search engine promises to read it. The measurable benefit is clearer, canonical links for any crawler that supports the convention, plus a forcing function to keep your project pages current.
