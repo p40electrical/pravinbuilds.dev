@@ -1,0 +1,134 @@
+---
+title: "Cleaning Non-Breaking Spaces and Smart Quotes from AI-Generated Copy"
+description: "A publishing checklist for non-breaking spaces, smart quotes, em dashes, and hidden characters in LLM drafts, with exact ASCII replacements and edge cases."
+pubDate: 2026-12-30
+author: ananya-iyer
+relatedTools: ["invisible-unicode-cleaner", "markdown-to-confluence", "prompt-bloat-checker"]
+tags: ["content-hygiene", "editing", "ai-text", "unicode", "publishing"]
+howToSteps:
+  - "Paste the draft into the cleaner and scan for non-breaking spaces, zero-width characters, smart quotes, dashes, and line-ending issues."
+  - "Turn on typography normalization only for code, data, or ASCII-only publishing targets; keep curly quotes when the style guide allows them."
+  - "Check emoji and non-Latin scripts before removing zero-width joiners, then copy the cleaned text into the CMS or editor."
+  - "Run a final preview on the published page to confirm code blocks, tables, and dates render as intended."
+faqs:
+  - question: "How do I remove non-breaking spaces from copied AI text?"
+    answer: "Search for U+00A0 and replace it with a normal space (U+0020). In a browser cleaner, enable Non-breaking & typographic spaces. Do not use a plain visual find and replace with a regular space, because many editors cannot tell U+00A0 apart from U+0020 in the search box and will report no matches."
+  - question: "Should I replace smart quotes with straight quotes in blog posts?"
+    answer: "It depends on the target. Curly quotes are fine in human-edited prose and many style guides prefer them. Replace them with straight quotes when the text is code, JSON, CSV, shell commands, Markdown source that will be parsed by a tool, or a publishing system that requires ASCII. Keep the replacement consistent across the whole draft."
+  - question: "Why do em dashes from LLM drafts cause problems?"
+    answer: "An em dash is U+2014, which is not the hyphen-minus key on a keyboard (U+002D). It looks fine in prose but breaks CSV parsers that expect ASCII, command-line flags, and some font or encoding pipelines. If your copy will be processed by scripts, convert en dashes, em dashes, the minus sign, and non-breaking hyphens to a hyphen-minus, or keep them only in prose."
+  - question: "Does cleaning hidden characters change visible text?"
+    answer: "No. Removing zero-width spaces, BOMs, soft hyphens, variation selectors, and tag characters leaves the visible words unchanged. Normalizing non-breaking spaces and smart punctuation does change the underlying code points, so compare the preview before publishing. The cleaner reports every code point and count so you can see exactly what changed."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+LLM drafts often arrive with typography that looks polished but behaves badly outside a chat window: non-breaking spaces between words, curly quotes around code, em dashes in date ranges, an ellipsis character in a placeholder, and zero-width spaces that are completely invisible. A short cleanup pass before publishing catches all of them.
+
+> Before publishing an LLM-generated draft, scan it for non-breaking spaces (U+00A0), zero-width characters (U+200B, U+FEFF), smart quotes (U+2018, U+2019, U+201C, U+201D), dashes (U+2013, U+2014, U+2212), and the ellipsis (U+2026). Normalize spaces and punctuation when the target is code, Markdown, or an ASCII pipeline, and keep curly typography only in prose where the style guide allows it.
+
+<ToolCallout slug="invisible-unicode-cleaner" />
+
+## Quick cleanup checklist before publishing
+
+1. **Scan the whole draft, not just the first paragraph.** Hidden characters cluster where text was pasted from another tool, so a problem often sits in a caption, table cell, or code sample.
+2. **Remove zero-width and format characters.** Delete `U+200B`, `U+200C`, `U+200D`, `U+2060`, `U+FEFF`, `U+00AD`, and filler characters unless the text contains emoji or scripts that need joiners.
+3. **Normalize non-breaking and typographic spaces.** Convert `U+00A0`, `U+202F`, `U+2009`, and similar spaces to a plain space so word counts, search, and line wrapping behave normally.
+4. **Decide on smart punctuation.** Use straight quotes and hyphens for code, YAML, JSON, CSV, and command examples. For prose, follow the style guide and apply one choice to the whole article.
+5. **Check line endings.** Convert CRLF and Unicode line separators to LF when the text goes into a repository, a static site generator, or a Unix pipeline.
+6. **Preview the rendered page.** Confirm headings, tables, code blocks, and inline code still look right after cleanup.
+
+## What each character looks like and what to replace it with
+
+| Character | Code point | ASCII replacement | Keep in prose? |
+| --- | --- | --- | --- |
+| No-break space | `U+00A0` | space (`U+0020`) | Rarely; only for fixed phrases or units |
+| Narrow no-break space | `U+202F` | space | Usually no |
+| Thin space, hair space | `U+2009`, `U+200A` | space | Usually no |
+| Left single quote `'` | `U+2018` | `'` | Style guide choice |
+| Right single quote `'` | `U+2019` | `'` | Style guide choice; used as apostrophe |
+| Left double quote `"` | `U+201C` | `"` | Style guide choice |
+| Right double quote `"` | `U+201D` | `"` | Style guide choice |
+| En dash `-` | `U+2013` | `-` | Ranges in prose |
+| Em dash `-` | `U+2014` | `-` or `--` | Prose only |
+| Minus sign `-` | `U+2212` | `-` | Never in code |
+| Horizontal ellipsis `...` | `U+2026` | `...` | Prose only |
+
+The cleaner groups these into two toggles: **Non-breaking & typographic spaces** is on by default, and **Smart quotes, dashes & ellipsis** is off by default so you can opt in for code or ASCII targets.
+
+## The hidden characters editors miss
+
+Visible typography is easy to spot. The characters below are not:
+
+- **Zero-width space (`U+200B`)** inside a word, which breaks search inside the page and makes headings unfindable with Ctrl+F.
+- **BOM (`U+FEFF`)** at the start of an imported Markdown file, which can show up as a stray character before the first heading in some renderers.
+- **Bidi controls (`U+202A` to `U+202E`)** that reorder the displayed text and can hide a reversed string in a quoted error message.
+- **Variation selectors (`U+FE00` to `U+FE0F`, `U+E0100` to `U+E01EF`)** that change emoji style or carry hidden data, and **tag characters (`U+E0000` to `U+E007F`)** that are completely invisible.
+
+The [Invisible Unicode & AI Watermark Cleaner](/tools/invisible-unicode-cleaner/) lists every one of these with a count and the first line and column. It is useful for checking a CMS field, a quoted customer name, or a code snippet before you paste it into a pull request.
+
+## A comparison table for common publishing targets
+
+| Target | Spaces | Smart quotes | Dashes | Hidden characters |
+| --- | --- | --- | --- | --- |
+| Blog prose (human edited) | Normalize `U+00A0` | Keep if style guide allows | Keep in prose | Remove |
+| Markdown source in git | Normalize all | Straight quotes | ASCII hyphen | Remove |
+| Code block or inline code | Plain spaces only | Straight only | ASCII hyphen only | Remove |
+| CSV or spreadsheet import | Normalize all | Straight only | ASCII hyphen | Remove |
+| Email newsletter | Normalize `U+00A0` | Either, but be consistent | Prefer ASCII | Remove |
+| JSON or YAML config | Plain spaces only | Straight only | ASCII hyphen | Remove |
+
+The pattern is simple: the more a tool parses the text, the more you should convert to ASCII. Prose that only a browser renders can keep curly punctuation. Code, data, and configuration should not.
+
+## Edge cases worth checking by hand
+
+### Names and apostrophes
+
+`O'Brien` typed with a curly apostrophe is a different string from `O'Brien` with `U+0027`. In visible prose both are fine, but in a URL slug, database key, or search filter they diverge. Pick one form for identifiers and keep the display name separate.
+
+### French and typographic spacing
+
+French typography uses a narrow no-break space before punctuation such as `:` and `?`. Normalizing it to a plain space is correct for most English content and for code, but if you publish French copy, keep the local convention or the punctuation may wrap to the start of a line.
+
+### Emoji and joined scripts
+
+Family emoji and many profession emoji are built with `U+200D`. Persian, Arabic, and some Indic text use `U+200C` and `U+200D` as part of normal spelling. Turn off **Zero-width & format characters** for that draft, or check the detected table for `U+200D` before applying the default cleanup.
+
+### Code inside Markdown
+
+A fenced code block still lives in the same file as prose. If you clean the whole file with typography normalization on, straight quotes stay straight and curly quotes in comments become straight. That is usually what you want, but check generated snippets such as shell one-liners and SQL because an em dash inside a comment or string will be changed.
+
+## Workflow with copy and share
+
+1. Paste the draft into the [Invisible Unicode & AI Watermark Cleaner](/tools/invisible-unicode-cleaner/).
+2. Enable **Smart quotes, dashes & ellipsis** and **Line endings** if the draft is bound for a repository or an ASCII pipeline.
+3. Review the detected table, click any row to jump to the first occurrence, and check whether keeping a character matters.
+4. Copy the cleaned text back into your editor, or use **Send to JSON Formatter** when the draft is actually a JSON payload.
+5. Save the share link if you need a colleague to see the same input and options; the state stays in the URL hash.
+
+If you are moving Markdown into a wiki after cleanup, the [Markdown to Confluence Converter](/tools/markdown-to-confluence/) handles the next step without pasting hidden characters into the page.
+
+## Frequently asked questions
+
+### How do I remove non-breaking spaces from copied AI text?
+
+Search for `U+00A0` and replace it with a normal space (`U+0020`). In the browser cleaner, enable **Non-breaking & typographic spaces**. Do not rely on a visual find and replace with a regular space, because many editors cannot tell `U+00A0` from `U+0020` in the search box and report no matches.
+
+### Should I replace smart quotes with straight quotes in blog posts?
+
+It depends on the target. Curly quotes are fine in human-edited prose and many style guides prefer them. Replace them with straight quotes when the text is code, JSON, CSV, shell commands, Markdown source that a tool will parse, or a publishing system that requires ASCII. Keep the replacement consistent across the whole draft.
+
+### Why do em dashes from LLM drafts cause problems?
+
+An em dash is `U+2014`, which is not the hyphen-minus key on a keyboard (`U+002D`). It looks fine in prose but breaks CSV parsers that expect ASCII, command-line flags, and some encoding pipelines. If your copy will be processed by scripts, convert en dashes, em dashes, the minus sign, and non-breaking hyphens to a hyphen-minus, or keep them only in prose.
+
+### Does cleaning hidden characters change visible text?
+
+No. Removing zero-width spaces, BOMs, soft hyphens, variation selectors, and tag characters leaves the visible words unchanged. Normalizing non-breaking spaces and smart punctuation does change the underlying code points, so compare the preview before publishing. The cleaner reports every code point and count so you can see exactly what changed.
+
+## Related reading
+
+- [How Zero-Width Spaces and Hidden Unicode Characters Break Code and JSON](/blog/zero-width-spaces-hidden-unicode-break-code-json/)
+- [Why Pasted LLM Code Fails Compilation (And How to Detect Invisible Characters)](/blog/pasted-llm-code-fails-compilation-invisible-unicode/)
+- [Format and validate JSON safely](/blog/format-and-validate-json-safely/)
+- [How to audit SKILL.md files before running](/blog/how-to-audit-skill-md-files-before-running/)

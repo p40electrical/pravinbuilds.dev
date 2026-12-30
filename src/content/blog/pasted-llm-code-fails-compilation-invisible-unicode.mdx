@@ -1,0 +1,158 @@
+---
+title: "Why Pasted LLM Code Fails Compilation (And How to Detect Invisible Characters)"
+description: "Pasted LLM code can fail with syntax errors that look impossible. Match the error to the invisible character, use the detection regex, and clean it."
+pubDate: 2026-12-30
+author: ananya-iyer
+relatedTools: ["invisible-unicode-cleaner", "json-formatter", "github-actions-validator"]
+tags: ["debugging", "syntax-error", "unicode", "ai-coding", "code-review"]
+howToSteps:
+  - "Copy the failing snippet into the cleaner and look for zero-width spaces, non-breaking spaces, BOMs, smart quotes, and bidi controls in the detected table."
+  - "Match the compiler or runtime error to the character class: invalid non-printable character in Python, invalid token in JavaScript, unexpected token in JSON."
+  - "Remove hidden characters and normalize smart punctuation, then re-run the compiler or test locally before pasting back into the editor."
+  - "Add a small regex check to CI or a pre-commit hook so invisible characters are rejected before review."
+faqs:
+  - question: "What causes 'Invalid or unexpected token' in JavaScript after pasting code?"
+    answer: "The usual causes are a zero-width space (U+200B) inside an identifier, a non-breaking space (U+00A0) where JavaScript expects whitespace, smart quotes around a string, or a BOM (U+FEFF) before the first statement. The error column may look like the middle of a normal word because the bad character has zero width. Run the snippet through an invisible character scanner to see the exact code point, line, and column."
+  - question: "Why does Python say invalid non-printable character U+200B?"
+    answer: "Python's tokenizer rejects characters that are not printable and not valid whitespace or operator syntax. U+200B ZERO WIDTH SPACE is not Python whitespace, so it is reported by name. Copying from a rendered web page or a rich text editor is the most common source. Remove the character and check nearby indentation for non-breaking spaces."
+  - question: "How do I detect invisible characters in code with a regex?"
+    answer: "Use a Unicode-aware regex such as /[\\u00AD\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF\\u{E0000}-\\u{E007F}]/u and test it against copied text. For a full audit, loop over code points with for...of and report line, column, and code point. A browser cleaner does this without installing anything and normalizes smart quotes and non-breaking spaces in the same pass."
+  - question: "Could invisible characters be a prompt injection or supply-chain risk?"
+    answer: "Yes. Bidi controls can visually reorder code (Trojan Source), tag characters can hide text in prompts and source files, and zero-width characters can evade naive string filters. Review pasted code with a scanner before committing it, especially when it comes from an external issue, a web page, or an untrusted model output."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The code looks correct. The editor shows no red underline, the line has no visible gap, and yet the compiler stops with `Invalid or unexpected token` or `SyntaxError: invalid non-printable character U+200B`. The culprit is a character you cannot see, usually picked up when the snippet was copied from a chat answer, a rendered web page, or a PDF.
+
+> Pasted LLM code fails compilation when invisible Unicode characters sit inside the source: zero-width spaces (U+200B) break identifiers, non-breaking spaces (U+00A0) break whitespace and indentation, smart quotes break string literals, BOMs (U+FEFF) break JSON and some parsers, and bidi controls can reorder tokens. Detect them with a code-point scan, remove them in the browser, then compile again.
+
+<ToolCallout slug="invisible-unicode-cleaner" />
+
+## Match the error to the invisibility class
+
+Different runtimes name the same problem in different words. Start with the error message, then confirm with a scanner.
+
+| Error message | Runtime | Likely cause | Fix |
+| --- | --- | --- | --- |
+| `Invalid or unexpected token` | JavaScript, TypeScript | `U+200B` inside an identifier, `U+00A0` as whitespace, smart quote around a string | Remove zero-width characters and smart quotes |
+| `invalid non-printable character U+200B` | Python 3 | Zero-width space in source | Remove the code point and re-indent |
+| `Unexpected token` at the first `{` of JSON | `JSON.parse` | BOM `U+FEFF` before the value, or `U+00A0` outside a string | Strip BOM and normalize spaces |
+| `Expected double-quoted property name` | `JSON.parse` | Smart quotes around a key or trailing comma | Convert quotes and fix the comma |
+| `mapping values are not allowed here` | YAML parser | Non-breaking space or tab in indentation | Normalize spaces and indent with spaces |
+| `command not found` or `bad interpreter` | Shell | CRLF line endings from a Windows copy | Normalize line endings to LF |
+| Compiles, but string comparison fails | Any language | `U+200B` or `U+FEFF` inside a string literal | Scan the string values, not only syntax |
+
+## Reproducing the failure in three languages
+
+### JavaScript: zero-width space in an identifier
+
+```js
+const\u200Bcount = 1;
+// SyntaxError: Invalid or unexpected token (column points inside the identifier)
+```
+
+The `\u200B` escape above is shown as an escape for readability. In the failing file it is a single invisible character. Some editors hide it so well that the cursor appears to move over it without a visible gap.
+
+### Python: invalid non-printable character
+
+```python
+total\u200B = sum(values)
+# SyntaxError: invalid non-printable character U+200B
+```
+
+Python names the character, which makes confirmation easy. The same file can also contain `U+00A0` indentation; both characters look like whitespace in a chat transcript.
+
+### JSON: BOM and smart quotes
+
+```text
+\uFEFF{
+  \u201Cname\u201D: \u201Cdemo\u201D
+}
+```
+
+`JSON.parse` rejects the BOM before the opening brace and the smart quotes around the keys. A normal formatter may show the same document as valid-looking text, because the invisible character is not rendered. Paste the raw text into a code-point scanner and the problem becomes obvious.
+
+## A detection regex you can run anywhere
+
+```js
+const HIDDEN_RE =
+  /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
+function hiddenCharacters(text) {
+  const counts = new Map();
+  let line = 1;
+  let column = 1;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (HIDDEN_RE.test(ch)) {
+      HIDDEN_RE.lastIndex = 0;
+      const entry = counts.get(cp) ?? { codePoint: cp, count: 0, line, column };
+      entry.count += 1;
+      counts.set(cp, entry);
+    } else if (cp === 0x0a) {
+      line += 1;
+      column = 1;
+      continue;
+    }
+    column += 1;
+  }
+  return [...counts.values()];
+}
+```
+
+Set `lastIndex = 0` after each `test` call on a global regex, or use `ch.match(HIDDEN_RE)` instead. Forgetting this is a classic bug: the regex remembers where it stopped and skips matches on later lines.
+
+## Browser cleanup workflow
+
+1. Paste the failing snippet into the [Invisible Unicode & AI Watermark Cleaner](/tools/invisible-unicode-cleaner/).
+2. Read the detected table. Each row gives the code point, Unicode name, category, count, and first line and column. Click a row to select the occurrence in the input.
+3. Enable **Smart quotes, dashes & ellipsis** for source code. Keep **Zero-width & format characters** on unless the snippet contains emoji or non-Latin text that needs joiners.
+4. Copy the cleaned output back into the editor and run the compiler or tests again.
+5. If the snippet is JSON, use **Send to JSON Formatter** to parse and format it in the same browser tab.
+
+The cleaner runs in the browser and reports the input and output size. It does not upload the code, so snippets from private repositories or customer data can be checked without sending them to a third-party service.
+
+## Prevention in review and CI
+
+A small guard catches most regressions before they reach `main`:
+
+```bash
+# Fail when a tracked text file contains common invisible characters.
+git grep -nP '[\x{00AD}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{206F}\x{FEFF}\x{E0000}-\x{E007F}]' -- '*.js' '*.ts' '*.py' '*.json' '*.yaml'
+```
+
+GNU grep supports `-P` with `\x{...}`. On macOS, use `perl -ne 'print "$ARGV:$.:$_" if /.../'` or a small Node script with the regex above. A pre-commit hook that runs the scanner on staged files is cheap and gives reviewers one less invisible failure to chase.
+
+## Edge cases that still surprise people
+
+- **Line endings in shell scripts.** A file copied from a Windows editor can carry CRLF. Bash reports `bad interpreter: /usr/bin/env^M` because the carriage return becomes part of the path. Normalize line endings when the file is meant for Linux or CI.
+- **Non-breaking spaces in YAML.** YAML requires spaces for indentation, and a non-breaking space looks identical to a reviewer. Convert it and re-indent. The [GitHub Actions Workflow Validator](/tools/github-actions-validator/) reports tabs and indentation errors with line and column, which helps when the invisible space has already been removed.
+- **Zero-width spaces in minified bundles.** When a copy fails only in production, compare the source map or decode the bundle and scan it for `U+200B` and `U+FEFF`. A hidden character in a generated file usually comes from a template string or a copy-pasted configuration value.
+- **Bidi overrides in code review.** `U+202E` and `U+2066` to `U+2069` can reorder comments and identifiers in a diff. Remove them from source files and treat their presence in a pull request as a review flag.
+- **Valid JSON strings with hidden bytes.** A key like `"access\u200Btoken"` parses without error but never matches `"access_token"`. Search parsed values for flagged characters before debugging authentication or routing logic.
+
+## Frequently asked questions
+
+### What causes `Invalid or unexpected token` in JavaScript after pasting code?
+
+The usual causes are a zero-width space (`U+200B`) inside an identifier, a non-breaking space (`U+00A0`) where JavaScript expects whitespace, smart quotes around a string, or a BOM (`U+FEFF`) before the first statement. The error column may look like the middle of a normal word because the bad character has zero width. Run the snippet through the scanner to see the exact code point, line, and column.
+
+### Why does Python say `invalid non-printable character U+200B`?
+
+Python's tokenizer rejects characters that are not printable and not valid whitespace or operator syntax. `U+200B ZERO WIDTH SPACE` is not Python whitespace, so it is reported by name. Copying from a rendered web page or a rich text editor is the most common source. Remove the character and check nearby indentation for non-breaking spaces.
+
+### How do I detect invisible characters in code with a regex?
+
+Use a Unicode-aware regex such as `[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]` with the `u` flag and test it against copied text. For a full audit, loop over code points with `for...of` and report line, column, and code point. A browser cleaner does this without installing anything and normalizes smart quotes and non-breaking spaces in the same pass.
+
+### Could invisible characters be a prompt injection or supply-chain risk?
+
+Yes. Bidi controls can visually reorder code (Trojan Source), tag characters can hide text in prompts and source files, and zero-width characters can evade naive string filters. Review pasted code with a scanner before committing it, especially when it comes from an external issue, a web page, or an untrusted model output.
+
+## Related reading
+
+- [How Zero-Width Spaces and Hidden Unicode Characters Break Code and JSON](/blog/zero-width-spaces-hidden-unicode-break-code-json/)
+- [Cleaning Non-Breaking Spaces and Smart Quotes from AI-Generated Copy](/blog/clean-non-breaking-spaces-smart-quotes-ai-copy/)
+- [Fixing "Unexpected Token" Errors When Parsing NDJSON Files in JavaScript](/blog/fix-unexpected-token-json-parse-ndjson/)
+- [Detect hidden prompt injection in webpage HTML](/blog/detect-hidden-prompt-injection-webpage-html/)

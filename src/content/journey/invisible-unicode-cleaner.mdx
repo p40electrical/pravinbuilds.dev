@@ -1,0 +1,41 @@
+---
+title: "Ship log: Invisible Unicode & AI Watermark Cleaner"
+description: "Ship log for a browser cleaner that removes hidden Unicode characters, variation selectors, tag characters, and smart punctuation with line and column reports."
+pubDate: 2026-12-30
+author: ananya-iyer
+relatedTools: ["invisible-unicode-cleaner", "prompt-injection-highlighter", "json-formatter"]
+---
+
+The [Invisible Unicode & AI Watermark Cleaner](/tools/invisible-unicode-cleaner/) is live.
+
+The seed asked for a tool to strip hidden Unicode and AI watermark characters, aimed at editors cleaning LLM-generated drafts. The hard part is not the replacement table. It is showing an editor where an invisible character sits, explaining what it is, and giving them a choice before silently rewriting emoji or non-Latin text.
+
+## What shipped
+
+- **Pure code-point scanner in `logic.ts`.** The scanner walks UTF-16 code units, decodes astral characters, and classifies zero-width and format characters, bidi controls, non-breaking and typographic spaces, smart quotes and dashes, line endings, variation selectors, and tag characters. No regex backtracking, no React or DOM imports, and a 256 KB per-run cap shared with the MCP adapter.
+- **Six cleanup groups with truthful actions.** Zero-width and format characters, variation selectors and tag characters, bidi controls, non-breaking spaces, smart punctuation, and line endings each have a toggle. Every detected code point reports removed, replaced, or kept, so turning an option off never hides what the tool skipped.
+- **Line and column report plus click-to-jump.** Each row shows the code point, Unicode name, category, count, first line and column, and action. Clicking a row selects the first occurrence in the input textarea. Columns count Unicode code points, not UTF-16 units.
+- **Report and shareable state.** The logic builds a plain-text report for MCP callers, the UI shows the detected table and cleaned output, Copy copies the cleaned text, Save .txt downloads it, and Share compresses the input and options into the URL hash.
+- **MCP adapter.** `invisible_unicode_cleaner` exposes the same cleaner as a bounded `remote-and-stdio` tool with nested boolean options and a structured result.
+- **Three companion guides and this build log.** Guides cover the code-point table and broken JSON, a publishing checklist for smart quotes and non-breaking spaces, and a fix guide for pasted LLM code that fails to compile.
+
+## The lesson: invisible characters do not behave like whitespace
+
+The first bug was in line counting. An early version treated a CRLF pair as two line breaks while scanning, so every detected character after a Windows line ending reported the wrong line. The fix consumes the `\r\n` pair as one line break and reports the carriage return once. The test now checks that `U+200B` on line 2 after a CRLF is reported at line 2, column 7.
+
+The second surprise was JavaScript's `\s` class. It matches `U+00A0` and `U+FEFF`, but it does not match `U+200B ZERO WIDTH SPACE`. A cleanup script built on `replace(/\s+/g, " ")` therefore leaves the main character this tool is meant to remove untouched, while quietly changing non-breaking spaces. The scanner cannot use `\s` as a shortcut; it checks each code point against an explicit table and range checks for variation selectors and tag characters.
+
+The third decision came from emoji. Removing every zero-width joiner breaks family and profession emoji, and `U+200C`/`U+200D` matter in Persian, Arabic, and Indic text. The default still removes them because that is what a code and draft cleanup usually needs, but the report lists `U+200D` separately and the FAQ and summary banner point to the toggle. Keeping the behavior explicit was better than hiding a silent trade-off.
+
+## Verification
+
+I checked the change with Biome, `pnpm typecheck`, Vitest logic and MCP tests, the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and filtered Playwright smoke tests for the new tool route plus the companion blog and journey routes. The unit tests cover the sample draft, empty and plain input, options turned off, CRLF and Unicode line separators, emoji joiners, astral variation selectors, tag characters, code-point columns, idempotence, and oversized payloads. I did not visually inspect the page in a desktop or mobile browser; the layout uses the shared `ToolWorkspace` split pane and a wrapping, scrollable detected list.
+
+## Progress
+
+One more tool shipped with its companion guides and this build log.
+
+Companion guides:
+- [How Zero-Width Spaces and Hidden Unicode Characters Break Code and JSON](/blog/zero-width-spaces-hidden-unicode-break-code-json/)
+- [Cleaning Non-Breaking Spaces and Smart Quotes from AI-Generated Copy](/blog/clean-non-breaking-spaces-smart-quotes-ai-copy/)
+- [Why Pasted LLM Code Fails Compilation (And How to Detect Invisible Characters)](/blog/pasted-llm-code-fails-compilation-invisible-unicode/)
