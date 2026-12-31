@@ -1,0 +1,198 @@
+---
+title: "Fixing 404 Errors on Page Refresh for React and Vite SPAs in Nginx"
+description: "Fix 404 errors on refresh for React and Vite single-page apps in Nginx with the exact try_files $uri $uri/ /index.html rule and location order."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["nginx-spa-config-generator", "cache-control-parser"]
+tags: ["nginx", "react", "vite", "spa", "404", "try_files"]
+howToSteps:
+  - "Confirm the built index.html and the assets folder are inside the directory named by root."
+  - "Keep index index.html; and add location / { try_files $uri $uri/ /index.html; } inside the server block."
+  - "Give API and WebSocket locations a longer prefix such as /api/ so they win over the SPA fallback."
+  - "Return a real 404 for missing assets under /assets/ instead of the HTML shell."
+  - "Run sudo nginx -t && sudo systemctl reload nginx, then refresh a nested route and a missing asset URL."
+faqs:
+  - question: "Why does refreshing a React Router route fail only in production?"
+    answer: "Vite's dev server answers every unknown path with index.html, so /dashboard/settings works on localhost. A static Nginx server looks for a file or directory named after the URL, finds nothing, and returns 404. The try_files fallback copies the dev server behaviour in production."
+  - question: "Should I use try_files $uri $uri/ /index.html or try_files $uri /index.html?"
+    answer: "Use try_files $uri $uri/ /index.html; when you keep index index.html; set. The $uri/ check lets Nginx serve a real directory with its index file, and it makes a request to /assets/ return 404 instead of index.html, which keeps broken bundle paths visible. With $uri only, directories are skipped and the fallback hides missing directory indexes."
+  - question: "Why does my SPA show index.html with status 200 for a missing JavaScript file?"
+    answer: "The SPA fallback catches every unknown path, including a stale bundle name such as /assets/index-old.js. Browsers then report a MIME type error instead of a 404. A dedicated location ^~ /assets/ { try_files $uri =404; } block returns a real 404 for missing build files."
+  - question: "The fallback rule is correct, but refresh still returns 404. What else is wrong?"
+    answer: "Check three things: root must point at the folder that holds index.html (Vite outputs to dist, so /var/www/app/dist, not /var/www/app); the location / block must not be shadowed by a wildcard proxy location or a regex location; and a CDN in front of Nginx must not cache a 404 response from the old deployment."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A React or Vite app that works on every navigation can still return 404 the moment a user refreshes a deep route. The fix is one Nginx directive, but its position in the config decides whether the API and assets keep working.
+
+> Nginx returns 404 on refresh because the browser asks for a client-side route such as `/dashboard/settings` and no matching file exists on disk. Add `location / { try_files $uri $uri/ /index.html; }` inside the server block, keep `index index.html;` set, and reload Nginx. Real files load directly; every other path returns the SPA shell and the client router takes over.
+
+<ToolCallout slug="nginx-spa-config-generator" />
+
+## Why refresh breaks and client-side navigation works
+
+A single-page app ships one HTML file and a bundle of JavaScript. When you click a link, React Router or Vue Router updates the URL with the History API and renders the next view in the browser. No request reaches the server.
+
+A refresh is different. The browser sends a real HTTP request for that URL:
+
+```http
+GET /dashboard/settings HTTP/1.1
+Host: app.example.com
+```
+
+Nginx reads `root`, looks for `/var/www/app/dist/dashboard/settings`, then `/var/www/app/dist/dashboard/settings/`, finds neither, and returns `404 Not Found`. The server has no idea that path belongs to the client router.
+
+## The exact rule
+
+Put this inside the `server` block:
+
+```nginx
+server {
+    listen 80;
+    server_name app.example.com;
+
+    root /var/www/app/dist;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+`try_files $uri $uri/ /index.html;` reads left to right:
+
+| Term | What Nginx checks | What happens |
+| --- | --- | --- |
+| `$uri` | A file exists at the requested path | The file is served (JS, CSS, images) |
+| `$uri/` | A directory exists at the requested path | Nginx serves its index file, then redirects to add the trailing slash |
+| `/index.html` | Fallback internal redirect | The SPA shell is returned with status 200 for client routes |
+
+The final fallback is an internal redirect, so Nginx re-evaluates locations for `/index.html`. That means a `location = /index.html` block with its own `Cache-Control` header still applies to fallback responses.
+
+## Location order and the API conflict
+
+Nginx does not pick locations in file order. It uses this priority:
+
+1. Exact match: `location = /path`
+2. Longest prefix match marked `^~`
+3. Regex locations in order, for example `location ~ \.php$`
+4. Longest plain prefix match, with `location /` as the last resort
+
+So an API proxy with a longer prefix still wins over the SPA fallback:
+
+```nginx
+location ^~ /api/ {
+    proxy_pass http://127.0.0.1:3000;
+}
+
+location / {
+    try_files $uri $uri/ /index.html;
+}
+```
+
+Two mistakes turn an API bug into a confusing one:
+
+- **An API call returns HTML instead of JSON.** The API location is missing, or its prefix does not match the URL the app calls. `curl -sI https://app.example.com/api/health` shows `200 text/html` when the fallback served `index.html` and `200 application/json` when the proxy worked.
+- **A regex location hijacks the API.** For example, `location ~* \.(js|css|json)$` matches `/api/orders.json` and serves it from disk. The `^~` modifier on the API prefix stops regex matching for that path.
+
+This is the same reason a common asset-cache regex is risky on a SPA: `/api/v1/users.json` ends in `.json`. A prefix location for `/assets/` avoids the problem because Vite writes hashed files there.
+
+## Missing assets should return 404, not index.html
+
+With only the fallback rule, a request for a deleted bundle `/assets/index-old.js` returns `index.html` with status 200. The browser then refuses to run it because `text/html` is not JavaScript, and you get a MIME type error in the console instead of a clean 404.
+
+Add one location above the fallback:
+
+```nginx
+location ^~ /assets/ {
+    try_files $uri =404;
+}
+```
+
+Vite writes every hashed file into `dist/assets/` by default. `=404` keeps the fallback out of that folder, so a stale bundle name fails loudly.
+
+## Three fallback variants and when each fails
+
+<div className="overflow-x-auto">
+
+| Rule | Behaviour | Failure case |
+| --- | --- | --- |
+| `try_files $uri $uri/ /index.html;` | Serves files and directories, falls back to the shell | Missing files under a dedicated `/assets/` prefix still return the shell with 200 |
+| `try_files $uri /index.html;` | Serves files, never checks directories | A request for `/assets/` returns the shell instead of 404; directory redirects stop working |
+| `try_files $uri $uri/ /index.html =404;` | The `=404` never runs while `/index.html` exists | Misleading; the fallback still returns the shell for every route |
+
+</div>
+
+The first rule plus the `^~ /assets/` block is the only combination where client routes return the shell and missing build files return 404.
+
+## Edge cases that still produce 404 or wrong content
+
+### The app is served from a subpath
+
+If `vite.config.ts` sets `base: "/app/"`, the build requests `/app/assets/...` and the router uses `/app/...`. Set `root` to the `dist` folder and mount the fallback under the same prefix:
+
+```nginx
+location ^~ /app/assets/ {
+    try_files $uri =404;
+}
+
+location /app/ {
+    try_files $uri $uri/ /app/index.html;
+}
+```
+
+A top-level `location / { try_files ... /index.html; }` would return the wrong HTML file because `/app/index.html` is not at the root path.
+
+### Nested routes with an extension
+
+A route such as `/files/report.pdf` looks like a file request. Nginx checks disk first, so as long as the file is not in `dist`, the fallback returns `index.html`. Browsers may try to download it because the URL ends in `.pdf`. Keep client routes free of extensions, or use `?` query parameters for filters.
+
+### Directory redirect adds a trailing slash
+
+When a directory matches `$uri/`, Nginx returns a 301 redirect that appends `/`. For example, `/assets` becomes `/assets/`. If your client router treats `/dashboard` and `/dashboard/` differently, pick one canonical form in the router.
+
+### A CDN in front of Nginx caches the 404
+
+If Cloudflare or another CDN cached the 404 from before the fix, the browser never reaches Nginx. Purge the cache for the domain, or check the response headers for `cf-cache-status` and `age`. Do not cache HTML for long periods: a shell that names old hashed bundles causes white screens after a deploy.
+
+### root points at the wrong folder
+
+Nginx serves `root` plus the URI. Many Vite guides use `root /var/www/app/dist;`, so a working `index.html` lives at `/var/www/app/dist/index.html`. Check it on the server with `ls /var/www/app/dist/index.html`. Do not point `root` at `/var/www/app` and expect the shell to resolve.
+
+## Verify the fix in five commands
+
+```bash
+sudo nginx -t
+curl -s -o /dev/null -w '%{http_code}\n' https://app.example.com/dashboard/settings
+curl -s https://app.example.com/dashboard/settings | grep -q 'id="root"' && echo "SPA shell served"
+curl -sI https://app.example.com/assets/missing-file.js | head -n 1
+curl -sI https://app.example.com/api/health | head -n 1
+```
+
+Expect `200` for the client route, the `id="root"` match, `404` for the missing asset, and the upstream status for the API.
+
+## Generate the full block instead of copying fragments
+
+The [Nginx SPA Config Generator](/tools/nginx-spa-config-generator/) builds the server block with the fallback, the `^~ /assets/` 404 guard, the `/index.html` no-cache rule, and matching includes for every location. It runs in your browser, validates every hostname and path, and outputs separate files plus verification commands.
+
+For the cache headers that go with the shell and the hashed files, read [Best Cache-Control Headers for Hashed Assets, HTML, and JSON APIs](/blog/best-cache-control-headers-for-spa-html-json/) or paste a header into the [Cache-Control parser](/tools/cache-control-parser/).
+
+## Frequently asked questions
+
+### Why does refreshing a React Router route fail only in production?
+
+Vite's dev server answers unknown paths with `index.html`, so the route works on localhost. Static Nginx looks for a matching file, finds none, and returns 404. `try_files $uri $uri/ /index.html;` gives production the same fallback behaviour.
+
+### Should I use `try_files $uri $uri/ /index.html` or `try_files $uri /index.html`?
+
+Use `try_files $uri $uri/ /index.html;` when `index index.html;` is set. The `$uri/` term makes directory requests such as `/assets/` return 404 instead of `index.html`, which makes broken bundle paths easier to spot.
+
+### Why does a missing JavaScript file return 200 with HTML?
+
+The fallback catches every path that is not on disk, including a deleted hashed bundle. A dedicated `location ^~ /assets/ { try_files $uri =404; }` returns a real 404 for build files while the shell still serves client routes.
+
+### The rule is correct, but refresh still returns 404. What should I check?
+
+Check that `root` points at the folder that contains `index.html`, that no regex or wildcard proxy location captures the route, and that a CDN is not caching an old 404. Purge the CDN and inspect the response with `curl -sI`.

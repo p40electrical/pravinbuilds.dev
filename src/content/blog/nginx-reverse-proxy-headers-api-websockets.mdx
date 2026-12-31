@@ -1,0 +1,213 @@
+---
+title: "Configuring Nginx Reverse Proxy Headers for APIs and WebSockets"
+description: "Copy-paste Nginx proxy_set_header and Upgrade blocks for REST APIs and WebSockets, with a connection_upgrade map and fixes for 401, 502, and 504 errors."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["nginx-spa-config-generator", "cors-preflight-tester", "curl-to-javascript-fetch"]
+tags: ["nginx", "reverse-proxy", "websocket", "proxy_set_header", "api", "headers"]
+howToSteps:
+  - "Put the connection_upgrade map in the http context, for example in /etc/nginx/conf.d/."
+  - "Proxy API locations with proxy_http_version 1.1 and the Host, X-Real-IP, X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host headers."
+  - "Proxy WebSocket locations with proxy_set_header Upgrade $http_upgrade and proxy_set_header Connection $connection_upgrade."
+  - "Raise proxy_read_timeout and proxy_send_timeout above the 60 second default for long-lived sockets."
+  - "Test with curl -I for API status and an Upgrade request for the 101 response, then check the app sees the client IP and scheme."
+faqs:
+  - question: "Why does Nginx need a map for Connection instead of proxy_set_header Connection upgrade?"
+    answer: "Hardcoding Connection \"upgrade\" sends that header on every proxied request, including normal HTTP calls, which breaks upstream keepalive and can confuse servers that inspect the Connection header. The map $http_upgrade $connection_upgrade pattern sends upgrade only when the client asked for it and close otherwise, so the same Nginx instance can serve keepalive API calls and WebSocket upgrades."
+  - question: "Why does my Express or Spring app see the wrong client IP or http instead of https?"
+    answer: "The app reads its own connection, which is localhost from Nginx. Send X-Forwarded-For, X-Real-IP, and X-Forwarded-Proto with proxy_set_header, then tell the app to trust one proxy hop. Express uses app.set(\"trust proxy\", 1); Spring uses server.forward-headers-strategy=framework. Without that trust setting, Express ignores X-Forwarded-* and rate limits, logs, and secure cookies use the wrong values."
+  - question: "Why does proxy_pass http://127.0.0.1:3000/ change my API path?"
+    answer: "A trailing slash or path on proxy_pass replaces the part of the request URI that matched the location. With location /api/ and proxy_pass http://127.0.0.1:3000/;, a request to /api/users becomes /users. Without the trailing slash, it stays /api/users. Choose one deliberately and keep the app's route prefix consistent with it."
+  - question: "What causes 502 Bad Gateway or 504 Gateway Timeout on the WebSocket upgrade?"
+    answer: "502 means Nginx could not connect to the upstream: check the address, the port, that the process is running, and selinux or firewall rules. 504 means it connected but the upstream did not respond within proxy_read_timeout, which defaults to 60 seconds. Long-lived sockets and slow jobs need a higher read and send timeout, and WebSockets also need proxy_http_version 1.1 plus the Upgrade and Connection headers."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+An API that works on localhost often breaks behind Nginx in one of two ways: the app sees the wrong client IP and scheme, or the WebSocket handshake never returns 101. Both come from the same missing block of proxy headers.
+
+> For a Node API behind Nginx, send `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` with `proxy_set_header` and set `proxy_http_version 1.1`. For WebSockets, also send `proxy_set_header Upgrade $http_upgrade;` and `proxy_set_header Connection $connection_upgrade;`, where a `map` block sets `upgrade` or `close`.
+
+<ToolCallout slug="nginx-spa-config-generator" />
+
+## The copy-paste API proxy block
+
+```nginx
+location ^~ /api/ {
+    proxy_pass http://127.0.0.1:3000;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_redirect off;
+
+    proxy_read_timeout 60s;
+}
+```
+
+Each header answers a question the backend cannot answer from its own socket:
+
+<div className="overflow-x-auto">
+
+| Header | Value | Why the upstream needs it |
+| --- | --- | --- |
+| `Host` | `$host` | Virtual hosts and absolute URLs use the public domain, not `127.0.0.1:3000` |
+| `X-Real-IP` | `$remote_addr` | Single client address for logs and simple allowlists |
+| `X-Forwarded-For` | `$proxy_add_x_forwarded_for` | Appends the client IP to the chain so proxies keep the full list |
+| `X-Forwarded-Proto` | `$scheme` | Tells the app the public request was `https`, so redirects and cookies stay HTTPS |
+| `X-Forwarded-Host` | `$host` | Frameworks that build password reset and OAuth URLs from the original host |
+| `X-Forwarded-Port` | `$server_port` | Keeps the public port when it is not 80 or 443 |
+
+</div>
+
+`proxy_http_version 1.1;` and an empty `Connection` header enable keepalive to the upstream when it is configured with an `upstream` block and `keepalive`. If you do not use upstream keepalive, the two lines are harmless and still useful for WebSocket locations.
+
+### `$host` or `$http_host`?
+
+`$host` is the hostname without the port: a request to `app.example.com:8443` gives `app.example.com`. `$http_host` is the raw `Host` header, port included. Most apps want `$host`, but an app that builds absolute URLs for a non-default port needs `$http_host`. Do not pass an unvalidated `Host` straight into a framework that trusts it for routing; keep a fixed `server_name` and let only the intended domain reach the app.
+
+## The copy-paste WebSocket block
+
+WebSockets start as an HTTP/1.1 request with `Upgrade: websocket`. The proxy must pass that header through and keep the connection open.
+
+```nginx
+# /etc/nginx/conf.d/spa-upgrade-map.conf — inside the http {} context
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
+```nginx
+location ^~ /ws/ {
+    proxy_pass http://127.0.0.1:8080;
+
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+    proxy_buffering off;
+}
+```
+
+Why the `map` and not `proxy_set_header Connection "upgrade";`:
+
+- With the literal value, every proxied request through that location carries `Connection: upgrade`, even when it is a plain HTTP request. Upstream keepalive and some servers treat that as an upgrade attempt.
+- With the `map`, a normal request gets `Connection: close` and a WebSocket handshake gets `Connection: upgrade`. Nginx computes the value from `$http_upgrade` for each request.
+- `proxy_read_timeout` defaults to 60 seconds. An idle WebSocket is closed after 60 seconds unless you raise it. One hour is a common value; your app should also send heartbeats.
+
+## Check what the upstream receives
+
+Test with two requests before touching the app code:
+
+```bash
+# Normal API call: expect the app's status and JSON
+curl -sI https://app.example.com/api/health | head -n 1
+
+# WebSocket handshake: expect 101 Switching Protocols
+curl -sI -H 'Upgrade: websocket' -H 'Connection: Upgrade' \
+  https://app.example.com/ws/ | head -n 1
+
+# Confirm the app sees the forwarded headers
+curl -s https://app.example.com/api/whoami
+```
+
+If `/api/whoami` returns the public host and `https`, the headers are wired correctly. If the app still reports `http` or the Nginx IP, the headers are not reaching it or the framework does not trust the proxy.
+
+## Make the framework trust exactly one proxy
+
+Sending headers is half the job. The framework ignores forwarded headers until told to trust the proxy in front of it:
+
+```js
+// Express
+app.set("trust proxy", 1);
+```
+
+```yaml
+# Spring Boot application.properties
+server:
+  forward-headers-strategy: framework
+```
+
+`trust proxy` with a number instead of `true` trusts one hop. That matters because a client can send its own `X-Forwarded-For` header; with `trust proxy` set to `true`, Express believes the leftmost address in the chain, which the client can forge. With one hop, it reads the address Nginx appended. If a CDN sits in front of Nginx, either use the CDN's certificate-based real IP module or count two hops.
+
+## proxy_pass trailing slash: pick one and stay consistent
+
+<div className="overflow-x-auto">
+
+| Location | proxy_pass | Request | Upstream receives |
+| --- | --- | --- | --- |
+| `location ^~ /api/` | `http://127.0.0.1:3000` | `/api/users?id=7` | `/api/users?id=7` |
+| `location ^~ /api/` | `http://127.0.0.1:3000/` | `/api/users?id=7` | `/users?id=7` |
+| `location = /health` | `http://127.0.0.1:3000/healthz` | `/health` | `/healthz` |
+
+</div>
+
+Query strings are always forwarded. Most apps mounted at `/api` expect the prefix to stay, so use `proxy_pass http://127.0.0.1:3000;` without a path. The generator rejects upstream values with a path for the same reason: a stray trailing slash silently rewrites every route.
+
+## When the request hits the wrong server
+
+Nginx matches proxy locations before the SPA fallback only when the prefix is longer or marked `^~`. A configuration like this sends `/api/users` to the React app instead of the API:
+
+```nginx
+location / {
+    try_files $uri $uri/ /index.html;
+}
+
+location ~* \.(js|css|json)$ {
+    try_files $uri =404;
+}
+```
+
+The regex location matches `/api/users.json` and wins over a plain prefix. Mark the API location `^~` and keep regex locations away from API paths:
+
+```nginx
+location ^~ /api/ {
+    proxy_pass http://127.0.0.1:3000;
+    # headers...
+}
+```
+
+Common responses and their real cause:
+
+- **401 or 403 right after moving behind Nginx**: the app sees `http` instead of `https` and drops the secure session cookie, or it validates the `Origin` header against the internal host. Fix `X-Forwarded-Proto`, `Host`, and any CORS allowlist.
+- **404 with the SPA's HTML body**: the request never reached the API location.
+- **502 Bad Gateway**: Nginx cannot connect to the upstream. Check the address, port, and that the process is bound to an interface Nginx can reach (not only `127.0.0.1` from a different container).
+- **504 Gateway Timeout**: the upstream is slow or the WebSocket is idle past `proxy_read_timeout`.
+- **413 Request Entity Too Large**: the default `client_max_body_size` is 1 MB. Raise it in the server block, and in the app's body parser.
+
+## Generate matching SPA, API, and WebSocket blocks
+
+The [Nginx SPA Config Generator](/tools/nginx-spa-config-generator/) writes these blocks together with the hashed asset cache, security headers, and the connection_upgrade map, using the same validated domain and upstreams. It runs in your browser, flags port and path conflicts, and includes the curl checks listed above.
+
+For the browser side of cross-origin API calls, use the [CORS Preflight Tester](/tools/cors-preflight-tester/) or read the [CORS headers cheat sheet](/blog/cors-headers-cheat-sheet-express-spring-nginx/).
+
+## Frequently asked questions
+
+### Why use a map for Connection instead of hardcoding upgrade?
+
+A hardcoded `Connection: upgrade` header is sent on every proxied request and interferes with keepalive and ordinary HTTP. `map $http_upgrade $connection_upgrade` returns `upgrade` only when the client sent `Upgrade: websocket` and `close` otherwise.
+
+### Why does Express or Spring still see the wrong IP or scheme?
+
+The framework must trust one proxy hop. Express needs `app.set("trust proxy", 1);` and Spring needs `server.forward-headers-strategy=framework`. With `trust proxy` set to `true`, Express trusts the leftmost `X-Forwarded-For` value, which a client can forge.
+
+### Why does adding a trailing slash to proxy_pass change my URLs?
+
+A path on `proxy_pass` replaces the part of the request that matched the location. `location ^~ /api/` with `proxy_pass http://127.0.0.1:3000/;` turns `/api/users` into `/users`, while the version with no trailing slash keeps `/api/users`.
+
+### What causes 502 or 504 on a WebSocket upgrade?
+
+502 means Nginx could not reach the upstream address or port. 504 means the connection opened but nothing arrived within `proxy_read_timeout`, which defaults to 60 seconds. Raise the read and send timeouts for long-lived sockets and confirm the upgrade headers are present.
