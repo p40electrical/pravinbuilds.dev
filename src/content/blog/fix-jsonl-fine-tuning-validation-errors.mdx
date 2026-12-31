@@ -1,0 +1,128 @@
+---
+title: "Common JSONL Errors That Abort Fine-Tuning Jobs (and How to Fix Them)"
+description: "A practical checklist of seven JSONL fine-tuning validation failures, what each one means, and how to find the exact line before the job aborts."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["jsonl-finetune-formatter", "ndjson-to-json", "prompt-bloat-checker"]
+tags: ["fine-tuning", "jsonl", "validation", "troubleshooting", "openai", "vertex-ai"]
+faqs:
+  - question: "Why does my fine-tuning job say the file is not valid JSONL?"
+    answer: "JSONL requires one complete JSON object per line. A pretty-printed object spread across several lines, a trailing comma, or a raw newline inside a string breaks the line parser. Validate the file line by line before upload; the first malformed line and column is usually enough to fix the rest in seconds."
+  - question: "Can I upload a JSON array instead of JSONL for fine-tuning?"
+    answer: "Most fine-tuning APIs expect JSONL, where each line is a separate example. A pretty JSON array starts with a bracket and spans many lines, so the first line is not a valid object. If your dataset is a JSON array, convert it to JSONL first and keep one example per line with no blank lines between records."
+  - question: "Why are my Vertex AI Gemini examples rejected for role errors?"
+    answer: "Vertex AI Gemini tuning uses contents entries with roles user and model, not assistant, and turns must alternate starting with user and ending with model. System text belongs in systemInstruction. Rename assistant to model, merge consecutive same-role turns, and make sure the final turn is a model response."
+  - question: "How do I skip a few bad lines without deleting them by hand?"
+    answer: "Open the dataset in the JSONL Fine-Tune Dataset Formatter with Skip invalid examples enabled. It writes the valid lines to the output, lists each skipped example with its line number or example number, and reports how many examples were skipped and how many valid examples remain."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Most fine-tuning failures that mention JSONL happen before training starts: a parser reads line one, finds an object that never closes, and aborts the whole upload. Validate every line locally first, fix role and turn-order errors, and confirm the final file holds one complete JSON object per line.
+
+<ToolCallout slug="jsonl-finetune-formatter" />
+
+## What are the top seven JSONL format failures?
+
+The exact error wording differs by provider, but these seven causes cover most aborted jobs. Each entry shows how the failure appears and the fastest fix. The [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) checks all seven and reports the line, column, or example number.
+
+| # | Failure | Typical symptom | Fix |
+| --- | --- | --- | --- |
+| 1 | Pretty-printed JSON | `Unexpected end of JSON input` on line 1 | Minify each example so one object occupies one line |
+| 2 | Trailing or missing comma in JSON | Parse error with a line and column | Fix the punctuation at the reported column |
+| 3 | Pretty JSON array instead of JSONL | First line is `[` or an incomplete object | Convert the array to one example per line |
+| 4 | Wrong role names | Schema error mentioning `role` or unknown role | Use `system`/`user`/`assistant` for OpenAI, `user`/`model` for Vertex AI |
+| 5 | No final assistant turn | Example ends on `user` or has no assistant message | Add the expected response as the last assistant turn |
+| 6 | Empty or non-string content | Validation error about `content`, `null`, or type | Fill every message with text; no `null` or blank strings |
+| 7 | CSV conversion artifacts | Columns shifted, extra field, or broken quotes | Quote fields with commas or newlines and re-check the header |
+
+## 1. Pretty-printed JSON instead of one line per example
+
+A pretty JSON array looks readable in an editor, but JSONL parsers treat every line as a separate record. This file fails on line 1:
+
+```json
+[
+  {
+    "messages": [
+      { "role": "user", "content": "Hi" },
+      { "role": "assistant", "content": "Hello" }
+    ]
+  }
+]
+```
+
+The valid JSONL form is one compact object per line:
+
+```json
+{"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"}]}
+```
+
+Paste the array into the formatter with **Input format** set to JSON array; the output is one compact object per line.
+
+## 2. Trailing commas and other JSON syntax errors
+
+Trailing commas are legal in JavaScript objects but illegal in JSON. So are single-quoted keys, comments, and unescaped newlines inside strings. A line like this fails at the closing brace:
+
+```text
+{"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":"Hello"},]}
+```
+
+The formatter reports the physical line and column, for example `Line 12, Col 78: Invalid JSON (Unexpected token '}')`, so you can open the file at that position instead of searching the whole dataset. Because JavaScript engines phrase parse messages differently across versions, read the line and column first and the wording second.
+
+## 3. Uploading a JSON array where JSONL is expected
+
+A provider that asks for JSONL reads each line as an example. A file that starts with `[` fails immediately, and a file with blank lines between records can confuse scripts that count examples by line number. Convert arrays to JSONL before upload. Keep one example per line and end the file with a single newline, which the formatter always produces.
+
+## 4. Role names from the wrong provider
+
+OpenAI chat format uses three roles: `system`, `user`, and `assistant`. Vertex AI Gemini tuning uses `user` and `model` inside `contents`, with system text in a separate `systemInstruction` object. Copying a Gemini file into an OpenAI job leaves `model` roles and `parts` arrays that the OpenAI validator rejects, and the reverse leaves `assistant` roles inside `contents`.
+
+A formatter that accepts either input shape and writes your chosen output removes this class of error. In this tool, pick **Output fine-tuning format** and every line is rewritten to that schema.
+
+## 5. Examples with no assistant target or a user message last
+
+Fine-tuning trains the model to produce the assistant response. An example that stops at a user turn has nothing to learn from, and a system-only example is not a conversation. Both are rejected:
+
+- Last message is `user`: move the expected answer into a final `assistant` message.
+- No `assistant` message at all: add the target response.
+- `system` message after a `user` turn: move all system messages to the top of the conversation. Vertex AI merges them into one `systemInstruction`, and OpenAI expects the system message first.
+
+## 6. Empty content, `null` content, and non-string values
+
+A message with `"content": ""`, whitespace only, or `null` passes JSON parsing but fails schema validation or trains the model on empty targets. Content stored as an array of text parts is valid in chat APIs, but tuning validators often expect a plain string. The formatter accepts OpenAI-style content parts and joins them into one string, trims whitespace by default, and lets you drop empty turns instead of failing when your export contains optional blank system prompts.
+
+## 7. CSV exports that shift columns
+
+Spreadsheet exports are the quietest source of bad JSONL. A comma inside an unquoted assistant reply splits the answer across two columns, so the end of the answer moves into the next field or becomes an extra column. The formatter parses standard CSV quoting, including doubled quotes and newlines inside quoted cells, and flags any row whose column count does not match the header, for example `Line 14: Row has 4 columns but the header has 3. Quote fields that contain commas.`
+
+## How do you find and fix errors fast?
+
+1. Open the [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) and paste your dataset or open the file. Click **Load Example** to see a valid four-row CSV.
+2. Leave the output on OpenAI chat unless the target is Gemini, then choose **Vertex AI Gemini**.
+3. Run **Format JSONL**. The first error stops the run and names the line and column, or the example number for JSON arrays.
+4. For a large file with a few bad rows, enable **Skip invalid examples**. The output keeps every valid line and the issue list shows each skipped example.
+5. Enable **Remove duplicates** so repeated conversations do not over-weight one answer. The duplicate count appears as a warning even when removal is off.
+
+## Frequently asked questions
+
+### Why does my fine-tuning job say the file is not valid JSONL?
+
+JSONL requires one complete JSON object per line. A pretty-printed object spread across several lines, a trailing comma, or a raw newline inside a string breaks the line parser. Validate the file line by line before upload; the first malformed line and column is usually enough to fix the rest in seconds.
+
+### Can I upload a JSON array instead of JSONL for fine-tuning?
+
+Most fine-tuning APIs expect JSONL, where each line is a separate example. A pretty JSON array starts with a bracket and spans many lines, so the first line is not a valid object. If your dataset is a JSON array, convert it to JSONL first and keep one example per line with no blank lines between records.
+
+### Why are my Vertex AI Gemini examples rejected for role errors?
+
+Vertex AI Gemini tuning uses `contents` entries with roles `user` and `model`, not `assistant`, and turns must alternate starting with `user` and ending with `model`. System text belongs in `systemInstruction`. Rename `assistant` to `model`, merge consecutive same-role turns, and make sure the final turn is a model response.
+
+### How do I skip a few bad lines without deleting them by hand?
+
+Open the dataset in the [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) with **Skip invalid examples** enabled. It writes the valid lines to the output, lists each skipped example with its line number or example number, and reports how many examples were skipped and how many valid examples remain.
+
+## Related tools in this workflow
+
+- Read the full schema walkthrough in [Formatting Conversational Datasets into Valid OpenAI and Vertex AI JSONL](/blog/format-chat-dataset-openai-vertex-jsonl/).
+- Convert formatted JSONL into a pretty JSON array to inspect it with [NDJSON to JSON](/tools/ndjson-to-json/).
+- Trim bloated system prompts before they inflate every training example with [Prompt Bloat Checker](/tools/prompt-bloat-checker/).

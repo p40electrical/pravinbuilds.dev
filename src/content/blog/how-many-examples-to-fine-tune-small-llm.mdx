@@ -1,0 +1,90 @@
+---
+title: "How Many Clean Examples Do You Need to Fine-Tune a Small LLM?"
+description: "Task-based dataset sizing guidelines for small-model fine-tuning, and why clean, validated JSONL examples beat raw volume."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["jsonl-finetune-formatter", "prompt-bloat-checker", "ndjson-to-json"]
+tags: ["fine-tuning", "dataset", "small-llm", "jsonl", "training"]
+faqs:
+  - question: "Is 50 examples enough to fine-tune a model?"
+    answer: "For a narrow task with a consistent output format, such as turning notes into a fixed JSON shape or classifying into a few labels, 50 to 200 well-chosen examples can show a clear effect. OpenAI's fine-tuning guide suggests 50 to 100 examples as a starting point for demonstrating learning, with a minimum of 10 for a job to run. Below that, results are unstable and hard to measure."
+  - question: "Does fine-tuning need more data for multi-turn conversations?"
+    answer: "Multi-turn datasets usually need more examples because the model must learn turn-taking and context carry-over as well as the answer itself. Start with a few hundred conversations that cover each turn pattern you expect, then grow the set where evaluation errors cluster. Count conversations and turns separately, since one long conversation can carry dozens of messages."
+  - question: "Should I remove duplicate examples from my fine-tuning dataset?"
+    answer: "Yes in most cases. Exact duplicates over-weight one answer and inflate evaluation scores, because the same conversation can appear in both training and validation splits. Count duplicates first, then remove them or move one copy to the validation set. Near-duplicates with trivial wording changes are worth reviewing by hand."
+  - question: "How many tokens do I need to budget for a fine-tuning dataset?"
+    answer: "Multiply the average characters per example by the example count, divide by roughly four for a plain-English token estimate, then multiply by the number of training epochs. Measure the exact total with your model's tokenizer before estimating cost. The JSONL Fine-Tune Dataset Formatter shows character counts and an estimated token total after each run."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+There is no single example count that fits every task. Start with 50 to 100 clean examples for narrow format or tone tasks, a few hundred for structured extraction and multi-turn chat, and 1,000 or more when you need broad coverage. Clean, validated JSONL matters more than raw volume.
+
+<ToolCallout slug="jsonl-finetune-formatter" />
+
+## How many examples do you need by task type?
+
+Treat these ranges as starting points for a small open-weight or hosted chat model, not as vendor guarantees. Run a held-out evaluation after each size step and grow the set only where errors cluster.
+
+| Task type | Practical starting range | What drives the number up | What to check first |
+| --- | --- | --- | --- |
+| Classification or routing into a few labels | 50 to 200 examples | Many labels, imbalanced classes, short ambiguous inputs | At least 10 to 20 examples per label |
+| Fixed-format output (JSON schema, shell command, SQL) | 50 to 300 examples | More fields, optional fields, strict escaping rules | One valid target per input; no duplicate prompts |
+| Style, tone, or persona rewrite | 100 to 500 examples | Subtle style shifts, long documents | Diverse inputs, consistent assistant voice |
+| Structured extraction from messy text | 200 to 1,000 examples | Long documents, many entity types, OCR noise | Coverage of each document layout |
+| Multi-turn chat or tool-calling behavior | 500 to 2,000+ conversations | Long dialogs, branching paths, tool errors | Alternating turns and a final assistant target |
+| Domain knowledge or reasoning | 1,000+ curated examples | Rare terminology, multi-step answers | Verified answers and a real eval set |
+
+OpenAI's fine-tuning guide recommends 50 to 100 examples as a practical starting point to see a model learn a task, with at least 10 required for a job to run, and recommends testing on a held-out set. The LIMA paper (arXiv:2305.11206) showed that 1,000 carefully curated instruction-response examples can align a much larger base model, which supports the same point from a different direction: curation quality carries much of the weight.
+
+## Why do clean examples beat more examples?
+
+A fine-tuning job learns the pattern in your file, including its mistakes. A dataset with 20% duplicates, missing assistant turns, or columns shifted by an unquoted comma teaches the model the wrong pattern faster than extra rows can fix it. Validate and deduplicate before you scale:
+
+- **Every line is valid JSONL.** One object per line, no trailing commas, no pretty-printed blocks.
+- **Every example ends on an assistant turn.** That final message is the training target.
+- **Roles match the provider schema.** `system`/`user`/`assistant` for OpenAI chat, `user`/`model` inside `contents` for Vertex AI Gemini.
+- **No duplicates.** Repeated conversations over-weight one answer and leak into validation splits.
+- **A held-out validation set.** Keep roughly 10% to 20% of examples aside, or a slice that mirrors your real inputs. Never train on the rows you score against.
+
+The [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) checks role order, final assistant turns, empty content, Vertex alternation, and duplicates on every run, and reports line-level errors before you spend on a training job.
+
+## How do you estimate dataset size and token cost?
+
+Total tokens are the main driver of training cost and time. A quick estimate:
+
+1. Average characters per example × example count = total characters.
+2. Total characters ÷ 4 ≈ tokens for plain English. Code and non-Latin scripts often need closer to 3 characters per token, so treat the estimate as a lower bound.
+3. Total tokens × epochs = tokens processed in training. Small datasets often use 3 epochs; larger ones use fewer.
+
+For example, 500 examples with 900 characters each is about 450,000 characters, roughly 112,500 tokens per epoch, or about 337,500 tokens over three epochs. Confirm the exact count with your model's tokenizer before you compare providers.
+
+## When should you add more data?
+
+Add examples only after you measure where the model fails. Split evaluation errors into groups such as missing formats, wrong tone, or failed multi-turn follow-ups. Then add 25 to 50 new, non-duplicate examples per failing group and re-run evaluation. If errors do not move after doubling the dataset, the problem is usually target quality or prompt design, not example count. Audit the system messages in your examples with [Prompt Bloat Checker](/tools/prompt-bloat-checker/) if every conversation carries a long instruction block, and inspect your formatted lines as a JSON array with [NDJSON to JSON](/tools/ndjson-to-json/) when you need to review examples by hand.
+
+## Frequently asked questions
+
+### Is 50 examples enough to fine-tune a model?
+
+For a narrow task with a consistent output format, such as turning notes into a fixed JSON shape or classifying into a few labels, 50 to 200 well-chosen examples can show a clear effect. OpenAI's fine-tuning guide suggests 50 to 100 examples as a starting point for demonstrating learning, with a minimum of 10 for a job to run. Below that, results are unstable and hard to measure.
+
+### Does fine-tuning need more data for multi-turn conversations?
+
+Multi-turn datasets usually need more examples because the model must learn turn-taking and context carry-over as well as the answer itself. Start with a few hundred conversations that cover each turn pattern you expect, then grow the set where evaluation errors cluster. Count conversations and turns separately, since one long conversation can carry dozens of messages.
+
+### Should I remove duplicate examples from my fine-tuning dataset?
+
+Yes in most cases. Exact duplicates over-weight one answer and inflate evaluation scores, because the same conversation can appear in both training and validation splits. Count duplicates first, then remove them or move one copy to the validation set. Near-duplicates with trivial wording changes are worth reviewing by hand.
+
+### How many tokens do I need to budget for a fine-tuning dataset?
+
+Multiply the average characters per example by the example count, divide by roughly four for a plain-English token estimate, then multiply by the number of training epochs. Measure the exact total with your model's tokenizer before estimating cost. The [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) shows character counts and an estimated token total after each run.
+
+## Related tools in this workflow
+
+- Format and validate your dataset before training with [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/).
+- Learn the exact line schema in [Formatting Conversational Datasets into Valid OpenAI and Vertex AI JSONL](/blog/format-chat-dataset-openai-vertex-jsonl/).
+- Keep every example's system prompt lean with [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+Sources: OpenAI fine-tuning guide (dataset sizing and validation guidance); LIMA: Less Is More for Alignment, arXiv:2305.11206 (1,000 curated examples).

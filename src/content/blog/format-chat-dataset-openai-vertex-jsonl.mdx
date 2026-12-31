@@ -1,0 +1,127 @@
+---
+title: "Formatting Conversational Datasets into Valid OpenAI and Vertex AI JSONL"
+description: "Convert CSV, JSON, or JSONL conversations into valid OpenAI chat and Vertex AI Gemini fine-tuning JSONL with line-level validation."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["jsonl-finetune-formatter", "ndjson-to-json", "postmortem-to-eval-jsonl"]
+tags: ["fine-tuning", "jsonl", "openai", "vertex-ai", "gemini", "dataset"]
+howToSteps:
+  - "Paste or open a CSV, TSV, JSON array, or JSONL conversation dataset, or click Load Example for a four-row sample."
+  - "Keep Input format on Auto-detect, or pick CSV, JSON array, or JSONL if the file starts with unusual characters."
+  - "Choose OpenAI chat (messages), Vertex AI Gemini (contents), or prompt-completion output."
+  - "Fix any line-numbered validation errors, then copy or download the .jsonl file for upload."
+faqs:
+  - question: "What is the exact schema for OpenAI chat fine-tuning JSONL?"
+    answer: "Each line is one JSON object with a messages array. Every message has a role of system, user, or assistant and a string content value. Place an optional system message first, then user and assistant turns that end on an assistant turn, because that final assistant message is the training target."
+  - question: "How is Vertex AI Gemini fine-tuning JSONL different from OpenAI JSONL?"
+    answer: "Vertex AI Gemini uses a contents array where each turn has a role of user or model and a parts array of text objects. System messages move into a separate systemInstruction object, and user and model turns must alternate. Redirecting assistant content to model is the most common conversion mistake, so use a formatter that enforces the role names and alternation."
+  - question: "Can I convert a CSV of prompt and completion pairs into JSONL?"
+    answer: "Yes. Name the columns prompt and completion, or instruction, input, and output, or user and assistant. The formatter maps those columns to turns, combines instruction and input into one user message when both are filled, and validates each row before writing one JSON object per line."
+  - question: "Does the converter upload my training data to a server?"
+    answer: "No. The JSONL Fine-Tune Dataset Formatter parses, validates, and serializes the dataset inside your browser tab. Inputs over 100 KB run in a local Web Worker, and share links keep state in the URL hash fragment, which the browser does not send to a server."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) converts CSV, JSON, or JSONL conversations into valid fine-tuning JSONL inside your browser tab. Choose OpenAI chat messages, Vertex AI Gemini contents, or prompt-completion output; each line is validated for role order, a final assistant turn, and Vertex role alternation before you copy or download the file.
+
+<ToolCallout slug="jsonl-finetune-formatter" />
+
+## What does a valid fine-tuning JSONL line look like?
+
+JSON Lines (JSONL) stores exactly one JSON object per line. Fine-tuning jobs parse each line as one independent example, so line breaks inside an object break the file. Three schemas cover most chat fine-tuning work in 2026:
+
+**OpenAI chat (`messages`)**
+
+```json
+{"messages":[{"role":"system","content":"You are a terse support agent."},{"role":"user","content":"My inverter reads 0 W at noon."},{"role":"assistant","content":"Check the DC isolator switch first."}]}
+```
+
+**Vertex AI Gemini (`contents` + `systemInstruction`)**
+
+```json
+{"systemInstruction":{"role":"system","parts":[{"text":"You are a terse support agent."}]},"contents":[{"role":"user","parts":[{"text":"My inverter reads 0 W at noon."}]},{"role":"model","parts":[{"text":"Check the DC isolator switch first."}]}]}
+```
+
+**Legacy prompt-completion**
+
+```json
+{"prompt":"Translate hello to French","completion":"Bonjour"}
+```
+
+Each schema carries the same conversation, but role names and nesting differ. OpenAI keeps text in `content` and calls the model turn `assistant`. Vertex AI splits text into `parts` and calls the model turn `model`. Prompt-completion has no roles at all, so it only works for a single user prompt and one completion.
+
+## Which output format should you pick?
+
+| Output format | Top-level keys | Turn roles | Best for | Multi-turn support |
+| --- | --- | --- | --- | --- |
+| **OpenAI chat** | `messages` | `system`, `user`, `assistant` | GPT chat models and compatible OpenAI endpoints | Yes |
+| **Vertex AI Gemini** | `systemInstruction`, `contents` | `user`, `model` inside `contents` | Gemini tuning on Vertex AI | Yes, must alternate |
+| **Prompt-completion** | `prompt`, `completion` | None | Base-model completion tuning and older pipelines | No, one prompt and one completion |
+
+Use OpenAI chat when your provider documents the `messages` array. Use Vertex AI Gemini when the job reads `contents` with `parts` and a `model` role. Use prompt-completion only when the target model has no chat template.
+
+## Which CSV columns map to conversation turns?
+
+Real exports rarely use the same column names. The formatter normalizes header names (case, spaces, hyphens, and underscores are ignored) and maps these shapes to the same internal message list:
+
+| CSV columns | Result |
+| --- | --- |
+| `system`, `user`, `assistant` | System turn (optional), user turn, assistant turn |
+| `prompt`, `completion` | User turn, assistant turn |
+| `instruction`, `input`, `output` | User turn is `instruction`, plus a blank line and `input` when `input` is filled; `output` is the assistant turn |
+| `messages` | JSON array of `{ "role", "content" }` objects, quoted as one CSV cell |
+| `transcript` | Lines labeled `System:`, `User:`, and `Assistant:` (or `Human:` and `AI:`) |
+| `user_1`, `assistant_1`, `user_2`, `assistant_2` | Ordered multi-turn conversation; turns sort by number, user before assistant |
+
+The delimiter is detected from the header row, so commas, tabs (`.tsv`), and semicolons all work. A UTF-8 BOM, CRLF endings, and a missing final newline are handled without edits.
+
+## Three real-world edge cases
+
+### 1. Converting an existing JSONL export with the wrong role names
+
+A common migration is moving a Gemini tuning file to an OpenAI-compatible endpoint, or the reverse. Paste the file with **Input format** set to JSONL and pick the target output. The formatter reads `contents` + `parts` input, maps `model` to the assistant turn, hoists `systemInstruction` back into a system message, and writes the target schema. Malformed lines report their physical line and column, for example `Line 7, Col 42: Invalid JSON (...)`, so you can jump straight to the broken record.
+
+### 2. Multi-turn conversations that break Vertex alternation
+
+Vertex AI Gemini tuning expects `user` and `model` turns to alternate. A dataset with two user messages in a row is accepted by some OpenAI-compatible trainers but fails Vertex validation. With **Output fine-tuning format** set to Vertex AI Gemini, consecutive same-role turns are reported as errors with the example number or line. Merge the repeated turns into one message, or switch the output to OpenAI chat when the provider accepts consecutive turns. In OpenAI mode the same pattern is reported as a warning instead.
+
+### 3. CSV cells with commas, quotes, and newlines
+
+A support transcript pasted into a spreadsheet often contains commas, double quotes, and line breaks inside the assistant reply. A naive split on commas shifts every later column, so the assistant answer lands in the wrong field. The parser follows standard CSV quoting (`""` for a literal quote, newlines allowed inside quotes) and reports rows whose column count does not match the header. Without this check, the shifted answer would silently become user text and the job would train on the wrong target.
+
+## How to convert and validate a dataset in five steps
+
+1. Open the [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/). Paste your CSV, JSON array, or JSONL, or open the file. Click **Load Example** to see a four-row CSV become OpenAI JSONL.
+2. Keep **Input format** on Auto-detect. Set it manually if your parser reports the wrong format.
+3. Pick the output schema: **OpenAI chat**, **Vertex AI Gemini**, or **Prompt-completion**.
+4. Enable **Trim whitespace** (default), and turn on **Drop empty turns**, **Skip invalid examples**, or **Remove duplicates** as your dataset needs.
+5. Fix every error shown in the validation panel, confirm the example, message, and token counts, then click **Save .jsonl**. To inspect the lines as a JSON array, send the output to [NDJSON to JSON](/tools/ndjson-to-json/).
+
+The token estimate divides total message characters by four. It is a quick budget signal, not a tokenizer replacement; confirm exact counts with the tokenizer for your model before estimating training cost.
+
+## Frequently asked questions
+
+### What is the exact schema for OpenAI chat fine-tuning JSONL?
+
+Each line is one JSON object with a `messages` array. Every message has a `role` of `system`, `user`, or `assistant` and a string `content` value. Place an optional system message first, then user and assistant turns that end on an assistant turn, because that final assistant message is the training target.
+
+### How is Vertex AI Gemini fine-tuning JSONL different from OpenAI JSONL?
+
+Vertex AI Gemini uses a `contents` array where each turn has a `role` of `user` or `model` and a `parts` array of text objects. System messages move into a separate `systemInstruction` object, and user and model turns must alternate. Redirecting assistant content to `model` is the most common conversion mistake, so use a formatter that enforces the role names and alternation.
+
+### Can I convert a CSV of prompt and completion pairs into JSONL?
+
+Yes. Name the columns `prompt` and `completion`, or `instruction`, `input`, and `output`, or `user` and `assistant`. The formatter maps those columns to turns, combines `instruction` and `input` into one user message when both are filled, and validates each row before writing one JSON object per line.
+
+### Does the converter upload my training data to a server?
+
+No. The [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/) parses, validates, and serializes the dataset inside your browser tab. Inputs over 100 KB run in a local Web Worker, and share links keep state in the URL hash fragment, which the browser does not send to a server.
+
+## Related tools in this workflow
+
+- Inspect the formatted `.jsonl` as a pretty JSON array with [NDJSON to JSON](/tools/ndjson-to-json/) and learn the line format in [What Is NDJSON? JSON Lines vs JSON Array](/blog/what-is-ndjson-json-lines-vs-json-array/).
+- Audit the system prompts inside your dataset for token bloat with [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+- Read the build log for this tool in the [JSONL Fine-Tune Dataset Formatter journey log](/journey/jsonl-finetune-formatter/).
+
+Sources: OpenAI fine-tuning guide (chat format with `messages` and `role`/`content` pairs) and Google Cloud Vertex AI Gemini supervised fine-tuning documentation (`contents` with `user`/`model` roles and `parts`).
