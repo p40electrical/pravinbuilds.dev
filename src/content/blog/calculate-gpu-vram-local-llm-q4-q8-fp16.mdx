@@ -1,0 +1,156 @@
+---
+title: "How to Calculate Exact GPU VRAM Needed for Q4, Q8, and FP16 Local LLMs"
+description: "Calculate GPU VRAM for local LLMs: the weights + KV cache + overhead formula, quant bytes per parameter, and worked Q4, Q8, and FP16 examples."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["llm-vram-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+tags: ["llm", "vram", "gpu", "quantization", "ollama", "vllm"]
+howToSteps:
+  - "Pick a model preset in the LLM VRAM Calculator or enter its parameter count, layers, KV heads, and head dimension."
+  - "Choose FP16, Q8, or Q4 quantization, the KV cache type, and the context length."
+  - "Enter the GPU VRAM and engine, then read the weights, KV cache, overhead, and verdict."
+  - "Check the quantization table to pick the largest quant that fits."
+faqs:
+  - question: "How much VRAM does a 70B Q4_K_M model need?"
+    answer: "Llama 3.1 70B at Q4_K_M needs about 39.8 GiB for weights, 2.5 GiB of FP16 KV cache at 8K context, and 0.5 GiB of Ollama overhead, for about 42.85 GiB total. That fits on a 48 GB card with about 11% headroom and does not fit on a 24 GB card."
+  - question: "Why is Q4_K_M 0.606 bytes per parameter instead of 0.5?"
+    answer: "Q4_K_M is a mixed GGUF K-quant. Its 4-bit blocks also store 6-bit scales, minimums, and some higher-precision tensors, so the average is about 4.85 bits per weight, or 0.606 bytes. Dividing 4 bits by 8 gives 0.5 bytes and underestimates weights by about 18%."
+  - question: "Is VRAM measured in GB or GiB?"
+    answer: "GPU memory is reported in GiB (1,024 cubed bytes), while model file sizes on download pages are usually decimal GB (1,000 cubed bytes). A 42.8 GB file is about 39.8 GiB. The calculator uses GiB throughout, which matches how nvidia-smi and GPU spec sheets report memory."
+  - question: "Is the calculator private?"
+    answer: "Yes. Model settings, context lengths, and GPU sizes stay in your browser tab and are calculated locally; nothing is uploaded. A shared link encodes only the settings in the URL hash."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+GPU VRAM for a local LLM equals weights plus KV cache plus runtime overhead. Weights are parameter count times bytes per parameter: about 2 for FP16, 1.06 for Q8_0, and 0.606 for Q4_K_M. KV cache is 2 × layers × KV heads × head dim × KV bytes × tokens. Add 0.4 to 1.5 GiB of overhead.
+
+<ToolCallout slug="llm-vram-calculator" />
+
+## The three-part VRAM formula
+
+Every local inference stack needs the same three things in GPU memory:
+
+```text
+VRAM = weights + KV cache + overhead
+
+weights (bytes)  = params × bytes_per_param
+KV (bytes)       = 2 × layers × kv_heads × head_dim × kv_bytes × tokens × sequences
+overhead (GiB)   = 0.4–0.5 (Ollama / llama.cpp) or 1.5 (vLLM)
+```
+
+Divide bytes by `1,024³` to get GiB, which is how `nvidia-smi` and GPU spec sheets report memory.
+
+Weights are easy to reason about: they are fixed at load time and depend only on the parameter count and the quantization. The KV cache is the moving part. It grows linearly with context length and with the number of concurrent sequences, and it depends on the model's layer count, KV head count, and head dimension rather than its parameter count.
+
+That matters because two 7–9B models can have very different KV costs. Qwen2.5 7B uses 28 layers and 4 KV heads at 128 dims, which is 56 KiB per token in FP16. Gemma 2 9B uses 42 layers and 8 KV heads at 256 dims, which is 336 KiB per token. Both need roughly the same weight memory, but Gemma 2 9B costs six times more VRAM for every token of context.
+
+## Bytes per parameter for common quantizations
+
+| Format | Effective bits per weight | Bytes per parameter | Where it runs | 8B weights (GiB) |
+| --- | --- | --- | --- | --- |
+| FP16 / BF16 | 16.0 | 2.0 | vLLM, TensorRT-LLM, llama.cpp | 14.96 |
+| Q8_0 (GGUF) | 8.5 | 1.0625 | Ollama, llama.cpp | 7.95 |
+| FP8 (E4M3) | 8.0 | 1.0 | vLLM on Hopper or newer | 7.48 |
+| Q6_K (GGUF) | 6.56 | 0.8203 | Ollama, llama.cpp | 6.13 |
+| Q5_K_M (GGUF) | 5.70 | 0.712 | Ollama, llama.cpp | 5.32 |
+| Q4_K_M (GGUF) | 4.85 | 0.606 | Ollama, llama.cpp | 4.53 |
+| Q4_0 (GGUF) | 4.5 | 0.5625 | Ollama, llama.cpp | 4.21 |
+| IQ4_XS (GGUF) | 4.25 | 0.5313 | Ollama, llama.cpp | 3.97 |
+| Q3_K_M (GGUF) | 3.90 | 0.488 | Ollama, llama.cpp | 3.65 |
+| Q2_K (GGUF) | 2.63 | 0.3281 | Ollama, llama.cpp | 2.45 |
+
+GGUF K-quants do not use a clean `bits / 8` rate. Each block carries scales, minimums, and super-block metadata. Q8_0 stores 32 weights in 34 bytes, which is 1.0625 bytes per weight. Q6_K stores 256 weights in 210 bytes. Q4_K_M mixes block sizes and lands near 0.606 bytes per parameter for Llama 3.1 8B. That is why a 4-bit model is about 18% larger than the naive 0.5 bytes-per-parameter estimate.
+
+The 8B weights column above is `8.03e9 × bytes_per_param / 1,024³` for Llama 3.1 8B (8.03 billion parameters).
+
+## Worked example: Llama 3.1 8B at 8K context
+
+Llama 3.1 8B has 32 layers, 8 KV heads, and a head dimension of 128.
+
+```text
+KV per token = 2 × 32 × 8 × 128 × 2 bytes
+             = 131,072 bytes
+             = 128 KiB per token
+
+At 8,192 tokens:
+  KV cache   = 128 KiB × 8,192 = 1 GiB
+```
+
+Now add weights and 0.5 GiB of Ollama overhead for each quantization:
+
+| Quant | Weights (GiB) | KV at 8K (GiB) | Total (GiB) | Share of 8 GB | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| FP16 | 14.96 | 1.00 | 16.46 | 206% | Exceeds |
+| Q8_0 | 7.95 | 1.00 | 9.45 | 118% | Exceeds |
+| Q6_K | 6.13 | 1.00 | 7.63 | 95% | Tight |
+| Q5_K_M | 5.32 | 1.00 | 6.82 | 85% | Tight |
+| Q4_K_M | 4.53 | 1.00 | 6.03 | 75% | Fits |
+| Q3_K_M | 3.65 | 1.00 | 5.15 | 64% | Fits |
+
+On an 8 GB card, Q4_K_M is the largest quant with comfortable headroom. Q5_K_M and Q6_K are tight, and Q8_0 does not fit. That matches what Ollama users see in practice: Llama 3.1 8B Q4_K_M runs on 8 GB cards, while Q8_0 usually spills to CPU.
+
+## Worked example: Llama 3.1 70B on 24 GB and 48 GB
+
+Llama 3.1 70B has 80 layers, 8 KV heads, and a head dimension of 128.
+
+```text
+KV per token = 2 × 80 × 8 × 128 × 2 = 327,680 bytes = 320 KiB
+
+At 8,192 tokens:
+  KV cache = 2.5 GiB
+
+Q4_K_M weights = 70.6e9 × 0.606 / 1,024³ = 39.85 GiB
+Total with 0.5 GiB overhead = 42.85 GiB
+```
+
+On a 24 GB card, 42.85 GiB clearly exceeds VRAM. Even Q2_K weighs 21.58 GiB, and with 2.5 GiB of KV cache and 0.5 GiB overhead the total is 24.58 GiB, which still does not fit. A 70B model at 8K context needs a 48 GB card: 42.85 GiB is 89% of 48 GB, a tight fit, and 54% of an 80 GB card, which is comfortable.
+
+## Three edge cases that break the simple estimate
+
+### 1. Grouped-query attention changes KV cache size
+
+The KV cache uses the KV head count, not the attention head count. Mistral 7B uses 32 attention heads but 8 KV heads, and Qwen2.5 7B uses 28 attention heads but 4 KV heads. Using the attention head count in the formula overestimates Mistral 7B's KV cache by 4× and Qwen2.5 7B's by 7×. For a 128-dimensional head, Mistral 7B is 128 KiB per token, while Qwen2.5 7B is 56 KiB per token.
+
+### 2. Head dimension varies by model family
+
+Gemma 2 9B uses a head dimension of 256. With 42 layers and 8 KV heads, its FP16 KV cache is 336 KiB per token, or 2.63 GiB at 8K tokens. That is more than half of its Q4_K_M weight size (5.21 GiB). Long-context users should budget for the KV cache first and pick the quant second.
+
+### 3. KV cache quantization and batching multiply the cost
+
+llama.cpp and Ollama can store the KV cache in Q8_0 or Q4_0. For Llama 3.1 8B at 8K tokens, FP16 KV is 1 GiB, Q8_0 KV is 0.53 GiB, and Q4_0 KV is 0.28 GiB. In vLLM, concurrent sequences share the memory pool, so four 8K sequences hold 4 GiB of FP16 KV cache before any request runs an activation.
+
+## Ollama vs. vLLM overhead
+
+| Engine | Default overhead | What it covers |
+| --- | --- | --- |
+| Ollama | 0.5 GiB | CUDA context, compute buffers, graph reserve |
+| llama.cpp server | 0.4 GiB | CUDA context, KV/graph buffers |
+| vLLM | 1.5 GiB | PyTorch context, CUDA graphs, activation workspace |
+
+These numbers move by a few hundred MB with driver version, CUDA runtime, and KV cache block alignment. Leave 10 to 15% of VRAM free so a desktop compositor or a monitor output does not trigger an out-of-memory error.
+
+## Check your own model and GPU
+
+1. Open the [LLM VRAM Calculator](/tools/llm-vram-calculator/) and pick a preset or enter custom parameters, layers, KV heads, and head dimension.
+2. Set quantization, KV cache type, context length, concurrent sequences, runtime, and GPU VRAM.
+3. Read the weights, KV cache, overhead, total, and fit verdict. The quantization table shows which larger quant still fits.
+4. Check the context table to see when KV cache growth pushes the model over the card.
+5. Copy the report or share the settings as a URL hash. For token-budget planning alongside VRAM, use the [LLM Image Token Calculator](/tools/llm-image-token-calculator/); for prompt length, use the [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+
+## Frequently asked questions
+
+### How much VRAM does a 70B Q4_K_M model need?
+
+Llama 3.1 70B at Q4_K_M needs about 39.8 GiB for weights, 2.5 GiB of FP16 KV cache at 8K context, and 0.5 GiB of Ollama overhead, for about 42.85 GiB total. That fits on a 48 GB card with about 11% headroom and does not fit on a 24 GB card.
+
+### Why is Q4_K_M 0.606 bytes per parameter instead of 0.5?
+
+Q4_K_M is a mixed GGUF K-quant. Its 4-bit blocks also store 6-bit scales, minimums, and some higher-precision tensors, so the average is about 4.85 bits per weight, or 0.606 bytes. Dividing 4 bits by 8 gives 0.5 bytes and underestimates weights by about 18%.
+
+### Is VRAM measured in GB or GiB?
+
+GPU memory is reported in GiB (1,024 cubed bytes), while model file sizes on download pages are usually decimal GB (1,000 cubed bytes). A 42.8 GB file is about 39.8 GiB. The calculator uses GiB throughout, which matches how `nvidia-smi` and GPU spec sheets report memory.
+
+### Is the calculator private?
+
+Yes. Model settings, context lengths, and GPU sizes stay in your browser tab and are calculated locally; nothing is uploaded. A shared link encodes only the settings in the URL hash.
