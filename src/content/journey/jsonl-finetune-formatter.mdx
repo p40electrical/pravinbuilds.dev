@@ -1,0 +1,39 @@
+---
+title: "JSONL Fine-Tune Dataset Formatter"
+description: "Ship log: turning CSV, JSON, and JSONL conversations into validated OpenAI chat, Vertex AI Gemini, and prompt-completion fine-tuning JSONL."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["jsonl-finetune-formatter", "ndjson-to-json", "postmortem-to-eval-jsonl"]
+---
+
+The JSONL Fine-Tune Dataset Formatter is live: [JSONL Fine-Tune Dataset Formatter](/tools/jsonl-finetune-formatter/).
+
+ML engineers preparing chat fine-tune files keep rewriting the same small script: read a CSV export or JSON dump, map columns to system, user, and assistant turns, and hope every line matches the provider schema. This tool does that in one tab, validates each example, and writes OpenAI chat, Vertex AI Gemini, or prompt-completion JSONL with line-level errors.
+
+## What shipped
+
+- **One mapper for every input shape.** CSV, TSV, semicolon-delimited files, JSON arrays, and existing JSONL all normalize through a single record-to-messages step. It recognizes `system`/`user`/`assistant`, `prompt`/`completion`, `instruction`/`input`/`output`, a `messages` JSON column, a `transcript` with role labels, numbered `user_1`/`assistant_1` turns, Vertex `contents` with `parts`, and raw message arrays.
+- **Three output schemas.** OpenAI chat (`messages`), Vertex AI Gemini (`systemInstruction` and `contents` with `user`/`model` roles), and legacy prompt-completion. Vertex output merges system messages and rejects consecutive same-role turns; OpenAI accepts them with a warning.
+- **Validation with coordinates.** JSON syntax errors report the physical line and column, CSV rows report their starting line, and JSON array errors report the example number. Issues cover missing assistant targets, user-last conversations, system messages after user turns, empty content, and duplicate examples.
+- **Options that match real exports.** Trim whitespace, drop empty turns, skip invalid examples and keep the valid lines, and remove duplicates. A UTF-8 BOM, CRLF endings, quoted commas, escaped quotes, embedded newlines, and Unicode all survive.
+- **Stats, sharing, worker, and MCP.** Shows example, message, and approximate token counts, offloads inputs over 100 KB to a Web Worker, supports URL-hash sharing, chains into NDJSON to JSON, and exposes a `remote-and-stdio` MCP adapter (`jsonl_finetune_formatter`).
+
+## One technical lesson: output validation must depend on the target format
+
+The first draft validated every conversation the same way: at least one user turn, an assistant turn last, and alternating roles everywhere. That rejected real OpenAI datasets with two user messages in a row, which some OpenAI-compatible trainers accept, while still letting a Gemini file pass with role names Google rejects.
+
+The fix was to separate structural checks from format checks. Structure is universal: non-empty content, system messages first, a user turn before the answer, and a final assistant turn. Format rules apply only to the chosen output: Vertex AI Gemini turns must alternate `user` and `model`, and prompt-completion accepts exactly one user and one assistant turn. OpenAI consecutive turns became a warning with a clear message instead of a hard error. The same check now also runs on input that is already JSONL, so pasting an existing dataset in and picking another output is a real validation step, not just a reformat.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest unit and MCP adapter tests, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and the Playwright smoke check for this tool at desktop and `375px` mobile widths.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guides:
+
+- [Formatting Conversational Datasets into Valid OpenAI and Vertex AI JSONL](/blog/format-chat-dataset-openai-vertex-jsonl/)
+- [Common JSONL Errors That Abort Fine-Tuning Jobs (and How to Fix Them)](/blog/fix-jsonl-fine-tuning-validation-errors/)
+- [How Many Clean Examples Do You Need to Fine-Tune a Small LLM?](/blog/how-many-examples-to-fine-tune-small-llm/)
