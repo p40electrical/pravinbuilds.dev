@@ -1,0 +1,38 @@
+---
+title: "JSON Token Minifier"
+description: "Ship log: a JSON minifier and pruner for LLM prompts that measures bytes, estimated tokens, and monthly savings, plus a lesson on JSON error locations."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["json-token-minifier", "prompt-bloat-checker", "json-formatter"]
+---
+
+The JSON Token Minifier is live: [JSON Token Minifier](/tools/json-token-minifier/).
+
+Agent developers keep pasting pretty-printed tool output into prompts and paying for indentation, newlines, and repeated null fields on every call. Generic JSON minifiers stop at stripping whitespace and never tell you what that saved. This tool does the minify, then shows the number that matters: bytes, estimated tokens, and the monthly cost difference for your call volume.
+
+## What shipped
+
+- **Minify with two lossless-by-default switches.** Strips insignificant whitespace with native `JSON.parse` and `JSON.stringify`, with optional key sorting for deterministic, cache-friendly output and optional pruning of `null`, empty strings, empty arrays, and empty objects. `false` and `0` are kept.
+- **Before-and-after savings cards.** Input and output bytes, byte percentage saved, estimated tokens at about four characters per token, lines before and after, key count, nesting depth, and the number of pruned values.
+- **Monthly savings calculator.** Enter calls per day and an input price per million tokens to see estimated tokens and dollars saved per month, with a clear note that token counts are estimates.
+- **Exact error locations.** Malformed JSON, trailing commas, empty input, and oversized inputs return a specific message with line and column instead of a blank output.
+- **Local processing, URL-hash sharing, chaining, and MCP.** The payload stays in the browser tab, share links compress state into the URL hash, output can be sent to the JSON Formatter, and a `remote-and-stdio` MCP adapter (`json_token_minifier`) exposes the same logic for agent workflows.
+- **Three companion guides.** Cost math for minifying, a JSON vs YAML vs TSV token benchmark, and a practical compression ladder for tool outputs.
+
+## One technical lesson: do not trust JSON.parse error messages to include a position
+
+The first draft relied on the engine to tell us where JSON was broken. The plan was to read the position or the line and column out of the `JSON.parse` error message. That works in some browsers, and it fails in Node 22 and current V8: a malformed payload now throws `Unexpected token '}', ..."broken": \n}" is not valid JSON`, with no position and no line number at all. The MCP adapter test caught it immediately: line was `undefined` where the test expected `4`.
+
+Extracting coordinates from a message that does not contain them is not solvable with a better regex, so the fix was a small strict JSON scanner in `logic.ts`. It walks the input with a recursive-descent pass, validates strings, escapes, numbers, literals, and container punctuation, and returns the index of the first syntax error. That index converts to a line and column by counting newlines. The scanner runs only when `JSON.parse` throws, so valid payloads still pay for one native parse and nothing else. The same fallback covers trailing commas, missing colons, and bad unicode escapes across engines.
+
+The second lesson is about honesty in token numbers. A browser tool cannot ship every model's tokenizer without a large dependency, so the tool uses a clear four-characters-per-token heuristic for comparison and says so next to each token number. The benchmark guides report exact characters and bytes first, with estimated tokens as a labeled second number. That keeps the claims reproducible without implying a precision the estimate does not have.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest unit and MCP adapter tests, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop and `375px` mobile widths.
+
+Companion guides:
+
+- [How Much Money Do You Save by Minifying JSON Inside LLM Prompts?](/blog/minify-json-reduce-llm-token-cost/)
+- [JSON vs YAML vs TSV: Which Data Format Uses the Fewest LLM Tokens?](/blog/json-vs-yaml-vs-tsv-llm-token-count/)
+- [Compressing Tool Call Outputs to Keep AI Coding Agents Within Context Limits](/blog/reduce-tool-output-tokens-ai-agents/)

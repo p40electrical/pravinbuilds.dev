@@ -1,0 +1,124 @@
+---
+title: "Compressing Tool Call Outputs to Keep AI Coding Agents Within Context Limits"
+description: "A measured 50-record tool output drops from 13,932 to 8,911 estimated tokens by minifying, 3,611 by projecting fields, and 740 by paging 10 rows."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["json-token-minifier", "prompt-bloat-checker", "json-api-diff-ignore-keys", "ndjson-to-json"]
+tags: ["ai-agents", "tool-calling", "tokens", "context-window", "json"]
+howToSteps:
+  - "Capture one real tool call output as pretty-printed JSON before changing anything."
+  - "Minify it and prune null or empty values with the JSON Token Minifier, then note the token estimate."
+  - "Project only the fields the next model step needs and measure the new size."
+  - "Page the records instead of returning the whole result, and pass a cursor for the next call."
+  - "Keep the final payload in one stable format and key order so prompt caching can reuse the prefix."
+faqs:
+  - question: "Why do tool outputs fill the context window faster than my prompt?"
+    answer: "A single tool call can return dozens of records with comments and metadata, and every record stays in the conversation for all later turns. Pretty-printed JSON multiplies that with indentation and newlines. In our measurement, a 50-record output with three comments each was 55,725 characters and about 13,932 estimated tokens. Five such calls in one session consume roughly 70,000 estimated tokens before the model writes any code."
+  - question: "Should I limit the number of records or the number of fields first?"
+    answer: "Project fields first, then page records. In our benchmark, dropping unused fields and shortening descriptions cut the 50-record payload by 74.1% of estimated tokens, from 13,932 to 3,611. Paging to 10 records on top of that brought it to 740. Field projection keeps every matching record visible at a smaller size; paging reduces coverage, so use it only when the agent can request more rows with a cursor."
+  - question: "Is it safe to prune null and empty values from tool outputs?"
+    answer: "For model prompts, usually yes, as long as missing and empty mean the same thing to the reader. Do not prune when a downstream parser checks for an explicit null, and never strip false or 0 because they carry meaning. Pruning removed 150 values and about 6% of estimated tokens in our 50-record payload. It is a small win compared with field projection, so apply it after you fix the bigger costs."
+  - question: "How do I measure the savings without guessing token counts?"
+    answer: "Use exact characters and bytes as your hard numbers, then estimate tokens at about four characters per token for a consistent before-and-after comparison. Confirm the final count with your model tokenizer. Run the same payload through the JSON Token Minifier before and after each change so the only difference is the strategy you are testing, and log the characters saved per tool call."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> In our 50-record benchmark, pretty JSON cost 55,725 characters (about 13,932 estimated tokens). Minifying cut it to 8,911 tokens, pruning empty fields to 8,361, projecting only needed fields to 3,611, and projecting plus paging 10 rows to 740. Projection and paging gave the largest wins; minifying is the free first step.
+
+<ToolCallout slug="json-token-minifier" />
+
+## Why tool outputs dominate agent context
+
+A coding agent's system prompt is written once and mostly stable. Tool outputs are different: they are large, repetitive, and accumulate in the transcript. Once a tool result enters the conversation, every later turn pays for it again, and an output near the end of the window can push earlier instructions out.
+
+The fix is not one trick but a ladder. Each rung removes a different kind of waste, and each rung has a different risk.
+
+## The compression ladder, measured
+
+We built a realistic `search_issues` response with 50 records. Each record had an `assignee` object, a labels array, a description, three comments, and empty `notes`, `attachments`, and `internal` fields. Then we applied each strategy in order to the same data.
+
+| Strategy | Characters | Est. tokens (÷4) | Est. tokens saved vs pretty | Est. reduction | What changes |
+| --- | --- | --- | --- | --- | --- |
+| Pretty JSON baseline | 55,725 | 13,932 | — | — | 2-space indentation |
+| 1. Minify | 35,642 | 8,911 | 5,021 | -36.0% | Whitespace removed only |
+| 2. Minify + prune empties | 33,442 | 8,361 | 5,571 | -40.0% | 150 empty values dropped |
+| 3. Project fields + minify | 14,442 | 3,611 | 10,321 | -74.1% | 7 fields per record, description cut to 120 chars |
+| 4. Project + first page of 10 | 2,957 | 740 | 13,192 | -94.7% | 10 records plus `next_cursor` |
+
+The ordering matters:
+
+- **Minifying and pruning together saved 40%** with zero loss of records. Do this in the tool wrapper once and every call benefits.
+- **Field projection saved another 34 percentage points.** The projection kept `id`, `title`, `state`, `priority`, the assignee's name, joined labels, and a 120-character description. It dropped comment threads, assignee IDs, and timestamps from the prompt. For most triage questions, those fields add tokens without adding answers.
+- **Paging to 10 records saved the most**, but only because the agent can ask for more. Returning 10 rows and a cursor keeps the first tool result small and puts the cost of pulling more data on demand.
+
+At 1,000 calls a day and $3 per million input tokens, the 50-record payload goes from costing nothing extra (baseline) to saving about $929 per month with projection plus minify, and about $1,187 per month with projection plus paging, using the four-characters-per-token estimate. Confirm with your model tokenizer before budgeting.
+
+## Strategy 1: Minify every tool result in the wrapper
+
+Strip whitespace before appending a tool result to the transcript. The JSON Token Minifier does this with native `JSON.parse` and `JSON.stringify` and reports the savings. Two rules keep it safe:
+
+- Keep the JSON valid. Do not regex-strip whitespace inside string values; parse and serialize instead.
+- Pick one format and keep it. Switching between pretty and minified between calls changes the prompt prefix and can defeat prompt caching.
+
+Minifying costs one line in the wrapper. For a 50-record payload it cut 36.0% of estimated tokens.
+
+## Strategy 2: Prune null and empty values
+
+Repeated `"notes": null`, `"attachments": []`, and `"internal": {}` entries are pure payload. Removing them took 150 values from the 50-record payload and about 6% more estimated tokens. That is useful but small. Two cautions: keep `false` and `0`, and do not prune for paths where a schema validator expects the key to exist. If you can only do one thing after minifying, do projection first; it saves several times more.
+
+## Strategy 3: Project fields with an allowlist
+
+This is the highest-leverage change. Tool APIs default to returning everything the server knows. The agent usually needs a handful of fields. Build the result from an explicit allowlist:
+
+```ts
+const items = rows.map((r) => ({
+  id: r.id,
+  title: r.title,
+  state: r.state,
+  priority: r.priority,
+  assignee: r.assignee?.name ?? null,
+  labels: r.labels.join(","),
+  description: r.description.slice(0, 120),
+}));
+const payload = { tool: "search_issues", ok: true, total: rows.length, items };
+```
+
+Three details make the projection work:
+
+- **Keep the fields the next decision needs.** `state`, `priority`, and `title` answer triage questions. Comment threads and internal IDs usually do not.
+- **Cut long free text deliberately.** Truncate descriptions to a fixed limit so one verbose record cannot dominate the payload.
+- **Keep a total and a cursor.** If the agent knows there are 50 records and sees 10, it can decide whether to fetch more. Without the total it cannot tell whether the list is complete.
+
+In our benchmark, projection plus minify reduced the payload from 13,932 to 3,611 estimated tokens. That is a 74.1% cut while keeping every record represented.
+
+## Strategy 4: Page records and return a cursor
+
+Returning every matching record is a convenience for humans, not for agents. A limit of 10 to 20 records per call, plus `next_cursor`, keeps the first response small and lets the agent spend tokens only when it needs more.
+
+In our projection benchmark, paging to 10 records plus a cursor brought the payload to 2,957 characters, about 740 estimated tokens. That is 94.7% below the pretty baseline. The trade-off is coverage: if the agent needs all 50 records, it makes five calls instead of one. That is still cheaper in context tokens than one 13,932-token result, because each page stays small until the next call needs it.
+
+## Strategy 5: Normalize repeated values
+
+Tool outputs repeat the same small objects in every record. In our benchmark, an assignee object with `id`, `name`, and `team` appeared 50 times. Projecting it to the name alone cut two keys per record. For larger repeated blocks, such as team metadata or repository details, put the shared object once at the top level and reference it by ID in each record. Models follow IDs well when the mapping is short and named.
+
+## Strategy 6: Keep the stable prefix stable
+
+Sort keys and keep JSON in one format so identical tool outputs produce identical bytes. Prompt caching depends on a shared prefix. If each request reorders keys or mixes pretty and minified output, you get cache misses and pay full input price for text that could have been cached. Sorting keys is not a large token saving on its own, but it improves cache hit rate and makes two tool responses easy to diff.
+
+## What not to do
+
+- **Do not truncate error messages and stack traces.** They are the highest-value tokens in a debugging session. Truncate lists and descriptions, not failure reasons.
+- **Do not strip whitespace with a regular expression.** A description can contain `"a b"` or a newline escape; a JSON-aware minifier leaves string content alone.
+- **Do not drop `false` or `0`.** A `retryable: false` field changes behavior. Prune only null, empty strings, empty arrays, and empty objects.
+- **Do not convert nested results to TSV without checking for lost structure.** TSV is smaller for flat records but flattens objects and drops type information. See the [JSON vs YAML vs TSV token comparison](/blog/json-vs-yaml-vs-tsv-llm-token-count/) for the measured trade-offs.
+
+## A quick measurement workflow
+
+1. Capture one real tool result as pretty JSON.
+2. Paste it into the [JSON Token Minifier](/tools/json-token-minifier/) and record bytes and estimated tokens after minifying with pruning on.
+3. Project the allowlist fields in your wrapper and measure again.
+4. Add paging and measure the first page.
+5. Log characters saved per tool call and confirm the token count with your model tokenizer.
+
+If your system prompt is also bloated, the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) finds duplicate and filler rules, and the cost math for minifying alone is covered in [How Much Money Do You Save by Minifying JSON Inside LLM Prompts?](/blog/minify-json-reduce-llm-token-cost/).

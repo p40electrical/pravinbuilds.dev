@@ -1,0 +1,81 @@
+---
+title: "JSON vs YAML vs TSV: Which Data Format Uses the Fewest LLM Tokens?"
+description: "Side-by-side size and estimated-token counts for the same 3-record payload in pretty JSON, minified JSON, YAML, TSV, and CSV, plus when each format wins."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["json-token-minifier", "ndjson-to-json", "nested-json-to-csv", "json-formatter"]
+tags: ["llm", "json", "yaml", "tsv", "csv", "tokens", "benchmark"]
+howToSteps:
+  - "Paste your payload into a per-tool converter or minifier so every format holds the same records."
+  - "Record characters and bytes for each format before comparing."
+  - "Estimate tokens at about four characters per token for a consistent comparison, then confirm with your model tokenizer."
+  - "Check whether the smallest format still keeps the nesting and value types your prompt consumer needs."
+faqs:
+  - question: "Why did TSV produce fewer tokens than minified JSON for the same records?"
+    answer: "TSV drops JSON's repeated keys and punctuation. Each record is one line with tabs between values, and the header names the columns once. In our sample, that removed the assignee object wrapper, curly braces, quotes around every key and string, and the empty null, array, and object fields. The cost is that nested objects must be flattened and value types are no longer explicit."
+  - question: "Is block YAML smaller than JSON?"
+    answer: "Not in our measurement. Block-style YAML keeps indentation for nesting, so it replaced JSON's braces and quotes with spaces that still cost characters: 1,332 characters versus 1,202 for minified JSON and 1,814 for pretty JSON. A compacted YAML version with leading indentation trimmed dropped to 1,082 characters, and YAML flow style with no extra spaces would be closer still. YAML's advantage is readability, not token efficiency."
+  - question: "Does the format choice matter more than minifying?"
+    answer: "For flat, uniform records, yes. Switching from pretty JSON to TSV cut 64.3% of characters in our sample, while minifying JSON cut 33.7% and minifying plus pruning cut 42.0%. For nested, heterogeneous data, minified JSON stays smaller in practice because TSV needs flattened columns or escapes for every nested field and every tab or newline inside a value."
+  - question: "What breaks when I send TSV or CSV to a language model?"
+    answer: "Tabs and newlines inside values must be escaped or the row boundaries break. Quoting rules differ between CSV and TSV, and a model may misread types: an ID column with leading zeros or the string 'false' is ambiguous without JSON quotes. Nested structures disappear, so the model cannot tell which fields belong to which sub-object. Use TSV for flat tool results such as search hits, and JSON when structure carries meaning."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> For the same three-record payload, TSV was smallest at 647 characters (about 162 estimated tokens), then CSV at 657, minified sorted JSON at 1,050, compact YAML at 1,082, pretty JSON at 1,814, and block YAML at 1,332. TSV wins on size only after flattening nested objects, so minified JSON usually wins on structure and reliability.
+
+<ToolCallout slug="json-token-minifier" />
+
+## The benchmark: one payload in six formats
+
+We took a realistic three-record tool result (a search response with an `assignee` object, labels array, a description, and repeated empty `notes`, `attachments`, and `internal` fields) and encoded the same data in each format. Characters are exact. Estimated tokens use the four-characters-per-token heuristic from the [JSON Token Minifier](/tools/json-token-minifier/) so the comparison is consistent. Byte counts are nearly identical to character counts here because the payload is almost all ASCII.
+
+| Format | Characters | Est. tokens (÷4) | vs pretty JSON | Keeps nesting | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Pretty JSON (2 spaces) | 1,814 | 454 | baseline | Yes | Verbose, easy to read |
+| Minified JSON | 1,202 | 301 | -33.7% | Yes | All whitespace removed |
+| Minified JSON, sorted + pruned | 1,050 | 263 | -42.0% | Yes | Drops 10 null/empty values |
+| YAML, block style | 1,332 | 333 | -26.6% | Yes | Indentation replaces braces |
+| YAML, compacted | 1,082 | 271 | -40.4% | Yes | Trims leading indentation |
+| TSV | 647 | 162 | -64.3% | No | Assignee flattened, empties dropped |
+| CSV | 657 | 165 | -63.8% | No | Commas and quoting cost extra |
+
+## Why minified JSON beats block YAML
+
+JSON and YAML carry the same data model, so the gap comes from syntax cost. JSON uses one character for a key separator (`:`), one for a value separator (`,`), and paired quotes for every key and string. YAML removes quotes and braces but adds a newline and indentation spaces for every nested level.
+
+In the sample, block YAML cost 130 more characters than minified JSON. After trimming leading indentation it cost 120 fewer, because YAML's `key: value` lines are shorter than `"key":"value"`. If your pipeline serializes YAML in flow style or trims indentation, YAML can win on bytes. It still loses on parser reliability: YAML has type coercion traps such as `no` becoming a boolean in YAML 1.1 and unquoted IDs like `01` becoming octal or dropping leading zeros. JSON has one number grammar and a small escape set.
+
+## Why TSV wins on bytes and loses on structure
+
+TSV is the smallest format here by a wide margin: 647 characters, 64.3% fewer than pretty JSON. It reaches that size by doing three things JSON cannot:
+
+1. **Writing keys once.** The header row names each column, instead of repeating every key in every record.
+2. **Flattening nesting.** `assignee.id`, `assignee.name`, and `assignee.team` become three columns. That works for this payload because the schema is fixed across records.
+3. **Omitting punctuation.** No braces, brackets, or quotes around ordinary values. Commas inside a description survive because tabs separate columns.
+
+Those are also its weaknesses. If one record has a second assignee or an extra comment, the flat table cannot hold it without a join or a JSON-encoded sub-field. If a description contains a tab or a newline, it must be escaped or the row splits. If a value looks like a number, a model reading the table cannot tell `"0042"` (a string ID) from `42` (a number). CSV pays a little more than TSV because some text values contain commas and need quotes.
+
+## When to use each format in a prompt
+
+| Situation | Best format | Why |
+| --- | --- | --- |
+| Uniform list of search hits, rows, or log events | TSV (header + rows) | Smallest token count, one row per record |
+| Nested objects or mixed record shapes | Minified JSON | Keeps structure, types, and reliable parsing |
+| Tool call arguments and results for an API | Minified JSON | Tool schemas expect JSON; models are trained on it |
+| Human-edited configuration | Block YAML | Readable for people; size is secondary |
+| Tabular export a human will open | CSV | Spreadsheet compatibility matters more than tokens |
+
+A practical pattern is to use JSON for the envelope and TSV only for large, uniform arrays inside it. For example, keep `{"tool":"search_issues","total":50,"rows":"id\ttitle\tstate\n..."}` so the model sees explicit totals and column names, and the repeated records use the cheapest framing.
+
+## Edge cases that change the numbers
+
+- **Real tokenizers.** A BPE tokenizer treats tabs, commas, and newlines as tokens, and it merges `",` or `":` into single tokens. The four-characters-per-token estimate under-measures whitespace in pretty JSON and over-measures punctuation in minified JSON. The ordering of formats in this table is the useful part; confirm the exact count with your model tokenizer.
+- **Unicode and mixed scripts.** CJK text and emoji tokenize very differently from ASCII. A TSV file with Japanese descriptions may cost more tokens per character than a JSON file with ASCII keys. Measure the payload you actually send.
+- **Escaping.** A TSV cell containing a newline costs two characters (`\n`) when escaped correctly, or breaks the table when escaped incorrectly. JSON handles newlines and quotes with a defined escape grammar.
+- **Duplicated keys in JSON.** JSON parsers keep the last duplicate key. A minifier built on `JSON.parse` silently drops earlier copies, which can hide a bug in the producer. Fix duplicates at the source instead of relying on minification.
+
+## Check the numbers on your own payload
+
+Paste your payload into the [JSON Token Minifier](/tools/json-token-minifier/) for pretty, minified, and pruned counts. To compare formats, convert a copy with the [Nested JSON to CSV](/tools/nested-json-to-csv/) converter or the [NDJSON to JSON](/tools/ndjson-to-json/) converter, then compare character counts and estimates. For the cost side of the same benchmark, read [How Much Money Do You Save by Minifying JSON Inside LLM Prompts?](/blog/minify-json-reduce-llm-token-cost/).
