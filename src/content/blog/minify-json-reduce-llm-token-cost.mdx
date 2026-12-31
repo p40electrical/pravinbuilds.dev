@@ -1,0 +1,95 @@
+---
+title: "How Much Money Do You Save by Minifying JSON Inside LLM Prompts?"
+description: "Measured on real tool output: minifying JSON cuts 33.7% of characters and about 2,384 tokens per 50-record call. See the monthly cost math."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["json-token-minifier", "prompt-bloat-checker", "json-formatter"]
+tags: ["llm", "json", "tokens", "prompt-engineering", "cost"]
+howToSteps:
+  - "Paste one real tool call output or API response into the JSON Token Minifier, or click Load Example."
+  - "Compare the payload size and estimated token cards for pretty versus minified JSON."
+  - "Enable Prune empty values and Sort keys if your prompt consumer tolerates missing empty fields and stable key order."
+  - "Enter your calls per day and input price per million tokens to see the estimated monthly savings."
+  - "Confirm the real token count with your model tokenizer before quoting a number to your team."
+faqs:
+  - question: "Is minifying JSON worth it for small prompts?"
+    answer: "Rarely on its own. Minifying saves only whitespace, so a 300-character payload might drop to 200 characters, about 25 estimated tokens. It becomes worth doing when the same formatting runs through hundreds or thousands of calls per day, or when a verbose tool result is close to a context limit. Minifying costs nothing to adopt, so the real question is whether to also prune and project fields for larger savings."
+  - question: "Does minifying JSON break prompt caching?"
+    answer: "It can change which bytes are cached, but it does not make caching impossible. Providers cache a stable prefix. If you switch a prompt from pretty JSON to minified JSON once, the next request re-writes the cache and later requests reuse the compact version. The risk is mixing both formats between calls, which creates two prefixes. Pick one format, keep it stable, and sort keys if you need deterministic output."
+  - question: "Why does my tokenizer report a different savings number?"
+    answer: "The tool estimates tokens at about four characters per token, which is a comparison heuristic, not a tokenizer. BPE tokenizers merge common punctuation runs such as `\":` differently and split identifiers by subword. For formatted JSON, whitespace and newlines often cost their own tokens, so real savings can land above or below the character ratio depending on the model. Treat 33.7% as the measured character reduction and check your model for the exact count."
+  - question: "Can I minify tool definitions and tool call results the same way?"
+    answer: "For tool results, yes: strip whitespace and prune empty fields before you append the result to the conversation. For tool definitions sent to an API, keep the JSON objects you pass to the SDK and let the provider serialize them; do not send pre-minified strings as schemas. Minifying matters for text you paste into a prompt, not for objects your SDK serializes itself."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> Minifying JSON removes only whitespace, so savings depend on how pretty the payload was. In our measurement, a pretty-printed 50-record tool output shrank from 28,325 to 18,792 characters (33.7%), about 2,384 estimated tokens per call. At 1,000 calls a day and $3 per million input tokens, that is roughly $214 per month.
+
+<ToolCallout slug="json-token-minifier" />
+
+## The short answer: about a third of the characters, not a third of your bill
+
+Whitespace is the only thing a JSON minifier can remove without changing data. Every space, newline, and indent run between tokens is optional in RFC 8259 JSON. Pretty-printed payloads are full of that optional text, so minification reliably cuts a large share of the characters.
+
+The catch is that a bill is driven by tokens, and tokenizers do not bill by character. We measured both: exact bytes and characters first, then estimated tokens at about four characters per token, the same estimator the tool uses. Use the byte numbers as hard facts and the token numbers as a consistent comparison.
+
+## Measured benchmark: pretty vs minified vs pruned
+
+We ran the same payload through the JSON Token Minifier in three steps: as pretty-printed JSON with 2-space indentation, as minified JSON, and as minified JSON with key sorting and empty-value pruning turned on.
+
+| Payload | Pretty JSON | Minified JSON | Minified + sorted + pruned |
+| --- | --- | --- | --- |
+| Sample 3-record tool result | 1,814 chars (1,817 bytes) | 1,202 chars (1,205 bytes), -33.7% | 1,050 chars (1,053 bytes), -42.0% |
+| Estimated tokens (chars ÷ 4) | 454 | 301 | 263 |
+| Estimated tokens saved per call | — | 153 | 191 |
+| 50-record tool output | 28,325 chars | 18,792 chars, -33.7% | 16,592 chars, -41.4% |
+| Estimated tokens, 50 records | 7,082 | 4,698 | 4,148 |
+| Estimated tokens saved per call | — | 2,384 | 2,934 |
+| Empty values removed | — | 0 | 10 (sample) / 150 (50 records) |
+
+Two observations from the data:
+
+- **Minifying alone saved 33.7% on both payloads.** The percentage is stable because it comes from indentation and newlines, which scale with nesting and line count, not with the number of records.
+- **Pruning added another 7.3 to 8.3 percentage points.** The sample payload repeats `null`, `[]`, and `{}` in every record. Dropping them removed 10 values from the sample and 150 from the 50-record output. Pruning only helps when fields are frequently empty; a payload with no nulls or empty collections gets nothing from that switch.
+
+Bytes are slightly higher than characters in the sample because "Tomás" and "Shipped ✓" use multi-byte UTF-8 characters.
+
+## The cost math: tokens saved × calls × price
+
+Monthly savings follow one formula:
+
+`monthly tokens saved = tokens saved per call × calls per day × 30`
+
+`monthly cost saved = monthly tokens saved ÷ 1,000,000 × input price per million tokens`
+
+Here is what that gives for the 50-record payload at $3 per million input tokens, a typical mid-tier model price:
+
+| Calls per day | Minified: tokens saved / month | Minified: cost saved / month | Pruned: tokens saved / month | Pruned: cost saved / month |
+| --- | --- | --- | --- | --- |
+| 100 | 7.15M | $21.46 | 8.80M | $26.41 |
+| 1,000 | 71.52M | $214.56 | 88.02M | $264.06 |
+| 10,000 | 715.20M | $2,145.60 | 880.20M | $2,640.60 |
+
+If you pay $15 per million input tokens for a premium model, multiply the right-hand columns by five. For a quieter agent that makes 1,000 calls a day, minifying the 50-record payload saves about $214 per month at $3 and about $1,073 per month at $15. That is real money for a change that takes one line in your tool wrapper.
+
+For the small sample payload, the same formula at 1,000 calls a day saves 4.59M estimated tokens per month, or $13.77 at $3 per million. Minification pays little on small, infrequent payloads and pays a lot on large, repeated ones.
+
+## Where the savings do not come from
+
+A fair cost estimate has to name the cases that lower the number:
+
+- **Output tokens are unchanged.** Minifying the input does not make the model answer more briefly.
+- **Cached input tokens are billed at a discount.** Most providers charge much less for input that hits a prompt cache. If the tool output already sits inside a cached prefix, the dollar saving shrinks to the discounted rate. Minifying still cuts the uncached write on the first request.
+- **Real tokenizers do not follow a character ratio.** The four-characters-per-token estimate is a proxy. In practice, indentation whitespace in pretty JSON often becomes its own tokens, which can make the token saving larger than the percentage of bytes removed. Confirm with your model tokenizer before you promise a figure.
+- **Pruning can break strict consumers.** If downstream code expects `"notes": null`, removing the key changes behavior. Prune for prompts, keep full payloads for schema-checked paths.
+
+## How to reproduce this benchmark
+
+1. Open the [JSON Token Minifier](/tools/json-token-minifier/) and click **Load Example**. Note the byte and estimated token cards.
+2. Turn on **Prune empty values** and **Sort keys** to see the second step.
+3. Paste your own tool output and compare the same cards.
+4. Enter your calls per day and input price per million tokens in the savings panel.
+5. For the 50-record scenario, generate 50 copies of the example record with a script and paste the pretty-printed array.
+
+If your prompt bloat is not only JSON, the [Prompt Bloat Checker](/tools/prompt-bloat-checker/) audits rule files for duplicate and filler instructions, and the [JSON Formatter](/tools/json-formatter/) brings a minified payload back into a readable form with exact error lines. For a format-level comparison, see [JSON vs YAML vs TSV: Which Data Format Uses the Fewest LLM Tokens?](/blog/json-vs-yaml-vs-tsv-llm-token-count/).
