@@ -1,0 +1,129 @@
+---
+title: "Why WCAG 2.1 Contrast Ratios Fail in Dark Mode (And How APCA Fixes It)"
+description: "See why WCAG 2.1 contrast ratios misjudge dark mode text, how APCA's polarity-aware Lc works, and real hex examples where AA passes but APCA fails."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["apca-contrast-checker", "keyboard-shortcut-ime-tester"]
+tags: ["accessibility", "apca", "wcag", "dark-mode", "color-contrast"]
+howToSteps:
+  - "Pick a text and background hex pair from your dark theme, for example #a1a1aa on #111113."
+  - "Enter both colors in the APCA contrast checker and set the real font size and weight."
+  - "Read the signed APCA Lc value and compare it with the target for that text size: Lc 75 body, 60 large, or 45 large bold headline."
+  - "Keep the WCAG 2.1 AA badge green for conformance, then adjust the color until the APCA target also passes."
+  - "Paste the rest of the palette into the batch audit and export the report or JSON for the pull request."
+faqs:
+  - question: "Why does WCAG 2.1 fail dark mode contrast checks?"
+    answer: "WCAG 2.1 computes one luminance ratio and compares light and dark the same way. Dark mode text is usually light text on a dark surface, where high ratios can look thin or halated to some readers. The ratio also ignores polarity and font size beyond the large-text cutoff, so a pair like #a1a1aa on #111113 scores 7.36:1 (AAA) while APCA measures only Lc -51.2, below the Lc 75 body target."
+  - question: "Is APCA part of WCAG 2.2 or a legal requirement?"
+    answer: "No. WCAG 2.2 AA is still the conformance target for audits and legal requirements, and its 4.5:1 and 3:1 thresholds apply. APCA is the candidate perceptual contrast method for WCAG 3 and a better design signal for dark interfaces. Ship themes that pass WCAG AA, then use APCA targets to choose readable dark mode colors."
+  - question: "Why is APCA Lc negative for light text on a dark background?"
+    answer: "A negative Lc marks reverse polarity: light text on a dark surface. The magnitude is the contrast strength, so Lc -104.5 means |Lc| 104.5. A positive value means dark text on a light background. Comparing only magnitudes hides which polarity was checked, and the same two luminance values do not score the same in both directions: black on white is Lc 106.0 while white on black is Lc -107.9."
+  - question: "Can a pair pass WCAG AAA but fail APCA?"
+    answer: "Yes, and that is the common dark mode failure. #a1a1aa on #111113 passes WCAG AAA at 7.36:1 but measures only Lc -51.2, below the Lc 75 body target, and #14b8a6 on #09090b passes AAA at 7.99:1 with Lc -53.5. Pairs that clear APCA's body target normally clear WCAG AA as well, so APCA acts as the stricter design check while WCAG stays the conformance rule."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Dark mode is where the gap between WCAG 2.1 contrast ratios and how text actually reads becomes visible. A pair can pass WCAG AAA and still look weak on an OLED panel, especially for muted secondary text. APCA measures lightness contrast with polarity and font metrics in mind, so it catches cases the 2.x ratio misses.
+
+> WCAG 2.1 uses one symmetric luminance ratio, so it treats light text on dark backgrounds like dark text on light backgrounds. APCA models perceptual lightness and polarity instead, returning a signed Lc value. In dark mode, pairs can pass WCAG AAA and still fall below APCA's Lc 75 body-text target, which is why designers check both.
+
+<ToolCallout slug="apca-contrast-checker" />
+
+## What WCAG 2.1 actually measures
+
+WCAG 2.1 defines contrast as `(L1 + 0.05) / (L2 + 0.05)`, where `L` is relative luminance from linearized sRGB channels. The same formula applies in both directions, so black on white and white on black both score 21:1.
+
+| Text type | WCAG AA | WCAG AAA |
+| --- | --- | --- |
+| Normal text | 4.5:1 | 7:1 |
+| Large text (24px regular or 18.66px bold and up) | 3:1 | 4.5:1 |
+
+The formula is simple on purpose. It made contrast testable across browsers and tools, and it remains the legal conformance bar. What it does not model is polarity: a dark screen with light text is not the perceptual mirror of a light screen with dark text.
+
+## Why dark mode exposes the gap
+
+Three properties of dark interfaces interact badly with a single ratio:
+
+1. **Polarity changes perception.** Light glyphs on a dark field bloom slightly, so very bright text at high contrast can look thick or halated. Muted grays can look readable in a mockup and disappear on a dim laptop screen.
+2. **Font size and weight matter more than two buckets.** WCAG jumps from 4.5:1 to 3:1 at its large-text cutoff. A 16px paragraph and a 32px bold heading with the same colors get the same ratio even though their readability needs differ.
+3. **The 0.05 flare term compresses dark values.** Near-black colors produce small luminance numbers, so the ratio changes quickly with small hex edits and hides differences between two dark surfaces.
+
+## How APCA differs
+
+APCA (Accessible Perceptual Contrast Algorithm) was developed for WCAG 3. It converts sRGB to perceptual luminance with a 2.4 exponent, applies a soft clamp to very dark colors, and then uses separate exponents and offsets for dark-on-light and light-on-dark text.
+
+The output is a signed Lc value:
+
+- **Positive Lc** means dark text on a light background.
+- **Negative Lc** means light text on a dark background.
+- **Magnitude** is the contrast strength. Compare `|Lc|` with the target.
+
+| Target | When to use it |
+| --- | --- |
+| Lc 90 | Preferred for body text |
+| Lc 75 | Minimum for body text |
+| Lc 60 | Minimum for larger text (24px regular or 18.66px bold and up) |
+| Lc 45 | Minimum for large bold headlines (32px bold and up) |
+| Lc 30 | Absolute floor for any text |
+| Lc 15 | Minimum for non-text elements such as icons and borders |
+
+These constants match the APCA-W3 0.0.98G-4g reference implementation, so the values below reproduce in the [APCA contrast checker](/tools/apca-contrast-checker/).
+
+## Real hex pairs: WCAG passes, APCA disagrees
+
+Every row was measured with the tool. Font size is 16px at weight 400, so the APCA body target is Lc 75.
+
+| Text | Background | WCAG 2.1 | WCAG verdict | APCA Lc | APCA body 75 |
+| --- | --- | --- | --- | --- | --- |
+| `#fafafa` | `#09090b` | 19.06:1 | AAA | -104.5 | Pass |
+| `#e4e4e7` | `#000000` | 16.55:1 | AAA | -90.5 | Pass |
+| `#cbd5e1` | `#1e293b` | 9.85:1 | AAA | -76.8 | Pass |
+| `#a1a1aa` | `#111113` | 7.36:1 | AAA | -51.2 | Fail |
+| `#14b8a6` | `#09090b` | 7.99:1 | AAA | -53.5 | Fail |
+| `#52525b` | `#18181b` | 2.29:1 | Fail | -14.1 | Fail |
+| `#777777` | `#ffffff` | 4.48:1 | Fail (AA by 0.02) | 71.1 | Fail |
+
+Two rows carry the lesson. The muted gray `#a1a1aa` on `#111113` passes WCAG AAA at 7.36:1, yet APCA scores Lc -51.2: fine for large secondary labels, weak for 16px paragraphs. The teal accent `#14b8a6` on `#09090b` passes WCAG AAA at 7.99:1 and still lands below Lc 75, so it needs a lighter tint like `#5eead4` (Lc -80.8) for body links.
+
+## Three edge cases that change the answer
+
+### 1. The same color pair flips meaning with polarity
+
+Black on white is Lc 106.0 and white on black is Lc -107.9, even though both have a 21:1 WCAG ratio. That difference comes from the polarity-specific exponents and offsets. When you log contrast values, store the sign or the polarity label too, not just the magnitude.
+
+### 2. Translucent text and glass surfaces
+
+Text with alpha is blended over its background before measuring. `rgba(250, 250, 250, 0.5)` on black becomes `#7d7d7d` for the calculation. A translucent background is a different problem: the effective color depends on whatever sits behind it, so the checker rejects translucent backgrounds and asks for an opaque surface value.
+
+### 3. Gradients, images, and oklch()
+
+The checker evaluates two solid sRGB colors. A gradient or photo background needs its lightest and darkest regions checked separately, and `oklch()` or `color-mix()` values must be converted to sRGB hex first. For non-text UI boundaries, compare icons and input borders against the surfaces they sit on: `#27272a` on `#09090b` is only Lc 0 (WCAG 1.34:1), far below both the Lc 15 non-text guidance and the 3:1 WCAG component rule.
+
+## WCAG, APCA, and a combined check compared
+
+| Approach | Polarity-aware | Font size and weight targets | Legal conformance | Best use |
+| --- | --- | --- | --- | --- |
+| WCAG 2.1 ratio only | No | Two large-text buckets | Yes | Audits and compliance |
+| APCA Lc only | Yes | Yes, by role | No (WCAG 3 draft) | Visual design and dark mode tuning |
+| Combined checker | Yes, both scores | Yes, with size and weight | Keeps WCAG badge | Day-to-day theme work and palette review |
+
+## Frequently asked questions
+
+### Why does WCAG 2.1 fail dark mode contrast checks?
+
+It does not fail mechanically; it is simply polarity-blind. WCAG 2.1 applies one ratio to light and dark themes, while dark mode readability depends on light text on dark surfaces, font size, and weight. Pairs such as `#a1a1aa` on `#111113` pass WCAG AAA at 7.36:1 but score Lc -51.2, below the APCA body target.
+
+### Is APCA part of WCAG 2.2 or a legal requirement?
+
+No. WCAG 2.2 AA remains the conformance and legal target. APCA is the candidate contrast method for WCAG 3. Use WCAG AA to satisfy audits, then use APCA to pick text colors that hold up in dark interfaces.
+
+### Why is APCA Lc negative for light text on a dark background?
+
+Negative Lc marks reverse polarity. The magnitude is the contrast strength, so Lc -104.5 has |Lc| 104.5. Keeping the sign prevents mixing up polarity and makes it clear that white on black (Lc -107.9) and black on white (Lc 106.0) are not symmetric.
+
+### Can a pair pass WCAG AAA but fail APCA?
+
+Yes, and it is the usual dark mode surprise. `#a1a1aa` on `#111113` passes WCAG AAA at 7.36:1 but scores Lc -51.2, below the Lc 75 body target, and `#14b8a6` on `#09090b` passes AAA at 7.99:1 with Lc -53.5. Pairs that clear APCA's body target normally clear WCAG AA too, so APCA is the stricter design check while WCAG remains the conformance requirement.
+
+For the palette-building side, see [accessible dark mode surface and text colors](/blog/accessible-dark-mode-palette-rules/), and for a release routine see the [accessibility pre-launch checklist](/blog/web-accessibility-pre-launch-checklist/). Browse more utilities in the [frontend tools category](/tools/category/frontend/).

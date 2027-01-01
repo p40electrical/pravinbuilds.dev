@@ -1,0 +1,118 @@
+---
+title: "Quick Accessibility Audit Checklist for Solo Developers Shipping Web Tools"
+description: "A 10-point WCAG and APCA pre-launch accessibility checklist for solo developers, with contrast targets, keyboard checks, and copyable test steps."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["apca-contrast-checker", "keyboard-shortcut-ime-tester"]
+tags: ["accessibility", "checklist", "wcag", "apca", "solo-developer"]
+howToSteps:
+  - "Run a contrast pass on every text, border, and icon pair in light and dark themes with the APCA contrast checker."
+  - "Tab through the whole tool, confirm a visible focus ring and a logical order, and test the primary action shortcut."
+  - "Check labels, error messages, and live regions with a screen reader or the accessibility tree."
+  - "Zoom to 200% and resize to 320px width, then confirm no horizontal scroll and no clipped controls."
+  - "Repeat the checklist on the built site, not only in the dev server, before opening the pull request."
+faqs:
+  - question: "What is the minimum contrast for web accessibility?"
+    answer: "WCAG 2.2 AA requires 4.5:1 for normal text, 3:1 for large text (24px regular or 18.66px bold and up), and 3:1 for UI components and meaningful graphics. APCA adds size-aware targets: Lc 75 minimum for body text, Lc 60 for large text, Lc 45 for large bold headlines, Lc 30 as the absolute text floor, and Lc 15 for non-text elements."
+  - question: "How do I check accessibility quickly as a solo developer?"
+    answer: "Use a fixed 10-point pass: contrast in both themes, keyboard path and focus ring, labels and error announcements, heading order, reduced motion, 200% zoom and 320px reflow, form label associations, color not being the only signal, dark mode and system theme, and a final screen-reader pass. Each point takes minutes and catches the defects that most audits flag."
+  - question: "Is automated testing enough for accessibility?"
+    answer: "No. Automated checks can detect missing alt text, low contrast, missing labels, and some ARIA errors, but they cannot judge whether a focus order makes sense, whether an error message explains how to recover, or whether a keyboard shortcut conflicts with assistive tech. Run automated checks first, then do the keyboard and screen-reader passes by hand."
+  - question: "Does dark mode need its own accessibility check?"
+    answer: "Yes. Contrast results change with polarity, so a palette that passes in light mode can fail in dark mode. Check each theme separately with both WCAG 2.1 and APCA, verify that focus rings and borders stay visible on dark surfaces, and confirm the theme toggle persists and respects the system preference."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A solo developer can catch most accessibility defects in under an hour with a consistent pass. The checklist below covers the 10 points that fail most often in small browser tools: contrast in both themes, keyboard access, focus visibility, labels, error announcements, reflow, motion, and honest pass or fail signals.
+
+> A practical pre-launch accessibility audit checks ten things: text contrast with WCAG 2.1 and APCA in both themes, non-text contrast for borders and focus rings, full keyboard operation, visible focus, labeled controls, announced errors, one logical heading order, reduced-motion support, 320px reflow at 200% zoom, and color never used as the only signal.
+
+<ToolCallout slug="apca-contrast-checker" />
+
+## The 10-point pre-launch checklist
+
+### 1. Measure text contrast in both themes
+
+Check every text token against the surface it actually sits on, not only against the page background. Keep WCAG 2.1 AA green (4.5:1 normal, 3:1 large) and compare the APCA Lc value with the target for that text size. In the [APCA contrast checker](/tools/apca-contrast-checker/), set the real font size and weight so the target updates automatically.
+
+### 2. Check non-text contrast for borders, icons, and focus rings
+
+WCAG 2.2 asks for 3:1 on UI components and meaningful graphics; APCA guidance suggests Lc 15. A border token that looks fine as a divider can still fail as the only edge of an input. Example: `#27272a` on `#09090b` measures Lc 0 and WCAG 1.34:1.
+
+### 3. Complete the task with the keyboard only
+
+Tab through the page from the address bar. Every control must be reachable, in a logical order, and operable with Enter or Space. If the tool defines a shortcut such as Ctrl+Enter, confirm it does not fire while focus is inside a select or trigger a browser conflict.
+
+### 4. Keep focus visible on both themes
+
+A focus ring that works on white can vanish on `#09090b`. Check the computed focus color against the surrounding surface, and avoid removing outlines unless a replacement is visible in every theme.
+
+### 5. Give every control a programmatic label
+
+Icon-only buttons need an accessible name, and inputs need a `<label>` tied by `for` and `id`. A placeholder is not a label: it disappears on input and often fails contrast.
+
+### 6. Announce errors and results
+
+Validation errors need `role="alert"` or an `aria-live` region, and an error message must say how to fix the input. When a tool produces output, make it reachable by keyboard and expose it with a readable label. A clickable "Copy" button must confirm success with text, not only a color change.
+
+### 7. Use one H1 and a logical heading order
+
+Tool pages should have one visible H1, then H2 sections for how it works, FAQs, and related tools. Skipping levels makes screen-reader navigation noisy. Buttons and labels should not be styled as headings.
+
+### 8. Respect reduced motion
+
+Wrap transitions and animations so `prefers-reduced-motion: reduce` shortens or removes them. Tool feedback should not depend on animation: the copied state must still show a text change.
+
+### 9. Pass 320px reflow and 200% zoom
+
+Set the viewport to 375px and the browser zoom to 200%. There must be no horizontal page scroll, no clipped toolbar buttons, and no input that pushes the layout wider. Tables inside scroll containers are fine; the page itself must not overflow.
+
+### 10. Do not rely on color alone
+
+Pass and fail badges need text alongside the color. Links inside paragraphs need an underline or weight change, not only a hue shift. Charts and swatches need labels. Theme switching should respect the system preference on first load and persist an explicit choice.
+
+## Quick test matrix
+
+| Check | How to test | Pass bar |
+| --- | --- | --- |
+| Text contrast | Enter each token pair at real size in the checker | WCAG AA met; APCA Lc at or above 75 / 60 / 45 for the role |
+| Non-text contrast | Check borders, icons, focus ring on adjacent surfaces | WCAG 3:1 and APCA Lc 15 or higher |
+| Keyboard | Tab, Shift+Tab, Enter, Space, Escape in dialogs | Every action reachable, no trap, logical order |
+| Errors | Submit malformed input | Error visible, announced, and explains the fix |
+| Zoom and reflow | 200% zoom and 375px viewport | No horizontal page scroll, no clipped controls |
+| Motion | Enable reduced motion in OS or DevTools | No essential motion; states still clear |
+
+## Three edge cases worth testing by hand
+
+### Shortcut keys inside text fields
+
+A global Ctrl+Enter handler can fire while a user is typing in a textarea or composing with an IME. Test the shortcut from inside every input and confirm it does what the hint says without discarding text.
+
+### Disabled controls and low-contrast placeholders
+
+Disabled buttons are exempt from WCAG contrast, but a disabled primary action with no explanation is still a usability defect. Placeholders often fail contrast and vanish while typing: keep a visible label above every field.
+
+### Dark mode toggles and saved preferences
+
+Test a fresh visit with the OS set to dark, toggle to light, reload, and confirm the choice persists. Then check that both themes pass contrast on the same token set; dark mode needs its own measurements because polarity changes APCA results.
+
+## Frequently asked questions
+
+### What is the minimum contrast for web accessibility?
+
+WCAG 2.2 AA requires 4.5:1 for normal text, 3:1 for large text, and 3:1 for UI components and graphics. APCA guidance adds Lc 75 for body text, Lc 60 for large text, Lc 45 for large bold headlines, Lc 30 as the text floor, and Lc 15 for non-text elements.
+
+### How do I check accessibility quickly as a solo developer?
+
+Run the 10-point pass above: contrast in both themes, non-text contrast, keyboard operation, focus visibility, labels, error announcements, heading order, reduced motion, zoom and reflow, and color independence. Then do one screen-reader pass on the main task.
+
+### Is automated testing enough for accessibility?
+
+No. Automated tools catch missing labels, contrast, and some ARIA mistakes, but they cannot judge focus order, error clarity, or whether a shortcut interferes with input. Use automation as a first filter and finish with keyboard and screen-reader checks.
+
+### Does dark mode need its own accessibility check?
+
+Yes. Polarity changes both APCA and the look of borders and focus rings. Measure dark tokens against their dark surfaces, confirm the toggle persists and follows the system preference, and test both themes before release.
+
+See the measured palette examples in [accessible dark mode surface and text colors](/blog/accessible-dark-mode-palette-rules/) and the background on [WCAG versus APCA in dark mode](/blog/why-wcag-contrast-ratios-fail-dark-mode-apca/). Explore more utilities in the [frontend tools category](/tools/category/frontend/).
