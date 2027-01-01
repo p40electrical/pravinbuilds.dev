@@ -1,0 +1,125 @@
+---
+title: "MiB vs MB in Kubernetes YAML: Preventing Unexpected OOMKilled Pods"
+description: "Mi is 1,048,576 bytes and M is 1,000,000 bytes; lowercase m is milli. See why memory: 512m and 512MB fail, binary vs decimal tables, and safe limits."
+pubDate: 2026-12-27
+author: aarav-mehta
+relatedTools: ["k8s-resource-calculator", "kubernetes-pod-resize-linter", "json-formatter"]
+tags: ["kubernetes", "devops", "memory", "oomkilled"]
+howToSteps:
+  - "Paste the manifest into the Kubernetes CPU and Memory Calculator, or switch to Quick convert and enter memory values such as 512Mi and 512M."
+  - "Read the exact byte count next to MiB and MB. Fix any value flagged as millibytes, invalid MB/K, or fractional bytes."
+  - "Compare the per-pod memory request and limit, then check the sum against node allocatable memory before applying."
+faqs:
+  - question: "Is 1 GB the same as 1 GiB in Kubernetes?"
+    answer: "No. 1G in Kubernetes is 1,000,000,000 bytes and 1Gi is 1,073,741,824 bytes, so 1Gi is 7.37% (73,741,824 bytes) larger than 1G. The suffixes GB and GiB are both rejected; Kubernetes accepts M, G, T, P, E for powers of 1000 and Mi, Gi, Ti, Pi, Ei for powers of 1024."
+  - question: "Why does memory: 512m get a pod OOMKilled?"
+    answer: "Lowercase m means milli, not mega. memory: 512m is 512 millibytes, or 0.512 bytes, which Kubernetes rounds up to 1 byte. The pod is admitted, the API server prints a warning about a fractional byte value, and the container is OOMKilled within seconds because any allocation exceeds its 1-byte limit. Use 512Mi or 512M."
+  - question: "Why is OOMKilled reported when memory usage looks lower than the limit?"
+    answer: "RSS is not the only memory a container is charged for. Page cache, tmpfs, kernel memory, and heap committed by runtimes all count toward the cgroup memory limit. The kernel kills the process when the cgroup tries to charge a page above the limit, so peak page cache or a runtime that commits memory in bursts can push it over while a sampled RSS gauge looks fine."
+  - question: "Should I write 512Mi or 512M for memory limits?"
+    answer: "512Mi gives 536,870,912 bytes and 512M gives 512,000,000 bytes, so 512Mi is 4.63% larger. Match the unit of the runtime or provider you compare against: JVM flags such as -Xmx512m are binary (512 mebibytes), and cloud instance memory is often quoted in GiB or GB. Keep one convention in a manifest and check the exact byte count when you convert between the two."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+In Kubernetes, `Mi` is a binary mebibyte (1,048,576 bytes) and `M` is a decimal megabyte (1,000,000 bytes), so `512Mi` is 536,870,912 bytes and `512M` is 512,000,000 bytes, 4.63% smaller. Lowercase `m` means milli: `memory: 512m` is 0.512 bytes, rounds up to 1 byte, and gets the container OOMKilled.
+
+<ToolCallout slug="k8s-resource-calculator" />
+
+Memory quantities cause more production surprises than CPU quantities because several values look reasonable, pass validation, and mean something else entirely. The [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) converts every suffix to exact bytes, shows the gap between binary and decimal units, and rejects the values that the API server rejects or warns about.
+
+## What is the difference between Mi and M in Kubernetes?
+
+`Mi`, `Gi`, `Ti`, `Pi`, `Ei`, and `Ki` are powers of 1024. `M`, `G`, `T`, `P`, `E`, and lowercase `k` are powers of 1000. A plain number with no suffix is bytes, and exponent notation such as `129e6` is also bytes (129,000,000). The binary unit is larger for the same prefix, so a limit written with `Gi` holds more bytes than the same number written with `G`.
+
+| Binary | Bytes | Decimal | Bytes | Gap |
+| --- | --- | --- | --- | --- |
+| `128Mi` | 134,217,728 | `128M` | 128,000,000 | `M` holds 4.63% fewer bytes |
+| `512Mi` | 536,870,912 | `512M` | 512,000,000 | `M` holds 4.63% fewer bytes |
+| `1Gi` | 1,073,741,824 | `1G` | 1,000,000,000 | `G` holds 6.87% fewer bytes |
+| `2Gi` | 2,147,483,648 | `2G` | 2,000,000,000 | `G` holds 6.87% fewer bytes |
+| `1Ti` | 1,099,511,627,776 | `1T` | 1,000,000,000,000 | `T` holds 9.05% fewer bytes |
+
+The gap grows with each prefix because `(1000/1024)^n` shrinks as the power rises: 2.34% for `k` vs `Ki`, 4.63% for `M` vs `Mi`, 6.87% for `G` vs `Gi`, 9.05% for `T` vs `Ti`.
+
+## Why does memory: 512m cause OOMKilled?
+
+In the Kubernetes quantity grammar, `m` is the milli prefix for every resource. For memory that makes `512m` equal to 512 millibytes, or 0.512 bytes. Kubernetes stores memory as whole bytes and rounds up, so the container receives a 1-byte limit. Since 2023 the pod API also emits a warning, `fractional byte value ... is invalid, must be an integer`, which `kubectl apply` prints to stderr and CI logs usually discard.
+
+The container starts, tries to allocate its first page, exceeds the 1-byte cgroup limit, and is killed by the kernel with reason `OOMKilled` and exit code 137. People copy `-Xmx512m` from a JVM command line, where Java's `m` really does mean mebi (512 × 1024² bytes), into `memory: 512m` and get a crash loop on the first deploy.
+
+One nuance: `m` is not always fatal. The Kubernetes docs list `128974848000m` as a valid memory quantity, because 128,974,848,000 millibytes equals exactly 128,974,848 bytes (123Mi). It is valid and unreadable. Prefer `Mi` or `M`.
+
+## Which memory suffixes are rejected by the API server?
+
+Suffixes outside the Quantity grammar fail at parse time, so the object is not created. These are the common typos and the error Kubernetes returns.
+
+| Input | Result | Why |
+| --- | --- | --- |
+| `memory: 512Mi` | Valid: 536,870,912 bytes | Binary mebibytes (2^20) |
+| `memory: 512M` | Valid: 512,000,000 bytes | Decimal megabytes (10^6) |
+| `memory: 512MB` | Rejected | `MB` is not a suffix; use `M` or `Mi` |
+| `memory: 2GB` | Rejected | `GB` is not a suffix; use `G` or `Gi` |
+| `memory: 1K` | Rejected | Kilo is lowercase `k`; `1K` fails |
+| `memory: 512mi` | Rejected | Binary suffixes are case-sensitive: `Mi` |
+| `memory: 512m` | Accepted with a warning, then OOMKilled | 0.512 bytes rounds up to 1 byte |
+
+## 3 memory edge cases that pass validation
+
+### 1. Fractional byte values above 1 MiB round up quietly
+
+`memory: 0.1Gi` is 107,374,182.4 bytes. Kubernetes rounds it up to 107,374,183 bytes and prints the same fractional-byte warning. The rounded value is large enough that nothing crashes, but the warning dirties CI output and the number is not the 102.4Mi you might expect. Write an integer byte count or a suffix that divides evenly, such as `100Mi` or `107374183`.
+
+### 2. JVM heap flags are binary, Kubernetes defaults are not
+
+`-Xmx768m` tells the JVM the heap may grow to 768 mebibytes (805,306,368 bytes). If the container has `limits.memory: 768M` (768,000,000 bytes), the heap alone can exceed the cgroup limit before metaspace, thread stacks, code cache, and direct buffers are counted. A safe pattern is a container memory limit of `1Gi` with `-Xmx768m`, then verify the non-heap overhead from `kubectl top` or cAdvisor working-set memory. Memory is incompressible: crossing the limit kills the process instead of slowing it.
+
+### 3. A 512M limit migrated to 512Mi changes headroom
+
+Moving a working manifest from `limits.memory: 512M` to `limits.memory: 512Mi` adds 24,870,912 bytes (4.63%) of headroom. The reverse move removes it. That is enough to turn a pod that sat at 98% of its limit into a steady pod, or to push one that peaks at 505,000,000 bytes into `OOMKilled`. Compare exact bytes, not suffix names, when you change units in a limit.
+
+## How to size memory requests and limits safely
+
+1. Open the [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) and paste the manifest, or use Quick convert with lines such as `memory: 512Mi` and `memory: 2G` to compare units.
+2. Fix every flagged value: replace `512m` with `512Mi` or `512M`, drop `MB` and `K` suffixes, and replace fractional byte values with whole-byte counts.
+3. Set `requests.memory` from a measured steady working set (for example the 95th percentile over a week) and set `limits.memory` above the observed peak, including page cache and runtime overhead.
+4. Read the per-pod memory request and limit from the report, then check the total at your replica count against node allocatable memory.
+
+```yaml
+resources:
+  requests:
+    memory: 512Mi   # 536,870,912 bytes
+  limits:
+    memory: 1Gi     # 1,073,741,824 bytes, headroom for peaks and page cache
+```
+
+## Frequently asked questions
+
+### Is 1 GB the same as 1 GiB in Kubernetes?
+
+No. `1G` is 1,000,000,000 bytes and `1Gi` is 1,073,741,824 bytes, so `1Gi` is 7.37% larger. The strings `GB` and `GiB` are both rejected by the API server. Kubernetes accepts `M`, `G`, `T`, `P`, `E` for powers of 1000 and `Mi`, `Gi`, `Ti`, `Pi`, `Ei` for powers of 1024. The [calculator](/tools/k8s-resource-calculator/) shows both byte counts side by side.
+
+### Why does memory: 512m get a pod OOMKilled?
+
+Lowercase `m` means milli, so `512m` is 0.512 bytes, rounded up to 1 byte. The API server accepts the quantity and prints a fractional-byte warning; the kubelet sets a 1-byte cgroup limit; the kernel kills the container on its first allocation. Use `512Mi` (536,870,912 bytes) or `512M` (512,000,000 bytes). The [Quantity API reference](https://kubernetes.io/docs/reference/kubernetes-api/definitions/quantity-resource/) lists the valid suffixes.
+
+### Why is OOMKilled reported when memory usage looks lower than the limit?
+
+Sampled RSS does not include every byte charged to the cgroup. Page cache, tmpfs, kernel memory, and runtime buffers count toward the memory limit. The kernel kills the process when the cgroup cannot charge another page, so a short spike in page cache or heap can cross the limit while a 15-second RSS graph looks fine. Check `lastState.terminated.reason: OOMKilled` and exit code 137 in the pod status, then compare with working-set memory.
+
+### Should I write 512Mi or 512M for memory limits?
+
+Either is valid; `512Mi` holds 4.63% more bytes than `512M`. Pick the unit of the system you compare against. JVM options such as `-Xmx512m` are binary, Node.js `--max-old-space-size` takes mebibytes, and many cloud instance sizes are quoted in GiB. Keep one convention per manifest and verify bytes when converting, because a silent shrink can trigger `OOMKilled`. Pair this with the [Kubernetes v1.38 Pod Resize Linter](/tools/kubernetes-pod-resize-linter/) if you plan to resize running pods in place.
+
+## Related tools and guides
+
+- [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) — convert memory units and total pod requests and limits.
+- [Kubernetes CPU millicores explained](/blog/kubernetes-cpu-millicores-explained/) — what `250m` means and how CPU rounds.
+- [Requests vs limits in Kubernetes](/blog/kubernetes-requests-vs-limits-cost-throttling/) — sizing that cuts cost without throttling.
+- [JSON Formatter](/tools/json-formatter/) — pretty-print pod status JSON when you inspect `lastState`.
+
+## Sources
+
+- [Resource Management for Pods and Containers](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers)
+- [Assign Memory Resources to Containers and Pods](https://kubernetes.io/docs/tasks/configure-pod-container/assign-memory-resource)
+- [Quantity resource definition](https://kubernetes.io/docs/reference/kubernetes-api/definitions/quantity-resource/)
+- [Pod lifecycle: container terminated reasons](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-terminated-reasons)
