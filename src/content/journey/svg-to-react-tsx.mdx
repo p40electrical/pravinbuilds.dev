@@ -1,0 +1,48 @@
+---
+title: "SVG to React TSX Converter: Build Log"
+description: "Ship log for the SVG to React TSX Converter: a hand-written SVG parser, JSX attribute mapping, id prefixing, accessible templates, and an MCP adapter."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["svg-to-react-tsx", "typescript-import-attributes-mapper", "json-to-zod"]
+---
+
+The SVG to React TSX Converter is live: [SVG to React TSX Converter](/tools/svg-to-react-tsx/).
+
+The seed was to turn a raw SVG path or file into a typed React TSX component. Existing converters mostly do string replacement: they rename `stroke-width`, maybe strip `width` and `height`, and call it done. The cases that actually cost time are the ones those tools skip: Figma's short ids colliding across inline icons, `style` strings that are not objects, scripts and handlers left in exports, and an accessible name that either is missing or announced twice.
+
+## What shipped
+
+- **A hand-written XML parser with line and column errors.** Tags, quoted attributes, duplicate attributes, comments, XML declarations, doctypes, CDATA, entities, and `<script>` blocks are scanned without a DOMParser. Mismatched closing tags, unquoted values, unclosed comments, and unclosed elements report the exact line and column instead of throwing a browser parser error with no location.
+- **Complete JSX attribute mapping.** Kebab-case attributes become camelCase, `class` becomes `className`, `for` becomes `htmlFor`, and namespaces become `xlinkHref`, `xmlnsXlink`, and `xmlSpace`. `data-*` and `aria-*` keep their hyphens. The `style` attribute is parsed into a camelCase object with custom properties kept quoted.
+- **Id prefixing that survives real icons.** Every `id` is prefixed with the component name, and matching `url(#id)`, `href="#id"`, `xlink:href="#id"`, and `aria-labelledby` references are rewritten. A notice reports how many references changed.
+- **currentColor with judgment.** Color values on `fill`, `stroke`, `stop-color`, `flood-color`, `lighting-color`, and `color` switch to `currentColor`, while `none`, `url(#gradient)`, `var(--token)`, and `transparent` stay as they are. When an SVG sets no paint at all, the root gets `fill="currentColor"`.
+- **Two accessibility templates.** Decorative mode adds `aria-hidden="true"` and `focusable="false"` and removes conflicting source attributes. Labeled mode adds `role="img"`, `aria-label={title}`, a `<title>{title}</title>` child, and a `title` prop whose default comes from the existing `<title>` text or the component name.
+- **Batch conversion.** Several `<svg>` roots in one paste become separate named components, using `data-name` or `id` when present and numbered fallbacks otherwise. Single-root output also gets a default export.
+- **TSX and JSX output, with optional forwardRef.** TSX exports a `type XProps = SVGProps<SVGSVGElement>` alias. JSX drops all types. forwardRef wraps in the right generic for TSX or the plain form for JSX.
+- **Size handling with a fallback.** Width and height are removed when a `viewBox` exists, or a `viewBox` is derived from numeric width and height. Percentage dimensions without a `viewBox` are kept, with a notice asking the source to add one.
+- **Local-only UI.** Conversion runs as you type, the pasted SVG is previewed through a data URI image without injecting HTML, options and input share through a compressed URL hash up to 8,000 characters, and every input and output container carries `ph-no-capture`.
+- **MCP and API ready.** `svg_to_react_tsx` exposes the same converter with a 64 KB input cap and structured stats.
+
+## The lesson: kebab-to-camelCase is not a rule, it is a rule with exceptions
+
+The first version renamed every attribute by replacing `-x` with uppercase `X`. That is correct for `stroke-width`, `clip-path`, and `fill-rule`, and it quietly corrupts everything else with a hyphen. `aria-label` became `ariaLabel`, which React passes through as an unknown attribute, so the accessible name vanished from the DOM. `data-name` became `dataName`, which Figma tooling and CSS attribute selectors no longer see. `xlink:href` contains a colon, not a hyphen, and became an invalid JSX attribute name that broke the build.
+
+The fix was to stop before the general rule and classify first. `aria-*` and `data-*` pass through untouched. `xmlns:xlink`, `xlink:href`, and `xml:space` map to fixed camelCase props through the `xmlns`, `xlink`, and `xml` prefixes. Only then does the kebab-to-camel rule run on everything else. The test suite now asserts each of those three classes separately, and the namespaced case uses a `<use xlink:href="#dot">` element so the id rewriter is exercised on the converted name as well.
+
+The second surprise was the `style` attribute. Treating it as a simple split on `;` and `:` broke a custom property whose quoted value contained both characters. The parser now splits declarations while tracking quotes and parentheses, keeps custom properties quoted, and counts declarations it cannot parse as a notice instead of silently dropping them. That is also why the converter never tries to coerce numeric style values to numbers: React only adds `px` for some properties, so keeping every value a string matches the original CSS exactly.
+
+One smaller tradeoff: the parser removes `<script>` elements and inline `on*` handlers instead of erroring. An export from a design tool should not contain them, and failing the whole conversion would block the artwork over markup the user does not need. Removing them and listing the count in the notices keeps the output safe and the reason visible.
+
+## Verification
+
+I ran Biome, `pnpm typecheck`, Vitest logic and MCP tests, the production build, the SEO verifier, the cadence gate, and the Playwright smoke suite. The smoke test loads the example and confirms `#tool-output` is non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with companion guides and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guides:
+
+- [Converting Raw Figma SVGs into Clean, Typed React TSX Icon Components](/blog/figma-svg-to-react-tsx-component/)
+- [Inline SVG Components vs Icon Libraries: Bundle Size Impact in Vite](/blog/inline-svg-react-vs-icon-library-bundle-size/)
+- [Making Custom React SVG Icons Accessible with aria-hidden and currentColor](/blog/accessible-react-svg-icon-aria-hidden-currentcolor/)

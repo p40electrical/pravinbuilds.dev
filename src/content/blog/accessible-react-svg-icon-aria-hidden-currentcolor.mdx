@@ -1,0 +1,132 @@
+---
+title: "Making Custom React SVG Icons Accessible with aria-hidden and currentColor"
+description: "A reusable accessible React TSX icon template: when to use aria-hidden, when to add role=img with a title prop, and how currentColor adapts to themes."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["svg-to-react-tsx", "keyboard-shortcut-ime-tester", "web-install-snippet-gen"]
+tags: ["react", "svg", "accessibility", "aria-hidden", "currentcolor", "wcag"]
+howToSteps:
+  - "Convert the SVG in the SVG to React TSX Converter and set Accessibility to Decorative (aria-hidden) for icons that sit next to text."
+  - "For icon-only controls, set Accessibility to Labeled (role=img + title) so the component gets role=img, aria-label, and a title prop."
+  - "Keep the currentColor option on so fills and strokes inherit the surrounding text color in light and dark themes."
+  - "Pass a label that matches the control's action or put the name on the button when the icon is inside an icon-only button, then check contrast against the background."
+faqs:
+  - question: "Should a React SVG icon use aria-hidden=\"true\" or role=\"img\"?"
+    answer: "Use aria-hidden=\"true\" when the icon is decorative and repeats nearby text or the icon sits inside a button that already has an accessible name. Use role=\"img\" with an accessible name when the icon carries meaning by itself. The labeled template emits role=\"img\", aria-label={title}, and a <title>{title}</title> child so screen readers announce the name once."
+  - question: "How do I make currentColor work in a React SVG component?"
+    answer: "Replace hardcoded fill and stroke colors such as #1F2937 with currentColor. The SVG then inherits the CSS color of its parent, including Tailwind text-* classes and dark mode themes. Keep fill=\"none\" on stroke-only icons, and leave gradient or var() references untouched. currentColor does not cross an <img> boundary, so the SVG must be inline for it to apply."
+  - question: "Where should the accessible name go on an icon-only button?"
+    answer: "Put the name on the button with aria-label or visually hidden text, and mark the SVG decorative with aria-hidden=\"true\". Naming both the button and the SVG causes screen readers to announce the label twice. If the icon is not inside a button and is the only content, name the SVG itself with the title prop."
+  - question: "Does a decorative SVG icon need contrast checks?"
+    answer: "Decorative icons are exempt from WCAG 1.4.11 Non-text Contrast because they convey no information. Meaningful icons and icon-only controls must reach a 3:1 contrast ratio against the adjacent background. currentColor helps because the icon follows the same text color token as the label, so one contrast fix covers both."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A custom SVG icon is small enough to ignore in code review, which is how inaccessible icons ship. Two decisions cover most of the problem: is the icon decorative or meaningful, and does its color follow the theme? Both can be baked into the component template so every icon in the app behaves the same way.
+
+> A React SVG icon is either decorative or meaningful. Decorative icons get aria-hidden="true" so screen readers skip them; meaningful icons get role="img", an accessible name from aria-label or a title child, and a title prop. Set fills and strokes to currentColor so icons inherit text color in light and dark themes.
+
+<ToolCallout slug="svg-to-react-tsx" />
+
+## The two icon templates
+
+Set the Accessibility option in the [SVG to React TSX Converter](/tools/svg-to-react-tsx/) to match how the icon will be used. Decorative is the default because most icons sit beside a text label or inside a labeled control.
+
+### Decorative template (aria-hidden)
+
+```tsx
+import type { SVGProps } from "react";
+
+export type TriangleAlertIconProps = SVGProps<SVGSVGElement>;
+
+export function TriangleAlertIcon(props: TriangleAlertIconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" {...props}>
+      <path d="M12 3L21 20H3L12 3Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M12 9V14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export default TriangleAlertIcon;
+```
+
+`aria-hidden="true"` removes the icon from the accessibility tree. `focusable="false"` is a legacy guard for Internet Explorer and old Edge, where inline SVGs could receive tab focus; it is harmless in current browsers and still emitted by many icon sets. In React, `aria-hidden` expects the string `"true"` or `"false"` or the boolean forms; the string form works in TSX without warnings.
+
+### Labeled template (role="img" with a title prop)
+
+```tsx
+import type { SVGProps } from "react";
+
+export type BellIconProps = SVGProps<SVGSVGElement> & { title?: string };
+
+export function BellIcon({ title = "Bell", ...props }: BellIconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label={title} {...props}>
+      <title>{title}</title>
+      <path d="M6 8a6 6 0 0 1 12 0v5l2 3H4l2-3V8Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export default BellIcon;
+```
+
+The default title comes from an existing `<title>` child when the source SVG has one, otherwise from the component name turned into words. Callers override it per instance: `<BellIcon title="Unread notifications" />`. Both `aria-label` and `<title>` are emitted, and because `aria-label` takes precedence, assistive technology announces the name once instead of twice.
+
+| Situation | Accessibility option | Accessible name lives on |
+| --- | --- | --- |
+| Icon next to visible text, for example "Delete" | Decorative (`aria-hidden="true"`) | The text label |
+| Icon inside an icon-only button | Decorative (`aria-hidden="true"`) | The `<button>` (`aria-label` or visually hidden text) |
+| Standalone illustrative icon with no text | Labeled (`role="img"` + title) | The SVG (`title` prop) |
+| Logo that links to the home page | Decorative | The link (`aria-label="Home"`) |
+| Purely ornamental background shape | Decorative or `aria-hidden` | Nobody |
+
+The roles and states follow the [WAI-ARIA `img` role definition](https://www.w3.org/TR/wai-aria-1.2/#img) and the [MDN `aria-hidden` reference](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-hidden).
+
+## Three accessibility edge cases that bite real apps
+
+### 1. Double announcement from naming both the button and the SVG
+
+The most common regression is a labeled icon inside an icon-only button that is also labeled. The button's name and the SVG's name are separate nodes, so a screen reader can announce "Delete, Delete, button". Pick one owner: put the accessible name on the interactive element and keep the icon decorative. The converter's decorative mode removes source `role`, `aria-label`, and `aria-hidden` attributes from the root before adding its own, so a Figma export with a stray `aria-label` cannot leak into the output.
+
+### 2. currentColor stops at img and background-image
+
+`currentColor` resolves to the computed CSS `color` of the element. That works for inline SVG, including through Tailwind classes such as `text-ink` or `text-red-600`, and through a parent that switches color in dark mode. It does not work when the same SVG is loaded through `<img src="icon.svg">`, a CSS `background-image`, or a data URI in an `<img>`, because those documents have no parent color to inherit. If one icon must serve both inline and `<img>` use, keep the inline version on `currentColor` and generate a separate colored asset for the image version.
+
+When the converter replaces colors, it leaves `none`, `currentColor`, `transparent`, `inherit`, `url(#gradient)`, and `var(--token)` alone. Stroke-only icons keep `fill="none"` and get `stroke="currentColor"`; an icon that sets no fill or stroke at all gets `fill="currentColor"` on the root so it does not render as default black. The [MDN `currentColor` reference](https://developer.mozilla.org/en-US/docs/Web/CSS/color_value) describes the inheritance rule for both properties.
+
+### 3. Meaningful icons still need 3:1 contrast
+
+WCAG 1.4.11 Non-text Contrast requires a 3:1 ratio for graphical objects needed to understand content, including meaningful icons and icon-only controls. Decorative icons are exempt. Because `currentColor` makes the icon use the same color as adjacent text, a low-contrast muted token fails on icons too, often at the same moment as the text. Check the pair with a contrast checker when you introduce a muted icon color. The [WCAG 1.4.11 understanding document](https://www.w3.org/WAI/WCAG21/Understanding/non-text-contrast.html) lists when icons count as essential.
+
+## Convert an icon with accessibility built in
+
+1. Paste the SVG into the [SVG to React TSX Converter](/tools/svg-to-react-tsx/).
+2. Set Accessibility to Decorative or Labeled, and keep currentColor on unless the artwork is multicolor by design.
+3. Copy the component and pass a `title` prop only for the standalone labeled usages.
+4. Render it next to text, inside a button, or alone, and verify the accessible name in the browser's accessibility tree inspector.
+
+## Frequently asked questions
+
+### Should a React SVG icon use aria-hidden="true" or role="img"?
+
+Use `aria-hidden="true"` for decorative icons, including icons inside labeled buttons. Use `role="img"` with an accessible name from the `title` prop when the icon carries meaning by itself.
+
+### How do I make currentColor work in a React SVG component?
+
+Replace hardcoded fill and stroke colors with `currentColor`, keep `fill="none"` on stroke icons, and inline the SVG in the DOM. The icon then follows the parent `color`, including dark mode themes. `currentColor` does not apply inside `<img>` or CSS backgrounds.
+
+### Where should the accessible name go on an icon-only button?
+
+On the button, through `aria-label` or visually hidden text, with the SVG marked decorative. Naming both the button and the SVG causes a double announcement.
+
+### Does a decorative SVG icon need contrast checks?
+
+No. WCAG 1.4.11 exempts purely decorative graphics. Meaningful icons and icon-only controls need 3:1 against the adjacent background.
+
+## Sources
+
+- [WAI-ARIA 1.2: `img` role](https://www.w3.org/TR/wai-aria-1.2/#img)
+- [MDN: `aria-hidden` attribute](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-hidden)
+- [WCAG 2.1: Understanding Non-text Contrast (1.4.11)](https://www.w3.org/WAI/WCAG21/Understanding/non-text-contrast.html)
