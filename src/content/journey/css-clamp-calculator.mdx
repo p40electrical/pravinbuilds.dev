@@ -1,0 +1,38 @@
+---
+title: "CSS clamp() Fluid Typography Calculator: rem + vw Math, Ramp Table, and Type Scales"
+description: "Ship log for the CSS clamp() calculator: exact interpolation, zoom-safe rem + vw output, viewport ramp, H1-to-body type scale presets, and an MCP adapter."
+pubDate: 2026-12-31
+author: ananya-iyer
+relatedTools: ["css-clamp-calculator", "date-to-temporal-converter", "web-install-snippet-gen"]
+---
+
+The CSS clamp() Fluid Typography Calculator is live: [CSS clamp() Fluid Typography Calculator](/tools/css-clamp-calculator/).
+
+Fluid typography snippets are everywhere, but most are copy-pasted `clamp(1rem, 2.5vw, 2rem)` lines with no derivation. This tool takes the viewport pair and the px size pair, solves the linear interpolation exactly, and writes the preferred value as `calc(intercept in rem + slope in vw)` so the result stays accessible under browser zoom.
+
+## What shipped
+
+- **Pure interpolation in `logic.ts`.** `calculateClamp()` validates the viewport range (160px to 10000px), size bounds (0.01px to 2000px), and root font size (8px to 32px), then computes slope, slope in `vw`, intercept in px and rem, the rem bounds, and the `clamp()` string. It returns a discriminated union instead of throwing.
+- **Zoom-safe output by default.** The preferred value always carries a rem intercept and the bounds are in rem, which keeps text responsive to page zoom and default font size changes. If the intercept rounds to zero (pure `vw`), the result carries a warning and the UI badge reads "pure vw zoom risk". A `px + vw` unit mode is available for codebases that do not use rem.
+- **Viewport ramp table.** Every result includes the computed px value at 320, 375, 480, 640, 768, 1024, 1280, 1440, and 1920px plus the two entered endpoints, shown as a table with proportional bars so you can see where the clamp bounds engage.
+- **Type scale mode with custom properties.** Enter a base size and a modular ratio for each viewport end and get seven steps from `xs` to `3xl` as `--text-*` custom properties, with a suggested line height per step and a copy-ready CSS block.
+- **Presets for both modes.** Body text, H1, H2, caption, and section padding for single values; Product UI, Editorial, and Marketing for type scales. The presets are tested in Vitest so a shipped preset cannot produce an invalid clamp.
+- **URL-hash sharing, copy, clear, and inline errors.** All form state fits in the `#s=` hash. The MCP adapter exposes the same logic as `css_clamp_calculator` with `exposure: "remote-and-stdio"`, a JSON Schema, and an 8 KB input cap.
+
+## The lesson: a fluid type scale can invert its small steps
+
+The first type scale implementation used the textbook rule `min = baseMin × ratioMin^step`, `max = baseMax × ratioMax^step` with the editorial preset at base 16px → 18px and ratios 1.2 → 1.333. That produced `--text-xs: clamp(0.6944rem, calc(0.5608rem + 0.2831vw), 0.6328rem)`. The minimum (11.11px) was larger than the maximum (10.13px).
+
+That is a silent CSS bug. When `clamp()` receives a minimum larger than its maximum, the specification says the maximum is ignored, so the declaration becomes a fixed 11.11px. It still parses, still renders, and hides in a generated tokens file until someone notices small text never grows on desktop.
+
+The root cause is the ratio check: the xs step grows only when `baseMax / baseMin > (ratioMax / ratioMin)^2`. With 1.333 / 1.2 the squared factor is 1.234, which is larger than the 1.125 base growth, so the negative step shrinks. The fix had two parts. First, the presets now use ratios that satisfy the condition for every negative step (Editorial 1.2 → 1.25, Product UI 1.125 → 1.167). Second, `buildScale()` checks each step and holds an inverting step flat at its minimum with a warning, rather than emitting a `clamp()` whose minimum exceeds its maximum. A generated token must never be quietly broken.
+
+A second, smaller fix came from the MCP adapter boundary test: `readNumber` is not part of the shared contract, so the adapter has a local finite-number reader that returns the failing field name in the same shape as the contract's `fail()` helper.
+
+## Verification
+
+Checked with Biome, `pnpm typecheck`, Vitest logic, MCP adapter, and stdio discovery tests (linear interpolation at 375/768/1440, px + vw and non-16px root, inverted viewports and sizes, zero intercept zoom warning, static equal sizes, inverted type scale steps, and every shipped preset), the MCP boundary tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and filtered Playwright smoke tests for `/tools/css-clamp-calculator/`.
+
+## Progress
+
+Build log for the CSS clamp() Fluid Typography Calculator. Companion guides shipped with it: [Mastering CSS clamp() for Fluid Typography Without Media Queries](/blog/master-css-clamp-fluid-typography/), [Why Pure vw Inside clamp() Breaks Browser Zoom Accessibility](/blog/css-clamp-accessibility-zoom-rem-vw/), and [Fluid Spacing and Font Scale Presets for Modern React and Vite Apps](/blog/css-clamp-type-scale-presets/).
