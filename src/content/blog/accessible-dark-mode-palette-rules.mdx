@@ -1,0 +1,125 @@
+---
+title: "Choosing Accessible Dark Mode Surface and Text Colors That Don't Strain Eyes"
+description: "Build an accessible dark mode palette with Lc targets by text size, surface steps, semantic tokens, and measured hex pairs for APCA and WCAG."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["apca-contrast-checker", "web-install-snippet-gen"]
+tags: ["accessibility", "dark-mode", "color-palette", "apca", "design-tokens"]
+howToSteps:
+  - "Set three dark surfaces with small luminance steps, for example canvas #09090b, surface #111113, and raised #18181b."
+  - "Choose primary, secondary, and accent text colors against the lightest surface they will sit on."
+  - "Measure every pair with the APCA contrast checker at 16px/400 and at your heading size, and keep WCAG AA green."
+  - "Paste the full token list into the palette batch audit and export CSS variables or JSON."
+  - "Check borders, icons, and focus rings against their adjacent surfaces at 3:1 WCAG and Lc 15 or higher."
+faqs:
+  - question: "What is the best background color for accessible dark mode?"
+    answer: "There is no single best hex, but layering three near-neutral surfaces works well. A canvas around #09090b, a card surface around #111113, and a raised row around #18181b give depth without glare, and #fafafa on each stays above APCA Lc 100 and WCAG 16:1. Pure #000000 also passes, with #e4e4e7 on #000000 at Lc -90.5 and 16.55:1, but avoid pairing it with pure white at full brightness if halation is a concern."
+  - question: "What Lc contrast do I need for muted secondary text in dark mode?"
+    answer: "For 16px secondary text, target Lc 75. Common muted grays fall short: #a1a1aa on #111113 scores Lc -51.2 (WCAG 7.36:1) and #a1a1aa on #18181b scores Lc -50.6 (WCAG 6.91:1). Move to #d4d4d8, which measures Lc -80.2 on #111113 and Lc -79.5 on #18181b, both above the body target while still reading as a step below #fafafa."
+  - question: "Should I use the same brand accent color in light and dark themes?"
+    answer: "Usually not. A teal that works on white, such as #0f766e at Lc 73.9 and WCAG 5.24:1, is too dark against a dark canvas. Its lighter tint #5eead4 on #09090b measures Lc -80.8 and WCAG 13.45:1, and #5eead4 on #111113 measures Lc -80.4 and 12.75:1. Keep one accent hue and shift its lightness per theme, then verify each pair."
+  - question: "Do borders and icons need the same contrast as text?"
+    answer: "No, they follow the non-text rule. WCAG 2.2 requires 3:1 for UI components and meaningful graphics, and APCA guidance suggests Lc 15 as a minimum for non-text elements. A subtle border like #27272a on #09090b measures Lc 0 and WCAG 1.34:1, so it fails both when it is the only visible edge of an input. Use a lighter border or an inset fill for form controls."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A dark theme is a ladder of near-black surfaces with a small set of text tones on top. The palette works when every text tier clears its contrast target on the lightest surface it appears on, and when borders and icons remain visible without becoming bright lines. The numbers below come from the [APCA contrast checker](/tools/apca-contrast-checker/), so you can reproduce each pair.
+
+> Accessible dark mode uses three near-black surface steps plus text tiers checked at their real size: Lc 90 preferred and Lc 75 minimum for body text, Lc 60 for large text, Lc 45 for large bold headlines, and Lc 15 for non-text elements. Keep WCAG 2.1 AA at 4.5:1 for normal text and 3:1 for large text as the conformance floor.
+
+<ToolCallout slug="apca-contrast-checker" />
+
+## Recommended Lc targets by text size
+
+APCA sets targets by the role of the text rather than a single pass or fail line. The tool picks the row automatically from font size and weight.
+
+| Text role | Example | APCA minimum | APCA preferred |
+| --- | --- | --- | --- |
+| Body text | 16px / 400 paragraph | Lc 75 | Lc 90 |
+| Large text | 24px / 400 or 19px / 700 | Lc 60 | Lc 75 |
+| Large bold headline | 32px / 700 | Lc 45 | Lc 60 |
+| Any text floor | Disabled or decorative labels | Lc 30 | — |
+| Non-text | Icons, input borders, focus rings | Lc 15 | — |
+
+WCAG large text still uses its own definition: 24px regular, or 18.66px bold and above. A 32px bold heading gets an APCA minimum of Lc 45 and a WCAG AA threshold of 3:1.
+
+## Build the surface ladder first
+
+Start with three neutral steps. Small lightness changes are enough to separate a card from the page in dark mode.
+
+| Token | Hex | Role |
+| --- | --- | --- |
+| Canvas | `#09090b` | Page background and editable wells |
+| Surface | `#111113` | Cards, panels, header, footer |
+| Raised | `#18181b` | Toolbars, table headers, badges |
+| Border | `#27272a` | Hairline dividers, not the only input edge |
+| Primary text | `#fafafa` | Headings and body copy |
+| Secondary text | `#a1a1aa` | Large or non-critical labels only |
+| Accent | `#14b8a6` | Large links and active controls |
+| Accent light | `#5eead4` | Body-size links and focus accents |
+
+The border and secondary text rows carry traps. `#27272a` on `#09090b` is only Lc 0 and WCAG 1.34:1, so it works as a divider between two filled regions but not as the only outline of an input. `#a1a1aa` passes WCAG AAA on the card surface at 7.36:1, yet APCA is Lc -51.2, below the Lc 75 body target.
+
+## Measured text pairs for a dark theme
+
+These pairs were checked at 16px / 400 with APCA-W3 0.0.98G-4g constants.
+
+| Text | On canvas `#09090b` | On surface `#111113` | On raised `#18181b` |
+| --- | --- | --- | --- |
+| `#fafafa` | Lc -104.5 · 19.06:1 | Lc -104.1 · 18.07:1 | Lc -103.4 · 16.97:1 |
+| `#e4e4e7` | Lc -90.5 · 16.55:1 | Lc -90.0 · 14.86:1 | — |
+| `#d4d4d8` | Lc -80.6 · 13.46:1 | Lc -80.2 · 12.76:1 | Lc -79.5 · 11.99:1 |
+| `#a1a1aa` | Lc -51.6 · 7.76:1 | Lc -51.2 · 7.36:1 | Lc -50.6 · 6.91:1 |
+| `#5eead4` | Lc -80.8 · 13.45:1 | Lc -80.4 · 12.75:1 | — |
+| `#14b8a6` | Lc -53.5 · 7.99:1 | Lc -53.1 · 7.58:1 | — |
+
+Read the table by tier: `#fafafa` and `#d4d4d8` clear Lc 75 on all three surfaces, while `#a1a1aa` clears WCAG AA and AAA on the raised surface but fails APCA for body text. Use `#a1a1aa` for 24px captions or bump secondary text to `#d4d4d8`.
+
+## Choose semantic colors with the same method
+
+1. **Set the surfaces.** Pick canvas, surface, and raised values with 3 to 8 points of sRGB lightness between them. Verify `#fafafa` on the lightest one stays above Lc 90.
+2. **Pick body text.** Aim for Lc 90 or higher. `#fafafa` on `#09090b` is Lc -104.5; some readers prefer a slightly dimmer `#e4e4e7` (Lc -90.5 on `#000000`) to reduce glare.
+3. **Pick secondary text at the lightest surface.** Do not check it only on the darkest canvas. The same gray loses about one Lc point per surface step.
+4. **Shift accents by lightness.** Keep the hue and move the accent lighter for dark mode. `#5eead4` keeps the teal identity and clears Lc 80 where `#14b8a6` sits near Lc 53.
+5. **Check status colors with text.** `#f87171` on `#09090b` measures Lc -49 and WCAG 7.19:1: fine for a large error heading, short for small body copy. Lighter `#fca5a5` on `#09090b` raises APCA to Lc -66.4 (WCAG 10.48:1), still below 75, so error text at 16px needs an even lighter tone or a tinted surface behind it.
+6. **Audit borders and icons separately.** Non-text needs WCAG 3:1 and APCA Lc 15. Use a lighter border token on inputs, or a filled input well with a visible 1px edge.
+7. **Export tokens and test them in the browser.** The checker emits CSS custom properties and JSON from the current pair, plus a batch table for the full palette.
+
+## Edge cases that trip up dark palettes
+
+### Pure black and pure white
+
+`#ffffff` on `#000000` scores Lc -107.9 and 21:1. It passes every numeric rule, but maximum brightness on a black field can cause halation for some readers. Many dark themes use `#09090b` or `#111113` with `#fafafa` to soften the jump without losing the target.
+
+### Disabled states
+
+Disabled controls are exempt from WCAG contrast requirements, but still need to be readable. Keep disabled text at or above Lc 30 on its surface, and never use disabled styling for information the user needs to finish a task.
+
+### Shadows on dark surfaces
+
+Drop shadows disappear on near-black backgrounds. Use a 1px border or a lighter raised surface to show elevation; in the token ladder above, `#18181b` on `#111113` gives a visible step without a shadow.
+
+### Accent text on accent buttons
+
+A teal button with white text needs its own pair check: `#ffffff` on `#14b8a6` is not the same as `#14b8a6` on `#09090b`. Check button fills against their label color, and check button text against the surrounding page if the button sits on a colored card.
+
+## Frequently asked questions
+
+### What is the best background color for accessible dark mode?
+
+Layered near-neutrals work well: `#09090b` for the page, `#111113` for panels, and `#18181b` for raised rows. `#fafafa` clears Lc 103 or better on all three. Pure black `#000000` with `#e4e4e7` measures Lc -90.5 and 16.55:1 if you want an OLED-black theme.
+
+### What Lc contrast do I need for muted secondary text in dark mode?
+
+Target Lc 75 at body sizes. `#a1a1aa` falls short at Lc -51.2 on `#111113` and Lc -50.6 on `#18181b` despite passing WCAG AAA. `#d4d4d8` measures Lc -80.2 and Lc -79.5 on those surfaces, giving a quieter tone that still meets the body target.
+
+### Should I use the same brand accent color in light and dark themes?
+
+No. Shift lightness and keep the hue. `#0f766e` works on `#fafafa` at Lc 73.9 and WCAG 5.24:1, while `#5eead4` works on `#09090b` at Lc -80.8 and 13.45:1. Check the light and dark accent tokens separately against their real surfaces.
+
+### Do borders and icons need the same contrast as text?
+
+No. Non-text uses 3:1 under WCAG 2.2 and Lc 15 under APCA guidance. `#27272a` on `#09090b` is Lc 0 and 1.34:1, so it is fine as a decorative divider but not as the only edge of an input or focus ring.
+
+Read the theory behind the scores in [why WCAG 2.1 contrast ratios fail in dark mode](/blog/why-wcag-contrast-ratios-fail-dark-mode-apca/), and use the [accessibility pre-launch checklist](/blog/web-accessibility-pre-launch-checklist/) before shipping. More frontend utilities live in the [frontend tools category](/tools/category/frontend/).

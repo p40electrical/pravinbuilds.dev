@@ -1,0 +1,32 @@
+---
+title: "APCA Contrast Checker for Dark Mode UI"
+description: "Build log: a local APCA Lc and WCAG 2.1 contrast checker with size-aware targets, palette batch audit, and CSS or JSON export."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["apca-contrast-checker", "keyboard-shortcut-ime-tester", "web-install-snippet-gen"]
+---
+
+The APCA Contrast Checker for Dark Mode UI is live: [APCA Contrast Checker for Dark Mode UI](/tools/apca-contrast-checker/).
+
+Product designers working on dark interfaces keep hitting the same wall: a color pair passes WCAG AAA and still reads as low contrast on a dark screen. This tool shows APCA Lc and the WCAG 2.1 ratio side by side, picks the APCA target from the real font size and weight, and lets you audit a whole palette in one paste.
+
+## What shipped
+
+- **APCA-W3 0.0.98G-4g and WCAG 2.1 in one view.** The checker computes the signed APCA Lc value with polarity (light-on-dark returns a negative number) and the symmetric WCAG 2.1 ratio. Badges cover APCA minimum and preferred targets, WCAG AA and AAA for normal and large text, and the six APCA tiers from Lc 15 to Lc 90.
+- **Size-aware targets.** Font size and weight select body, large, or large bold headline roles, updating the APCA minimum and preferred targets and the WCAG large-text rule automatically.
+- **Dark mode presets and live preview.** Five preset pairs (Zinc dark, OLED black, Slate panel, Teal accent, Light paper) plus native color pickers, hex or rgb()/hsl() inputs, and a swap button. The preview renders the selected pair at the chosen size and weight.
+- **Palette batch audit.** Paste up to 200 pairs as `label | text | background`, `text on background`, or `text background`. Comments start with `//` or `;`. Every row shows signed Lc, WCAG ratio, and AA, AAA, Lc 75, Lc 60, and Lc 45 pass or fail; malformed rows report their exact line number.
+- **Color parsing with alpha handling.** Hex (3, 4, 6, and 8 digits), rgb()/rgba(), hsl()/hsla(), and common CSS names parse into normalized hex. Translucent text is composited over the background; translucent backgrounds are rejected with a clear reason because the surface behind them is unknown.
+- **Copy-ready output and sharing.** Output switches between a text report, JSON, and CSS custom properties. The state is shareable through a compressed URL hash, and the same pure logic backs a `remote-and-stdio` MCP adapter (`apca_contrast_checker`) capped at 16 KB.
+
+## One technical lesson: Lc is signed and the polarity is not symmetric
+
+The first version treated contrast as one number and compared magnitudes everywhere. That looked fine for dark-on-light pairs and hid the thing that makes APCA useful in dark mode: it is polarity-aware. White on black is not the mirror of black on white. With the APCA-W3 0.0.98G-4g constants, `#000000` on `#ffffff` returns Lc 106.0 while `#ffffff` on `#000000` returns Lc -107.9, even though both have a 21:1 WCAG ratio.
+
+The fix was to keep the sign from the calculation through every layer: the result object, the report, the JSON, and the batch table. Light-on-dark pairs return a negative Lc, and the UI labels the polarity so nobody compares `-51.2` with `75` without taking the magnitude. Tests now pin both anchors (`106.0` and `-107.9`) plus a zero-contrast pair, so a future refactor cannot quietly drop the sign.
+
+A second bug came from the batch parser. `Dark | #fafafa on #09090b` was split on the pipe into two parts and treated as `text | background`, so `#fafafa on #09090b` became the text color and `Dark` became the background. The parser now checks whether the second pipe segment itself contains ` on ` before deciding which form the line uses, and a test covers all four accepted line shapes and Unicode labels.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest tests for the contrast logic, color parser, batch audit, output rendering, and MCP adapter plus the full suite, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and the Playwright smoke test for the [APCA contrast checker](/tools/apca-contrast-checker/) at desktop and `375px` mobile widths. The logic is covered for APCA anchors, WCAG ratios, role targets, alpha compositing, malformed and Unicode inputs, byte caps, the 200-line batch limit, and deterministic report, JSON, and CSS output.
