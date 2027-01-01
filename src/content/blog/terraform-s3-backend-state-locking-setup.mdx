@@ -1,0 +1,180 @@
+---
+title: "Setting Up a Secure Terraform S3 Remote State Backend with State Locking"
+description: "Set up a secure Terraform S3 remote state backend with native use_lockfile locking, bucket hardening, and exact IAM permissions."
+pubDate: 2026-12-27
+author: kabir-nair
+relatedTools: ["terraform-s3-backend"]
+tags: ["terraform", "aws", "s3", "remote-state", "state-locking", "iam"]
+howToSteps:
+  - "Create the state bucket with versioning, ACLs disabled, public access blocked, default encryption, and a policy that denies non-TLS requests."
+  - "Add a terraform backend \"s3\" block with required_version >= 1.11, bucket, key, region, encrypt = true, and use_lockfile = true."
+  - "Grant the runner s3:ListBucket on the bucket, GetObject and PutObject on the state key, and GetObject, PutObject, and DeleteObject on the <key>.tflock object."
+  - "Add kms:Encrypt, kms:Decrypt, and kms:GenerateDataKey on the KMS key when kms_key_id is set."
+  - "Run terraform init, then confirm terraform plan reports no changes and the .tflock object is removed after the run."
+faqs:
+  - question: "What is the secure Terraform S3 backend config with DynamoDB lock?"
+    answer: "A secure block sets bucket, key, region, encrypt = true, and a lock, with credentials from a profile, environment, or assume_role block rather than access_key and secret_key. Through Terraform 1.10 the lock was dynamodb_table pointing at a table whose partition key is the String LockID. Since Terraform 1.11 the recommended lock is use_lockfile = true with required_version >= 1.11, and the DynamoDB arguments are deprecated. For migration you can set use_lockfile = true alongside dynamodb_table, run terraform init -reconfigure, then remove dynamodb_table after every runner is upgraded."
+  - question: "Does terraform plan take the state lock?"
+    answer: "Yes. Most operations, including plan, acquire the state lock before reading or writing state. A read-only CI role that runs plan still needs GetObject, PutObject, and DeleteObject on the <key>.tflock object with native locking, or GetItem, PutItem, and DeleteItem on the lock table with DynamoDB, because plan creates and releases the lock. Plan does not need PutObject on the state file itself."
+  - question: "Why does Terraform report AccessDenied for s3:ListBucket or the state key?"
+    answer: "Check three things: the IAM policy must grant s3:ListBucket on the bucket ARN (not an object ARN), object actions must use the full object ARN such as arn:aws:s3:::bucket/network/prod/terraform.tfstate, and any s3:prefix condition must allow the exact prefix Terraform requests. With native locking, a missing s3:DeleteObject on <key>.tflock lets Terraform read state but fail when it tries to release the lock."
+  - question: "Which bucket settings should a Terraform state bucket use?"
+    answer: "Enable versioning so an overwritten or truncated state can be recovered, disable ACLs with BucketOwnerEnforced, block all public access, enable default encryption (SSE-S3 or SSE-KMS), and deny every request where aws:SecureTransport is false. Also limit who can delete object versions, because your bucket is now the source of truth for infrastructure state."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Terraform state is the only record of what Terraform manages. Storing it on a laptop breaks every team workflow: no shared locks, no history, and one lost file means re-importing every resource. On AWS, the standard answer is a versioned, encrypted, private S3 bucket plus a lock mechanism. Terraform 1.11 made the lock simpler: S3 conditional writes can hold a lock object next to the state, so the DynamoDB table that earlier guides required is now deprecated. AWS Prescriptive Guidance updated its backend chapter in October 2026 to recommend `use_lockfile = true` with `required_version = ">= 1.11"`. The [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/) writes the backend block, the bucket bootstrap script, and the IAM policy in your browser.
+
+> Create an S3 bucket with versioning, encryption, public access blocked, and a TLS-only policy, then add a `backend "s3"` block with `bucket`, `key`, `region`, `encrypt = true`, and `use_lockfile = true` on Terraform 1.11 or later. Grant the runner `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state key, and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `<key>.tflock`. The generator builds all three files locally and flags risky combinations before you apply them.
+
+<ToolCallout slug="terraform-s3-backend" />
+
+## What a secure S3 backend needs
+
+Three pieces must agree, or `terraform init` fails or silently runs without locking:
+
+1. **The bucket exists and is hardened.** Versioning, ACLs disabled, public access blocked, default encryption, and a bucket policy that denies non-TLS access.
+2. **The backend block names the state path and enables a lock.** `use_lockfile` defaults to `false`, so a block with neither `use_lockfile` nor `dynamodb_table` has no locking at all.
+3. **The runner role has scoped IAM permissions.** Bucket-level listing on the bucket ARN, object-level access on the state key and the `.tflock` object, and KMS permissions if `kms_key_id` is set.
+
+Here is the recommended backend block for 2026:
+
+```hcl
+terraform {
+  required_version = ">= 1.11"
+
+  backend "s3" {
+    bucket       = "acme-terraform-state-prod"
+    key          = "network/prod/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    kms_key_id   = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+    use_lockfile = true
+  }
+}
+```
+
+Keep credentials out of this block. Use the `profile` argument, `AWS_PROFILE` or environment credentials in CI, or an `assume_role` block when the role that runs Terraform should not hold state access directly. The `assume_role` block in Terraform 1.10 and later is the only supported way to assume a role from the S3 backend; the older `role_arn` and `assume_role_policy` arguments were removed.
+
+## Step-by-step setup
+
+### Step 1: Create and harden the bucket
+
+```bash
+aws s3api create-bucket --bucket acme-terraform-state-prod --region us-east-1
+aws s3api put-bucket-versioning \
+  --bucket acme-terraform-state-prod \
+  --versioning-configuration Status=Enabled
+aws s3api put-bucket-ownership-controls \
+  --bucket acme-terraform-state-prod \
+  --ownership-controls 'Rules=[{ObjectOwnership=BucketOwnerEnforced}]'
+aws s3api put-public-access-block \
+  --bucket acme-terraform-state-prod \
+  --public-access-block-configuration 'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+aws s3api put-bucket-encryption \
+  --bucket acme-terraform-state-prod \
+  --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+```
+
+Add a bucket policy that denies `s3:*` when `aws:SecureTransport` is `false`. In every Region except `us-east-1`, add `--create-bucket-configuration LocationConstraint=<region>` to `create-bucket`. The generator emits the complete script, including the KMS encryption configuration and the TLS-only policy, with the right partition for GovCloud or China Regions.
+
+### Step 2: Add the backend block
+
+Put the block in a version-controlled file such as `backend.tf`. `required_version = ">= 1.11"` makes the native lockfile requirement explicit, so an older Terraform binary fails with a clear version error instead of ignoring `use_lockfile`.
+
+### Step 3: Build the least-privilege IAM policy
+
+For native locking in the default workspace, the role needs these statements:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListStateBucket",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::acme-terraform-state-prod",
+      "Condition": { "StringLike": { "s3:prefix": ["network/prod/terraform.tfstate", "network/prod/terraform.tfstate.tflock"] } }
+    },
+    {
+      "Sid": "ReadWriteState",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::acme-terraform-state-prod/network/prod/terraform.tfstate"
+    },
+    {
+      "Sid": "ManageLockfile",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::acme-terraform-state-prod/network/prod/terraform.tfstate.tflock"
+    }
+  ]
+}
+```
+
+Two details matter. First, `s3:DeleteObject` is needed on the lock object because releasing a lock deletes it, but not on the state file, because Terraform never deletes state. Second, when `kms_key_id` is set, add `kms:Encrypt`, `kms:Decrypt`, and `kms:GenerateDataKey` on the key; without them, every read of encrypted state fails with an access denied error that looks like an S3 problem.
+
+### Step 4: Initialize and verify
+
+```bash
+terraform init
+terraform plan
+aws s3 ls s3://acme-terraform-state-prod/network/prod/
+```
+
+After `init`, the directory contains `.terraform/terraform.tfstate` recording the backend configuration. During `plan`, Terraform creates `network/prod/terraform.tfstate.tflock`, then deletes it when the run finishes. If the lock object stays behind after a successful run, check the runner's `s3:DeleteObject` permission on that exact object ARN.
+
+## Locking options compared
+
+| Setting | S3 native (`use_lockfile`) | DynamoDB (`dynamodb_table`) | Both (migration) |
+| --- | --- | --- | --- |
+| Minimum Terraform | 1.10 experimental, 1.11 generally available | Any 1.x S3 backend | 1.11 for the lockfile, older runners use the table |
+| Lock location | `<key>.tflock` next to state | Item with `LockID` partition key | Both are taken and released together |
+| Extra resource | None | DynamoDB table | Table during migration only |
+| Status in 2026 | Recommended by HashiCorp and AWS Prescriptive Guidance | Deprecated in Terraform 1.11, removal planned | Transitional; remove the table once every runner is upgraded |
+| IAM for the lock | Get, Put, Delete on `<key>.tflock` | GetItem, PutItem, DeleteItem, DescribeTable | Both sets of permissions |
+
+The generator defaults to S3 native locking with Terraform 1.11 and shows a medium-severity warning when you choose DynamoDB. For a full comparison, read [Terraform S3 Native State Locking (use_lockfile) vs DynamoDB in 2026](/blog/terraform-s3-native-lockfile-vs-dynamodb/).
+
+## Edge cases that break a copy-pasted configuration
+
+### 1. `kms_key_id` is silently ignored when `encrypt` is false
+
+The S3 backend only applies `kms_key_id` while `encrypt = true`. A block with `encrypt = false` and a KMS key looks encrypted in review but relies on bucket default encryption instead. The generator flags this as a high-severity `KMS_IGNORED` finding and removes `kms_key_id` from the output, so the file matches real behavior. Keep `encrypt = true` and confirm `kms:Encrypt`, `kms:Decrypt`, and `kms:GenerateDataKey` on the key. With `encrypt = true` and no `kms_key_id`, Terraform requests SSE-S3 (AES256).
+
+### 2. Non-default workspaces live under another prefix
+
+The default workspace stores state at `key`. Every other workspace stores state at `<workspace_key_prefix>/<workspace>/<key>`, and `workspace_key_prefix` defaults to `env:` when omitted. That means Terraform writes `env:/staging/network/prod/terraform.tfstate` for a `staging` workspace. If your IAM policy or `s3:prefix` condition only allows the bare key, `terraform workspace select staging` followed by `plan` returns AccessDenied. Set `workspace_key_prefix` explicitly and grant object access on `<bucket>/<prefix>/*`.
+
+### 3. The bucket Region and the key path disagree with the Region of your stack
+
+`region` in the backend block is the bucket's Region, not the Region of the resources the stack manages. A bucket created in `eu-central-1` with `region = "us-east-1"` fails with a `PermanentRedirect` or `AuthorizationHeaderMalformed` error during init. The tool also checks that a KMS key ARN and a role ARN are in the same partition as the bucket Region, such as `aws-us-gov` for `us-gov-west-1`, because a cross-partition ARN cannot be used.
+
+## Migrating from DynamoDB locking
+
+If your backend already uses `dynamodb_table`, the safe path is dual locking. Add `use_lockfile = true` while keeping `dynamodb_table`, raise `required_version` to `>= 1.11`, and run `terraform init -reconfigure`. Terraform then acquires both locks during each run. Once every local machine and CI runner uses Terraform 1.11 or later, remove `dynamodb_table` from the block and delete the table. During the transition, the IAM policy needs both the `.tflock` object permissions and the DynamoDB actions.
+
+If your state is still local, follow [Migrate Local terraform.tfstate to S3 Without Losing Resources](/blog/migrate-local-terraform-state-to-s3/) before you change the locking configuration.
+
+## Validate the configuration in your browser
+
+Paste the bucket name, key, and Region into the [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/). It validates S3 bucket naming rules and key paths, checks the locking mode, emits the HCL block, bootstrap script, and IAM policy, and reports warnings such as disabled encryption, a KMS Region mismatch, or a reserved bucket suffix. Share links keep your inputs in the URL hash only, so nothing is uploaded. When you need to audit provider locks separately, check them with the [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/), and format the generated IAM JSON with the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### What is the secure Terraform S3 backend config with DynamoDB lock?
+
+Set `bucket`, `key`, `region`, and `encrypt = true`, plus `dynamodb_table` for the table whose partition key is the String `LockID`, and keep credentials out of the block. Since Terraform 1.11 the recommended lock is `use_lockfile = true` with `required_version = ">= 1.11"`, and the DynamoDB arguments are deprecated. To migrate, set both lock settings, run `terraform init -reconfigure`, then remove `dynamodb_table` after all runners are upgraded.
+
+### Does terraform plan take the state lock?
+
+Yes. Plan acquires the lock before reading state. A plan-only CI role with native locking still needs `GetObject`, `PutObject`, and `DeleteObject` on `<key>.tflock`, or `GetItem`, `PutItem`, and `DeleteItem` on the DynamoDB table. It does not need `PutObject` on the state file.
+
+### Why does Terraform report AccessDenied for s3:ListBucket or the state key?
+
+The policy likely uses the wrong resource shape. `s3:ListBucket` belongs on the bucket ARN, object actions belong on `arn:aws:s3:::bucket/key`, and with native locking a missing `s3:DeleteObject` on `<key>.tflock` lets Terraform read state but fail when releasing the lock.
+
+### Which bucket settings should a Terraform state bucket use?
+
+Enable versioning, disable ACLs with `BucketOwnerEnforced`, block all public access, enable default encryption, deny requests where `aws:SecureTransport` is false, and restrict who can delete object versions so state history survives mistakes.
