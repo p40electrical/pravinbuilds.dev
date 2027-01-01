@@ -1,0 +1,154 @@
+---
+title: "Understanding Tailwind's Default Spacing and Breakpoint Scale in Plain CSS"
+description: "Complete Tailwind spacing scale in rem and px, plus breakpoints, font sizes, radii, and leading values with plain CSS equivalents."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["tailwind-to-css", "web-install-snippet-gen"]
+tags: ["tailwind", "css", "cheat-sheet", "spacing"]
+howToSteps:
+  - "Pick the spacing step from the lookup table; multiply the Tailwind number by 0.25rem to get the rem value."
+  - "Convert rem to px by multiplying by 16 for a default root font size, or switch the converter's unit setting to px."
+  - "Check the breakpoint table before writing media queries: sm is 640px, not 600px, and each step is a min-width query."
+  - "Use the font size table to keep the paired line-height, since text-sm sets both font-size and line-height in Tailwind."
+  - "Keep custom values as CSS custom properties when a step is not in the default scale."
+faqs:
+  - question: "What is the Tailwind spacing scale in px and rem?"
+    answer: "Tailwind's default spacing unit is 0.25rem, which is 4px at a 16px root font size. The class number multiplies that unit: p-1 is 0.25rem (4px), p-4 is 1rem (16px), p-6 is 1.5rem (24px), and p-96 is 24rem (384px). The scale is the same for padding, margin, gap, width, height, and inset utilities."
+  - question: "What breakpoints does Tailwind use by default?"
+    answer: "The default screens are sm at 640px, md at 768px, lg at 1024px, xl at 1280px, and 2xl at 1536px. They are written as min-width media queries, so md:grid-cols-2 applies at 768px and wider. Tailwind uses px in media queries, which means a user who changes the browser default font size still crosses the same device width thresholds."
+  - question: "Why does text-sm output both font-size and line-height?"
+    answer: "Tailwind pairs every font size with a line-height so text stays readable by default. text-sm is font-size 0.875rem (14px) with line-height 1.25rem (20px); text-base is 1rem with 1.5rem; text-2xl is 1.5rem with 2rem. If you add a leading-* utility as well, the later line-height declaration replaces the paired one."
+  - question: "Why does the px toggle not change w-[320px] or text-[13px]?"
+    answer: "The rem/px switch converts values from Tailwind's theme scale (spacing, font sizes, radii, max-widths). Arbitrary values are strings you typed with their own unit, so text-[13px] is already in pixels and w-[20rem] stays in rem. Keeping arbitrary values literal avoids surprising rounding when a designer chose an exact pixel value."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Tailwind's spacing and breakpoint scales are small and predictable, but migrations stall when someone guesses that `md` is 600px or that `p-4` is 4px. This reference lists the default values in rem and px, with the plain CSS each class produces.
+
+> Tailwind's default spacing unit is 0.25rem (4px at a 16px root), so any spacing class number multiplies by 0.25rem: p-4 is 1rem and p-6 is 1.5rem. Default breakpoints are sm 640px, md 768px, lg 1024px, xl 1280px, and 2xl 1536px as min-width media queries. The Tailwind to CSS converter uses exactly these values and can output either rem or px inside your browser tab.
+
+<ToolCallout slug="tailwind-to-css" />
+
+## Complete spacing scale lookup
+
+Every spacing utility (`p-*`, `m-*`, `gap-*`, `w-*`, `h-*`, `top-*`, and so on) shares this table. Values assume a 16px root font size.
+
+| Tailwind step | rem | px | Plain CSS example |
+| --- | --- | --- | --- |
+| `0` | 0 | 0px | `padding: 0;` |
+| `px` | 1px | 1px | `padding: 1px;` |
+| `0.5` | 0.125rem | 2px | `padding: 0.125rem;` |
+| `1` | 0.25rem | 4px | `padding: 0.25rem;` |
+| `1.5` | 0.375rem | 6px | `padding: 0.375rem;` |
+| `2` | 0.5rem | 8px | `padding: 0.5rem;` |
+| `2.5` | 0.625rem | 10px | `padding: 0.625rem;` |
+| `3` | 0.75rem | 12px | `padding: 0.75rem;` |
+| `3.5` | 0.875rem | 14px | `padding: 0.875rem;` |
+| `4` | 1rem | 16px | `padding: 1rem;` |
+| `5` | 1.25rem | 20px | `padding: 1.25rem;` |
+| `6` | 1.5rem | 24px | `padding: 1.5rem;` |
+| `7` | 1.75rem | 28px | `padding: 1.75rem;` |
+| `8` | 2rem | 32px | `padding: 2rem;` |
+| `9` | 2.25rem | 36px | `padding: 2.25rem;` |
+| `10` | 2.5rem | 40px | `padding: 2.5rem;` |
+| `11` | 2.75rem | 44px | `padding: 2.75rem;` |
+| `12` | 3rem | 48px | `padding: 3rem;` |
+| `14` | 3.5rem | 56px | `padding: 3.5rem;` |
+| `16` | 4rem | 64px | `padding: 4rem;` |
+| `20` | 5rem | 80px | `padding: 5rem;` |
+| `24` | 6rem | 96px | `padding: 6rem;` |
+| `28` | 7rem | 112px | `padding: 7rem;` |
+| `32` | 8rem | 128px | `padding: 8rem;` |
+| `36` | 9rem | 144px | `padding: 9rem;` |
+| `40` | 10rem | 160px | `padding: 10rem;` |
+| `44` | 11rem | 176px | `padding: 11rem;` |
+| `48` | 12rem | 192px | `padding: 12rem;` |
+| `52` | 13rem | 208px | `padding: 13rem;` |
+| `56` | 14rem | 224px | `padding: 14rem;` |
+| `60` | 15rem | 240px | `padding: 15rem;` |
+| `64` | 16rem | 256px | `padding: 16rem;` |
+| `72` | 18rem | 288px | `padding: 18rem;` |
+| `80` | 20rem | 320px | `padding: 20rem;` |
+| `96` | 24rem | 384px | `padding: 24rem;` |
+
+Negative margins use the same values with a minus sign: `-mt-2` is `margin-top: -0.5rem`, and `-mx-4` is `margin-left: -1rem; margin-right: -1rem`. `mx-auto` is not on the scale; it maps to `margin-left: auto; margin-right: auto`.
+
+## Breakpoints
+
+| Prefix | Min width | Media query | Typical use |
+| --- | --- | --- | --- |
+| `sm:` | 640px | `@media (min-width: 640px)` | Large phones, small tablets |
+| `md:` | 768px | `@media (min-width: 768px)` | Tablets and small laptops |
+| `lg:` | 1024px | `@media (min-width: 1024px)` | Laptops |
+| `xl:` | 1280px | `@media (min-width: 1280px)` | Desktop monitors |
+| `2xl:` | 1536px | `@media (min-width: 1536px)` | Wide desktop monitors |
+
+Breakpoints are min-width only and apply at the stated width and above. A class without a prefix is the mobile-first base. A stacked variant such as `md:hover:bg-slate-100` becomes a `:hover` selector inside `@media (min-width: 768px)`.
+
+## Font sizes and paired line-heights
+
+| Class | font-size (rem) | font-size (px) | line-height (rem) | line-height (px) |
+| --- | --- | --- | --- | --- |
+| `text-xs` | 0.75rem | 12px | 1rem | 16px |
+| `text-sm` | 0.875rem | 14px | 1.25rem | 20px |
+| `text-base` | 1rem | 16px | 1.5rem | 24px |
+| `text-lg` | 1.125rem | 18px | 1.75rem | 28px |
+| `text-xl` | 1.25rem | 20px | 1.75rem | 28px |
+| `text-2xl` | 1.5rem | 24px | 2rem | 32px |
+| `text-3xl` | 1.875rem | 30px | 2.25rem | 36px |
+| `text-4xl` | 2.25rem | 36px | 2.5rem | 40px |
+| `text-5xl` | 3rem | 48px | 1 | 1 |
+| `text-6xl` | 3.75rem | 60px | 1 | 1 |
+| `text-7xl` | 4.5rem | 72px | 1 | 1 |
+| `text-8xl` | 6rem | 96px | 1 | 1 |
+| `text-9xl` | 8rem | 128px | 1 | 1 |
+
+`leading-none` through `leading-loose` map to unitless ratios `1`, `1.25`, `1.375`, `1.5`, `1.625`, and `2`. `tracking-tight` is `-0.025em`, `tracking-normal` is `0em`, and `tracking-wide` is `0.025em`.
+
+## Radii, borders, and shadows
+
+| Class | CSS |
+| --- | --- |
+| `rounded-none` / `rounded-sm` | `border-radius: 0` / `0.125rem` |
+| `rounded` / `rounded-md` / `rounded-lg` | `border-radius: 0.25rem` / `0.375rem` / `0.5rem` |
+| `rounded-xl` / `rounded-2xl` / `rounded-3xl` | `border-radius: 0.75rem` / `1rem` / `1.5rem` |
+| `rounded-full` | `border-radius: 9999px` |
+| `border` / `border-2` / `border-4` / `border-8` | `border-width: 1px` / `2px` / `4px` / `8px` |
+| `shadow-sm` | `box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05)` |
+| `shadow-md` | `box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)` |
+| `shadow` | `box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)` |
+
+## Three edge cases when copying these values
+
+### 1. A changed root font size scales rem, not px
+
+If your site sets `html { font-size: 62.5%; }`, then `1rem` is 10px and `p-4` becomes 10px instead of 16px. Tailwind's scale assumes the 16px browser default. Choose the converter's px output when you need fixed pixels regardless of root size, or leave rem when you want the layout to respect the user's font size preference. The converter writes px as `rem × 16`, not as a guess based on your root.
+
+### 2. Breakpoints in px do not move with the root font size
+
+Because the default screens are defined in px, increasing the browser font size does not move the breakpoint. A user with larger text still gets the `md` layout at 768px, while the rem-based spacing around it grows. That can cause overflow in a fixed-height header; test one 200% zoom pass on any component you migrate.
+
+### 3. Fractional widths are not on the spacing scale
+
+`w-1/2` is `width: 50%`, `w-1/3` is `33.33333%`, and `w-2/3` is `66.66667%`. `w-full` is `100%`, `w-screen` is `100vw`, and `w-fit` is `fit-content`. These are not multiples of 0.25rem, so the rem/px switch leaves them as percentages; the converter handles fractions before it looks at the spacing scale.
+
+## Frequently asked questions
+
+### What is the Tailwind spacing scale in px and rem?
+
+The class number multiplies 0.25rem, which is 4px at the default 16px root font size. `p-1` is 0.25rem (4px), `p-4` is 1rem (16px), `p-10` is 2.5rem (40px), and `p-96` is 24rem (384px). The same table drives margin, gap, width, height, and inset utilities.
+
+### What breakpoints does Tailwind use by default?
+
+`sm` 640px, `md` 768px, `lg` 1024px, `xl` 1280px, and `2xl` 1536px. They are written as `min-width` media queries, so each prefix applies at that width and above. Stacked classes such as `md:flex` and `lg:grid` simply add separate media blocks.
+
+### Why does `text-sm` output both `font-size` and `line-height`?
+
+Tailwind pairs each font size with a line-height to keep default text readable. `text-sm` sets `font-size: 0.875rem` and `line-height: 1.25rem`. If you also add `leading-relaxed`, the later `line-height: 1.625` replaces the paired value in the same rule.
+
+### Why does the px toggle not change `w-[320px]` or `text-[13px]`?
+
+The toggle converts theme scale values only. Arbitrary values are literal strings kept exactly as you typed them, including their unit and type hints. That keeps an exact design value such as `13px` or `20rem` from being rounded or converted twice.
+
+To convert a real class list or markup snippet with these values, open the [Tailwind to CSS converter](/tools/tailwind-to-css/) or read the [component extraction guide](/blog/convert-tailwind-classes-to-vanilla-css/).

@@ -1,0 +1,146 @@
+---
+title: "How to Extract Reusable Vanilla CSS Components from Prototyped Tailwind Code"
+description: "Learn how to convert Tailwind classes to vanilla CSS and extract reusable components by mapping spacing, flex, color, and variant tokens."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["tailwind-to-css", "web-install-snippet-gen"]
+tags: ["tailwind", "css", "refactoring", "components"]
+howToSteps:
+  - "Paste the prototype markup into the converter in HTML / JSX mode, or paste one class list in Class list mode."
+  - "Name each component with data-component so the generated selectors are readable, for example data-component=\"plan-card\" becomes .plan-card."
+  - "Run the conversion and read the Unsupported classes panel first; replace space-y, ring, and animate utilities by hand."
+  - "Copy the generated CSS into your stylesheet, then choose between rem and px output for the project's spacing convention."
+  - "Delete the Tailwind class attributes from the markup and keep the generated class names on each element."
+faqs:
+  - question: "How do I convert Tailwind classes to vanilla CSS by hand?"
+    answer: "Split the class list into variants and utilities. Each utility maps to one or more declarations: p-4 becomes padding: 1rem because Tailwind's spacing unit is 0.25rem, flex becomes display: flex, and bg-slate-900 becomes background-color: #0f172a. Variants become selectors or media queries: hover:bg-slate-800 becomes .card:hover, and md:grid-cols-2 becomes a @media (min-width: 768px) block."
+  - question: "What is the fastest way to extract components from a Tailwind prototype?"
+    answer: "Use the converter in HTML / JSX mode. It scans every element that has a class or className attribute, builds one rule set per element, names selectors from data-component when present, and falls back to the tag name with a numeric suffix for repeats. That gives you a complete stylesheet for the screen in one paste instead of copying declarations element by element."
+  - question: "Why does the generated CSS drop space-y-4 or ring-2?"
+    answer: "Space utilities apply margins to every sibling except the first, so they need a child combinator rule such as .stack > * + * { margin-top: 1rem }. Ring utilities depend on Tailwind's --tw-ring custom properties and box-shadow stack. The converter reports both classes with a line and column instead of guessing a selector, so you can replace them with gap on a flex container or a box-shadow declaration."
+  - question: "Does the converter read my tailwind.config.js or Tailwind v4 theme?"
+    answer: "No. Custom colors, spacing names, and screens from a project config are not loaded. The tool maps the default Tailwind v3 scale and writes the classic v3 hex palette; Tailwind v4 uses oklch values for the same steps. For a custom token, write an arbitrary value such as bg-[#0f766e] or replace the generated declaration with your CSS variable."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Tailwind prototypes move fast, but a component that lives in a marketing site or a small bundle often needs to work without the Tailwind build. Extracting plain CSS is a translation job: each class is a declaration, each variant is a selector, and each breakpoint is a media query. The steps below show how to convert Tailwind classes to vanilla CSS and group the result into reusable component rules.
+
+> Converting Tailwind classes to vanilla CSS means resolving each utility into its declarations, then moving variant prefixes into selectors or media queries: spacing follows a 0.25rem unit, flex and grid utilities map to display and alignment properties, and the default palette maps to fixed colors. The Tailwind to CSS converter on this site performs the mapping inside your browser tab, so prototype markup is not uploaded.
+
+<ToolCallout slug="tailwind-to-css" />
+
+## Map the tokens before you edit any markup
+
+Most Tailwind classes are a short name for one CSS declaration. Learn the four token families first, and the rest of the conversion is mechanical.
+
+### Spacing: one unit is 0.25rem
+
+Tailwind's default spacing scale multiplies the class number by `0.25rem` (`4px` at a 16px root). So `p-4` is `padding: 1rem`, `gap-6` is `gap: 1.5rem`, and `mt-0.5` is `margin-top: 0.125rem`. Negative classes flip the sign: `-mt-2` becomes `margin-top: -0.5rem`.
+
+```css
+/* flex items-center gap-4 rounded-lg px-6 py-4 */
+.card {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  border-radius: 0.5rem;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+}
+```
+
+### Flex and grid: layout properties
+
+| Tailwind class | Vanilla CSS |
+| --- | --- |
+| `flex` / `inline-flex` / `grid` | `display: flex` / `inline-flex` / `grid` |
+| `flex-col` | `flex-direction: column` |
+| `flex-1` | `flex: 1 1 0%` |
+| `items-center` | `align-items: center` |
+| `justify-between` | `justify-content: space-between` |
+| `grid-cols-3` | `grid-template-columns: repeat(3, minmax(0, 1fr))` |
+| `col-span-2` | `grid-column: span 2 / span 2` |
+
+### Color: palette step plus optional opacity
+
+`bg-slate-900` is `background-color: #0f172a`. An opacity modifier switches to the modern `rgb()` syntax: `bg-slate-900/80` becomes `rgb(15 23 42 / 0.8)`. Text colors use the `color` property, and border colors use `border-color`; `border` by itself only sets `border-width: 1px`.
+
+### Variants: selectors and media queries
+
+- `hover:bg-slate-800` becomes `.card:hover { background-color: #1e293b; }`.
+- `md:grid-cols-2` becomes `@media (min-width: 768px) { .card { grid-template-columns: repeat(2, minmax(0, 1fr)); } }`.
+- `dark:bg-slate-900` becomes `.dark .card { background-color: #0f172a; }` when dark mode is class-based.
+- `group-hover:underline` becomes `.group:hover .child { text-decoration-line: underline; }`.
+
+## Extract a component from a prototype
+
+1. **Mark the components you want to keep.** Add `data-component="plan-card"` to the root element of each repeated block. The converter turns that into `.plan-card`, and a second copy becomes `.plan-card-2`.
+2. **Paste the whole screen in HTML / JSX mode.** Both `class` and `className` attributes are read. Elements inside `<script>` and `<style>` tags and HTML comments are skipped, so sample strings in scripts do not create fake rules.
+3. **Read the Unsupported classes panel.** Each entry names the class and its line and column. Replace `space-y-*` with `gap` on a flex column, `ring-2` with `box-shadow` or `outline`, and `divide-y` with a `> * + *` rule.
+4. **Pick the unit your codebase uses.** The rem/px switch changes theme scale values only. `p-4` becomes `1rem` or `16px`, while an arbitrary `w-[320px]` stays `320px`.
+5. **Move the CSS into a stylesheet and remove the utility classes.** Keep only the generated class names, or rename them to match your design system.
+
+A card that started as `flex flex-col rounded-xl border border-slate-200 bg-white p-6 shadow-sm hover:border-teal-600` becomes one rule and one hover rule:
+
+```css
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 0.75rem;
+  border-width: 1px;
+  border-color: #e2e8f0;
+  background-color: #ffffff;
+  padding: 1.5rem;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+}
+
+.plan-card:hover {
+  border-color: #0d9488;
+}
+```
+
+## Three edge cases that break naive conversions
+
+### 1. Utility order is not CSS order
+
+Tailwind generates utilities in a fixed stylesheet order, so `border-2` wins over `sr-only`'s `border-width: 0` regardless of where they sit in the class attribute. The converter keeps your input order and lets a later declaration for the same property replace an earlier one. When two classes set the same property, split them into separate rules or keep only the one you want.
+
+### 2. Arbitrary values with spaces
+
+Tailwind writes spaces inside arbitrary values as underscores: `grid-cols-[1fr_2fr]` means `1fr 2fr`, not a single token. The converter decodes underscores to spaces, and `\[` escapes a literal underscore. Values keep the unit you typed, so `text-[13px]` stays `13px` even when the output unit is rem.
+
+### 3. Transform utilities combine differently
+
+Tailwind v3 composes `translate-x-4` and `scale-110` through `--tw-translate-x` and a shared `transform` function. The converter emits the modern individual transform properties instead: `translate: 1rem 0` and `scale: 1.1`. That avoids a translation matrix, and it means a browser that supports individual transforms applies both properties without a `transform` class. If you target an older browser, merge them into one `transform: translate(...) scale(...)` declaration.
+
+## Converter vs. manual and runtime options
+
+| Approach | Effort per screen | Handles variants | Catches unmapped classes | Input stays local |
+| --- | --- | --- | --- | --- |
+| Tailwind to CSS converter | One paste | Yes: hover, focus, dark, sm–2xl | Yes, with line and column | Yes, runs in the tab |
+| Manual copy from DevTools | Several minutes per element | Only what you notice | No | Yes, but slow |
+| Keeping Tailwind at runtime | None | Yes | Not applicable | Not applicable |
+| Server-backed converter sites | One paste | Varies | Rarely | No, markup is uploaded |
+
+## Frequently asked questions
+
+### How do I convert Tailwind classes to vanilla CSS by hand?
+
+Split the class list into variant prefixes and utilities. Resolve each utility to declarations using the 0.25rem spacing unit, the default palette, and the property table above. Move variants to `:hover`, `:focus`, `.dark`, or `@media (min-width: ...)` wrappers, then merge declarations that share a selector.
+
+### What is the fastest way to extract components from a Tailwind prototype?
+
+Paste the screen into HTML / JSX mode and add `data-component` to repeated blocks first. The converter builds a rule set per element and reports unsupported classes with their exact position, so one pass gives you the stylesheet and the short list of classes that need a hand-written rule.
+
+### Why does the generated CSS drop `space-y-4` or `ring-2`?
+
+`space-y-4` needs a sibling combinator such as `.stack > * + * { margin-top: 1rem }`, and `ring-2` relies on Tailwind's `--tw-ring` shadow variables. Neither is a single declaration block, so the converter lists them as unsupported instead of emitting CSS that changes the wrong elements.
+
+### Does the converter read my `tailwind.config.js` or Tailwind v4 theme?
+
+No. It uses the default Tailwind v3 scale and the v3 hex palette; v4 uses oklch values for the same steps. Use arbitrary values such as `bg-[#0f766e]` for custom tokens, or swap the generated hex value for a `var(--color-brand)` reference in your stylesheet.
+
+If you want the exact lookup values, the [Tailwind spacing and breakpoint cheat sheet](/blog/tailwind-spacing-and-breakpoint-scale-cheat-sheet/) lists every default step in rem and px.

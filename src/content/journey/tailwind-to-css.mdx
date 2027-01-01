@@ -1,0 +1,32 @@
+---
+title: "Tailwind to Vanilla CSS Converter"
+description: "Build log: a local Tailwind-to-vanilla-CSS converter with HTML extraction, responsive variants, rem/px output, and line-accurate warnings."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["tailwind-to-css", "web-install-snippet-gen", "i18n-concat-linter"]
+---
+
+The Tailwind Classes to Vanilla CSS Converter is live: [Tailwind Classes to Vanilla CSS Converter](/tools/tailwind-to-css/).
+
+Developers leaving Tailwind for plain CSS face the same first step: turn a prototype's utility classes into readable rules without losing hover states or breakpoints. This tool accepts either a single class list or a full HTML / JSX snippet and writes vanilla CSS that keeps the structure of the original screen.
+
+## What shipped
+
+- **Two input modes.** Class list mode converts one element's classes into a rule set for a selector you choose. HTML / JSX mode scans `class` and `className` attributes, builds one rule set per element, names selectors from `data-component` or the tag name, and numbers duplicates (`.plan-card`, `.plan-card-2`).
+- **Variants and breakpoints.** `hover`, `focus`, `focus-visible`, `active`, `disabled`, `first`, `last`, `odd`, and `even` become pseudo-class selectors. `dark` becomes a `.dark` ancestor selector, `group-hover` becomes `.group:hover`, and `sm` through `2xl` become `@media (min-width: ...)` blocks, including stacked classes such as `md:hover`.
+- **Theme scale in rem or px.** Spacing uses 0.25rem per unit, the default palette maps to the v3 hex values with `/opacity` support, and the unit toggle converts theme values between rem and px while leaving arbitrary values like `w-[320px]` alone. Arbitrary values decode underscores to spaces and respect type hints such as `text-[color:var(--brand)]`.
+- **Line-accurate unsupported reports.** Classes that need sibling selectors, pseudo-elements, keyframes, or Tailwind's custom-property pipeline (`space-y-*`, `divide-*`, `ring-*`, `animate-*`, `peer-*`, `before:`/`after:`) are listed with their exact line and column instead of being silently dropped.
+- **Transform utilities without a matrix.** `translate-x-*`, `scale-*`, and `rotate-*` emit individual CSS transform properties with `--tw-*` fallbacks, so two translate axes combine cleanly.
+- **Sharing, chaining, and MCP.** The input and options are shareable through a compressed URL hash, and the same pure `logic.ts` backs a `remote-and-stdio` MCP adapter (`tailwind_to_css`) capped at 64 KB.
+
+## One technical lesson: skip script and style text before scanning tags
+
+The first HTML scanner looked for `<tagname ... class="...">` patterns across the whole input. A test fixture with a code sample inside `<script>` broke it immediately: the script contained a string like `'<div class="p-8">'`, and the converter turned that string into a `.div` rule for a component that did not exist on the page.
+
+Fixing the regex would not be enough, because JSX expressions can contain `>` characters inside arrow functions and strings. The scanner now walks the markup once, tracks quotes and brace depth while reading attributes, skips comments and tags like `<!doctype>`, and after a `<script>` or `<style>` start tag jumps straight to its closing tag. A second test keeps a commented-out `<div class="bg-red-500">` and a script string in the same fixture and asserts that neither creates a rule.
+
+The same scanner also reports unterminated attribute quotes with the line and column of the opening quote, so malformed pasted markup fails with a location instead of producing partial CSS.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest unit tests for the converter and its MCP adapter, the full Vitest suite, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop width and `375px` mobile width. The conversion logic is covered for class lists, HTML/JSX extraction, arbitrary values, important modifiers, color opacity, dark and group variants, rem/px switching, unsupported warnings with positions, Unicode input, and the byte cap.
