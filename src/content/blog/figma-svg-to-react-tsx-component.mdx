@@ -1,0 +1,150 @@
+---
+title: "Converting Raw Figma SVGs into Clean, Typed React TSX Icon Components"
+description: "Turn a raw Figma SVG export into a typed React TSX icon component: exact attribute rename rules, id collisions, style objects, and accessibility."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["svg-to-react-tsx", "typescript-import-attributes-mapper", "json-to-zod"]
+tags: ["react", "svg", "typescript", "tsx", "figma", "icons"]
+howToSteps:
+  - "Copy the SVG markup from Figma (Copy as SVG) or open the exported .svg file and paste it into the Raw SVG input."
+  - "Set the component name, keep TSX selected, and choose whether fills and strokes switch to currentColor."
+  - "Review the conversion notes for removed width/height, prefixed ids, and any dropped event handlers."
+  - "Copy the generated component into a .tsx file and render it with className or size props."
+faqs:
+  - question: "How do I convert a raw Figma SVG to a React TypeScript component?"
+    answer: "Paste the SVG markup into the converter, set a PascalCase component name, and copy the generated TSX. The tool renames kebab-case SVG attributes to JSX props such as strokeWidth and clipPath, turns the style string into a style object, strips width and height so the icon scales from its viewBox, and prefixes ids so several inline icons do not collide."
+  - question: "Which SVG attributes change when converting to JSX?"
+    answer: "Any kebab-case attribute becomes camelCase: stroke-width becomes strokeWidth, stroke-linecap becomes strokeLinecap, fill-rule becomes fillRule, stop-color becomes stopColor, and clip-path becomes clipPath. The reserved words class and for become className and htmlFor. Namespaced attributes become xlinkHref, xmlnsXlink, and xmlSpace. aria-* and data-* attributes keep their hyphens because React passes them through unchanged."
+  - question: "Why do Figma SVG ids break when two icons are on the same page?"
+    answer: "Figma names clip paths and masks with short ids such as clip0 or clip0_42_7, and inline SVGs share one document-wide id scope. If two icons both define clip0, url(#clip0) can point at the first icon's clipPath, so the second icon is clipped or invisible. Prefixing every id with the component name and rewriting matching url(#id) references keeps each icon isolated."
+  - question: "How does the style attribute convert in React JSX?"
+    answer: "In SVG markup style is a CSS string such as fill:#1F2937;stroke-width:1.5. In JSX it must be a JavaScript object with camelCase keys and string values, so the converter emits style={{ fill: \"#1F2937\", strokeWidth: \"1.5\" }}. Custom properties such as --brand stay quoted, and declarations that cannot be parsed are dropped and counted in the notes."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Figma exports clean geometry, but the markup is written for browsers, not for React. Attributes use kebab-case, colors are hardcoded, ids repeat across icons, and the style attribute is a CSS string. Pasting it into a `.tsx` file fails to compile or, worse, compiles and breaks when two icons share a page.
+
+> Converting a raw Figma SVG to a React TypeScript component means renaming kebab-case attributes to JSX props (stroke-width to strokeWidth, class to className), turning the style string into an object, and prefixing ids so inline icons do not collide. The [SVG to React TSX Converter](/tools/svg-to-react-tsx/) does this in your browser tab without uploading the file.
+
+<ToolCallout slug="svg-to-react-tsx" />
+
+## The complete Figma SVG to JSX attribute map
+
+React applies DOM prop naming rules to SVG attributes. Kebab-case names become camelCase, the two reserved words are renamed, and namespaces collapse into a single prop.
+
+| Raw SVG | JSX prop | Rule |
+| --- | --- | --- |
+| `stroke-width="1.5"` | `strokeWidth="1.5"` | Kebab-case becomes camelCase |
+| `stroke-linecap="round"` | `strokeLinecap="round"` | Kebab-case becomes camelCase |
+| `clip-path="url(#clip0)"` | `clipPath="url(#Icon-clip0)"` | Renamed, and the id reference is prefixed |
+| `fill-rule="evenodd"` | `fillRule="evenodd"` | Kebab-case becomes camelCase |
+| `stop-color="#fff"` | `stopColor="#fff"` | Kebab-case becomes camelCase |
+| `class="accent"` | `className="accent"` | Reserved word in JSX |
+| `for="shape"` | `htmlFor="shape"` | Reserved word in JSX |
+| `xlink:href="#dot"` | `xlinkHref="#dot"` | Namespace prefix becomes camelCase |
+| `xmlns:xlink="http://www.w3.org/1999/xlink"` | `xmlnsXlink="http://www.w3.org/1999/xlink"` | Namespace prefix becomes camelCase |
+| `data-name="Arrow"` | `data-name="Arrow"` | `data-*` and `aria-*` keep their hyphens |
+| `aria-hidden="true"` | `aria-hidden="true"` | Passed through unchanged |
+| `style="fill:#111;stroke-width:2"` | `style={{ fill: "#111", strokeWidth: "2" }}` | CSS string becomes a camelCase object |
+
+The naming rules come from the React documentation on [DOM attributes and inline styles](https://react.dev/reference/react-dom/components/common#applying-css-styles), and the attribute list itself is defined in the [MDN SVG attribute reference](https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute).
+
+## Worked example: a Figma export to a typed component
+
+Start with a real export. Figma produces an XML comment, a `<g>` with a clip-path reference, and short ids:
+
+```svg
+<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Figma export -->
+  <g clip-path="url(#clip0_42_7)">
+    <path d="M12 3L21 20H3L12 3Z" stroke="#1F2937" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path class="accent" d="M12 9V14" stroke="#2563EB" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+  <defs>
+    <clipPath id="clip0_42_7">
+      <rect width="24" height="24" fill="#FFFFFF"/>
+    </clipPath>
+  </defs>
+</svg>
+```
+
+With the component name `TriangleAlertIcon` and currentColor enabled, the converter outputs:
+
+```tsx
+import type { SVGProps } from "react";
+
+export type TriangleAlertIconProps = SVGProps<SVGSVGElement>;
+
+export function TriangleAlertIcon(props: TriangleAlertIconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" {...props}>
+      <g clipPath="url(#TriangleAlertIcon-clip0_42_7)">
+        <path d="M12 3L21 20H3L12 3Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path className="accent" d="M12 9V14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      </g>
+      <defs>
+        <clipPath id="TriangleAlertIcon-clip0_42_7">
+          <rect width="24" height="24" fill="currentColor" />
+        </clipPath>
+      </defs>
+    </svg>
+  );
+}
+
+export default TriangleAlertIcon;
+```
+
+Four things changed that a search-and-replace usually misses: `clip-path` and `stroke-width` were renamed, the CSS comment was removed, `width` and `height` were dropped while `viewBox` stayed, and both the `id` and the `url(#...)` reference were prefixed with the component name. The converted file measured 824 bytes, or 423 bytes gzipped, which is covered in the [inline SVG vs icon library bundle comparison](/blog/inline-svg-react-vs-icon-library-bundle-size/).
+
+## Three Figma edge cases that break naive conversions
+
+### 1. Duplicate ids collide across icons
+
+Every inline SVG on a page shares one `id` namespace. Figma restarts ids at `clip0` or `paint0_linear` for each export. When you render an icon in a list, a table row, or a navbar and somewhere else on the page, the second icon's `url(#paint0_linear)` resolves to the first icon's gradient. The symptom is inconsistent: the icon looks fine alone and wrong only when another component is mounted.
+
+The fix is deterministic. The converter prefixes each `id` with the component name and rewrites every matching `url(#id)`, `href="#id"`, `xlink:href="#id"`, and `aria-labelledby` token. Turning the option off is possible when you deliberately share one `<defs>` sprite across components.
+
+### 2. The style attribute is a CSS string, not an object
+
+Figma exports usually write presentation attributes, but hand-edited and optimized SVGs often carry `style="fill:#111;stroke-width:2"`. React rejects a string for `style`. Splitting on `;` looks trivial until a value contains a quoted semicolon, such as a data URI or a custom property like `--brand: 'a;b'`. The converter tracks quotes and parentheses while splitting, converts property names to camelCase or `@property`-style React names, keeps custom properties quoted (`"--brand"`), and counts declarations it had to drop.
+
+One caveat: React treats numeric `style` values as pixels only for unitless properties. The converter keeps every style value as a string so `stroke-width: 2` stays `"2"`, matching the original CSS exactly.
+
+### 3. Scripts, handlers, and entities
+
+Design tools occasionally leave `<script>` elements or `onclick` attributes in an export, and an SVG pasted from the web may include `<?xml ...?>`, a DOCTYPE, or CDATA. The converter drops `<script>` elements and `on*` attributes and lists them in the notes, skips XML declarations and doctypes, decodes entities such as `&amp;` and `&#x2192;`, and reports malformed tags with the exact line and column. Attribute values containing quotes, ampersands, or non-ASCII text are emitted as string expressions so the JSX stays valid.
+
+## Convert with this tool vs. the alternatives
+
+| Approach | Attribute renames | Id collisions | Malformed SVG errors | Accessibility | Setup |
+| --- | --- | --- | --- | --- | --- |
+| Manual edit in the editor | By hand | Easy to forget | None | Manual | Minutes per icon |
+| SVGR CLI or Vite plugin | Yes | Needs config (`prefixIds`) | Build-time only | Plugin template | Node project and config |
+| Online find-and-replace | Partial | No | None | None | None |
+| This browser converter | Full map, style objects, namespaces | Prefixed ids and references | Line and column | `aria-hidden` or `role="img"` with a `title` prop | Paste and copy |
+
+[SVGR](https://react-svgr.com/) is a strong choice for a build pipeline with dozens of icons. A browser converter fits the case where you want to inspect one component before committing it, keep the markup private, or convert an export on a machine without a Node toolchain.
+
+## Frequently asked questions
+
+### How do I convert a raw Figma SVG to a React TypeScript component?
+
+Paste the markup into the [converter](/tools/svg-to-react-tsx/), set a PascalCase component name, and copy the TSX. Attributes become JSX props, the style string becomes an object, width and height are removed so the icon scales from its `viewBox`, and ids are prefixed.
+
+### Which SVG attributes change when converting to JSX?
+
+Kebab-case attributes become camelCase (`stroke-width` to `strokeWidth`), `class` becomes `className`, `for` becomes `htmlFor`, and namespaces become `xlinkHref`, `xmlnsXlink`, and `xmlSpace`. `aria-*` and `data-*` keep their hyphens.
+
+### Why do Figma SVG ids break when two icons are on the same page?
+
+Inline SVGs share one document id scope. Two exports that both define `clip0` make `url(#clip0)` ambiguous, so one icon uses the other's clipPath or gradient. Prefixing ids with the component name prevents the clash.
+
+### How does the style attribute convert in React JSX?
+
+`style="fill:#111;stroke-width:2"` becomes `style={{ fill: "#111", strokeWidth: "2" }}`. Values stay strings, custom properties stay quoted, and declarations that cannot be parsed are reported instead of silently mangled.
+
+## Sources
+
+- [React: Common components, applying CSS styles](https://react.dev/reference/react-dom/components/common#applying-css-styles)
+- [MDN: SVG attribute reference](https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute)
+- [SVGR: Transforming SVG into React components](https://react-svgr.com/)

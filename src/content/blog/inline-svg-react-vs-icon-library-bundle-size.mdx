@@ -1,0 +1,122 @@
+---
+title: "Inline SVG Components vs Icon Libraries: Bundle Size Impact in Vite"
+description: "Compare inline TSX icon components with tree-shaken lucide-react in Vite: measured module sizes, when a library wins, and how to keep a small bundle."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["svg-to-react-tsx", "web-install-snippet-gen", "typescript-import-attributes-mapper"]
+tags: ["react", "svg", "vite", "bundle-size", "tree-shaking", "lucide"]
+howToSteps:
+  - "Convert each custom icon to a TSX component with the SVG to React TSX Converter and place it in your project's icons folder."
+  - "Import only the named icons you use, either from your own file or from a library such as lucide-react, so tree-shaking can drop the rest."
+  - "Run a production build with pnpm build and inspect the chunk sizes Vite prints for the route that renders the icons."
+  - "Measure one icon at a time with a temporary import, or add a visualizer plugin, before choosing between inline components and a library for the whole set."
+faqs:
+  - question: "Is an inline SVG component smaller than a lucide-react icon?"
+    answer: "For a single custom icon, usually yes. A converted Figma icon measured 824 bytes of TSX source and 423 bytes gzipped. A lucide-react icon module measured 344 bytes gzipped plus a shared createLucideIcon helper of about 365 bytes gzipped that the first icon pulls in. With ten or more standard icons, the library's shared helper and consistent geometry often win on maintenance even though each icon file is small."
+  - question: "Does lucide-react tree-shake in Vite?"
+    answer: "Yes, when you use named imports and a production build. lucide-react ships one ESM module per icon with sideEffects disabled, so Vite and Rollup drop icons you never import. That guarantee disappears if you import all icons with a namespace, build a dynamic map of every icon, or index into an object exported from the package root."
+  - question: "Why is my Vite bundle large after importing one icon from an icon library?"
+    answer: "A development build pre-bundles the whole library with esbuild, so the dev server loads every icon and looks large in the network panel. Check the production build output instead. A barrel import such as import { Bell } from \"lucide-react\" tree-shakes in the production build; a namespace import or a record that references many icons does not."
+  - question: "How do I measure the real cost of an SVG icon in Vite?"
+    answer: "Import one icon in a route, run the production build, and read the compressed size of the emitted chunk from Vite's build output or build.reportCompressedSize. Keep the same source icon size and options between runs. A single icon in an otherwise small app is typically inlined into the route chunk, so compare gzip totals rather than the raw bytes of the .tsx file."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Icon decisions get made on vibes: a library feels heavier than hand-written components, and a custom component feels lighter than adding a dependency. In a Vite + React project the answer is measurable. Each icon is either a TSX component that contains its own path data, or an imported module that pulls in a shared factory and default attributes.
+
+> An inline TSX icon component costs the bytes of its own SVG markup and nothing else: a converted 24px Figma icon measured 824 bytes of source, about 423 bytes gzipped. A tree-shaken lucide-react icon costs its own small module plus the shared createLucideIcon factory. Choose inline components for custom brand marks and a library for broad, consistent icon sets.
+
+<ToolCallout slug="svg-to-react-tsx" />
+
+## Measured module sizes
+
+The numbers below come from the same machine and the same compression call. The inline component is the [SVG to React TSX Converter](/tools/svg-to-react-tsx/) output for a Figma-exported warning triangle with two paths, a clipPath, and currentColor enabled. The library numbers are unminified ESM files from `lucide-react` in `node_modules`, compressed with Node's `zlib.gzipSync` at the default level. They are a fair comparison of what each approach adds to the module graph, not a full minified Vite chunk.
+
+| Module | Raw bytes | Gzip bytes | When it is bundled |
+| --- | --- | --- | --- |
+| Generated `TriangleAlertIcon.tsx` | 824 | 423 | Always, once, when the icon is rendered |
+| `lucide-react/dist/esm/icons/bell.mjs` | 530 | 344 | Once per imported icon |
+| `lucide-react/dist/esm/createLucideIcon.mjs` | 788 | 365 | Once, shared by every lucide icon |
+| `lucide-react/dist/esm/Icon.mjs` | 2040 | 781 | Once, shared base component |
+
+Read the table as a marginal cost. The first custom icon costs about 423 bytes gzipped. The first lucide-react icon costs roughly 344 + 365 = 709 bytes gzipped because the factory ships with it; each additional lucide icon then costs about 344 bytes. A converted icon of similar simplicity costs roughly 400 bytes each with no shared runtime. The crossover is not dramatic for small sets, so the choice should follow the real deciding factors: custom artwork versus a standard set, and who owns the SVG source.
+
+Minification shrinks JSX markup and whitespace, so a production build will be smaller than these source numbers. The relative shape stays the same: one inline component carries only its own geometry, while a library carries a shared helper plus one small module per icon.
+
+## Three cases where tree-shaking fails
+
+### 1. Namespace imports and dynamic icon maps
+
+Tree-shaking needs static, analyzable named imports. This works:
+
+```tsx
+import { Bell, TriangleAlert } from "lucide-react";
+
+export function Toolbar() {
+  return (
+    <div className="flex gap-2">
+      <Bell aria-hidden="true" />
+      <TriangleAlert aria-hidden="true" />
+    </div>
+  );
+}
+```
+
+These defeat it:
+
+```tsx
+import * as icons from "lucide-react"; // every icon in the package is reachable
+const map = { bell: icons.Bell, alert: icons.TriangleAlert }; // dynamic lookup
+```
+
+A dynamic icon map that covers every icon in the library forces Rollup to keep them all, including their path data. If you need icons chosen from data, such as a CMS field, import the specific icons into an explicit record, or keep the custom set as individual TSX files converted from your own SVGs.
+
+### 2. Duplicate SVG ids across inline components
+
+Bundle size is not the only cost of inlining. Every icon that keeps Figma's short ids exports `clip0`, `clip0_42_7`, or `paint0_linear` into the same document. Two icons on one page then resolve `url(#clip0)` to whichever element came first. The converter prefixes ids with the component name and rewrites `url(#id)` references, which removes the collision without a runtime cost. The [Figma SVG to TSX guide](/blog/figma-svg-to-react-tsx-component/) shows the before and after markup.
+
+### 3. Development pre-bundling looks huge
+
+Vite pre-bundles dependencies in development with esbuild so the dev server can serve them quickly. A deep import or barrel import from a large icon library can pre-bundle the entire package in `node_modules/.vite`, which makes the network panel look alarming. That is not the shipped bundle. Run the production build and read the chunk sizes there, or enable `build.reportCompressedSize` to see gzip sizes in the build output. The [Vite build documentation](https://vite.dev/guide/build) covers the production output and chunk reporting.
+
+## Inline components, icon library, or icon font
+
+| Approach | Cost per icon | Shared cost | Custom artwork | Tree-shaking risk |
+| --- | --- | --- | --- | --- |
+| Inline TSX from your SVG | About the size of the icon | None | Any SVG | None, it is your code |
+| Tree-shaken lucide-react | About 344 bytes gzipped measured | One factory module | Only library icons | Namespace or dynamic imports |
+| Icon font | One font file | Whole glyph set | Custom build step | Not applicable |
+| Remote sprite or CDN | Zero in the bundle | Network request | Any SVG | Fails offline and with strict CSP |
+
+The [lucide-react guide](https://lucide.dev/guide/packages/lucide-react) documents named imports as the supported tree-shaking path. For a product that needs fifty standard UI icons plus five brand marks, a library for the standard set and converted inline components for the brand marks is a common, defensible split.
+
+## Measure it in your own project
+
+1. Convert the custom icon with the [SVG to React TSX Converter](/tools/svg-to-react-tsx/) and save the TSX file under `src/icons/`.
+2. Import only the icons a route renders, using named imports for library icons.
+3. Run `pnpm build` and read Vite's route chunk sizes, or add a bundle visualizer to see which module contributes what.
+4. Compare the gzip totals with and without the icon import, keeping the icon size and options identical.
+
+## Frequently asked questions
+
+### Is an inline SVG component smaller than a lucide-react icon?
+
+For one custom icon, usually yes: 423 bytes gzipped measured for the converted file, against 344 bytes for a lucide icon module plus 365 bytes for the shared factory the first import pulls in.
+
+### Does lucide-react tree-shake in Vite?
+
+Yes with named imports in a production build. It ships one ESM module per icon and marks the package as side-effect free, so unused icons are dropped. Namespace imports and dynamic records that reference many icons defeat it.
+
+### Why is my Vite bundle large after importing one icon from an icon library?
+
+Development pre-bundling loads the whole dependency for speed, so the dev network panel is not the shipped size. Check the production build output, and remove namespace imports or dynamic icon maps that keep every icon reachable.
+
+### How do I measure the real cost of an SVG icon in Vite?
+
+Import one icon in a route, run the production build, and compare gzip chunk totals with and without that import. Keep the same artwork and component options between runs.
+
+## Sources
+
+- [lucide-react documentation](https://lucide.dev/guide/packages/lucide-react)
+- [Vite: Building for production](https://vite.dev/guide/build)
+- [MDN: SVG `id` attribute](https://developer.mozilla.org/en-US/docs/Web/SVG/Attribute/id)
