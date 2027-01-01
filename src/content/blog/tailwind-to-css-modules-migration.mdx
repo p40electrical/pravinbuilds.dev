@@ -1,0 +1,164 @@
+---
+title: "Migrating a Legacy Design System: Translating Tailwind Utilities to CSS Modules"
+description: "Translate Tailwind utilities into CSS Modules class by class, with side-by-side examples, :global dark mode, and specificity traps to avoid."
+pubDate: 2027-01-01
+author: ananya-iyer
+relatedTools: ["tailwind-to-css", "i18n-concat-linter"]
+tags: ["tailwind", "css-modules", "migration", "design-system"]
+howToSteps:
+  - "List each Tailwind class list used by a component and convert it to vanilla CSS with the converter in Class list mode."
+  - "Rename the generated selectors to the CSS Modules class names the component imports, keeping one root class per component."
+  - "Wrap theme-level selectors such as .dark in :global(.dark) so the ancestor class is not hashed."
+  - "Move repeated token values into :root custom properties, then reference them with var() in each module."
+  - "Add the module stylesheet to the component, replace the utility class list with styles[className], and check hover and responsive states in the browser."
+faqs:
+  - question: "How do I migrate Tailwind components to CSS Modules without breaking variants?"
+    answer: "Convert each utility to a declaration, then apply the same selector transformation CSS Modules expects. A Tailwind hover:bg-slate-800 becomes .card:hover locally, which CSS Modules hashes as _card_hashed:hover. A dark:bg-slate-900 becomes :global(.dark) .card, because the dark class lives on html or body and must not be scoped. Media queries such as md:grid-cols-2 stay unchanged inside the module file."
+  - question: "Should I use camelCase or kebab-case class names in CSS Modules?"
+    answer: "Both work. Vite and webpack hash both names and let you import them as a map. camelCase keys let you write styles.planCard, while kebab-case entries need styles[\"plan-card\"]. Pick one convention for the whole design system and keep the generated selector names aligned with it so a review can match the markup to the CSS file."
+  - question: "Why does my dark mode stop working after moving Tailwind to CSS Modules?"
+    answer: "The dark variant in Tailwind is either a media query or a .dark ancestor class. If dark mode was class-based, the generated .dark .card selector gets its .dark part scoped and renamed by CSS Modules, so it no longer matches the real html.dark element. Wrap the ancestor in :global(.dark) to keep the selector global and only scope the component class."
+  - question: "Can I keep Tailwind tokens as CSS custom properties during the migration?"
+    answer: "Yes, and it makes the migration reversible. Define the default scale once, for example --space-4: 1rem and --color-teal-700: #0f766e, then write padding: var(--space-4) and background-color: var(--color-teal-700). The converter gives you the resolved values; replacing repeated literals with variables is a search-and-replace pass afterward."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A design system that outgrows Tailwind usually moves to scoped component styles rather than hand-written global CSS. CSS Modules gives each component file its own namespace without runtime cost. The translation work is the same as plain CSS, plus a few selector rules that decide whether a migrated component still matches its variants.
+
+> Migrating Tailwind to CSS Modules means converting each utility class to a CSS declaration inside a `.module.css` file, then letting the bundler scope the component classes. Keep variants in the module (`.card:hover`, `@media (min-width: 768px)`), but wrap ancestor selectors in `:global()`, for example `:global(.dark) .card`, so theme classes are not hashed. The converter works locally in your browser tab, so component markup is never uploaded.
+
+<ToolCallout slug="tailwind-to-css" />
+
+## Side-by-side: Tailwind, plain CSS, and CSS Modules
+
+Take one button with a hover state, a focus state, and a responsive size:
+
+```html
+<button class="inline-flex items-center justify-center rounded-md bg-teal-700 px-4 py-2 text-sm font-medium text-white hover:bg-teal-800 focus-visible:outline-2 md:px-6">
+  Save changes
+</button>
+```
+
+The converter produces plain CSS:
+
+```css
+.save-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.375rem;
+  background-color: #0f766e;
+  padding-left: 1rem;
+  padding-right: 1rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 500;
+  color: #ffffff;
+}
+
+.save-button:hover {
+  background-color: #115e59;
+}
+
+.save-button:focus-visible {
+  outline-width: 2px;
+}
+
+@media (min-width: 768px) {
+  .save-button {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+}
+```
+
+In a CSS Module the file is `SaveButton.module.css`, the class is `.root` or `.saveButton`, and the component imports the map:
+
+```css
+/* SaveButton.module.css */
+.root { /* same declarations */ }
+.root:hover { background-color: #115e59; }
+.root:focus-visible { outline-width: 2px; }
+
+@media (min-width: 768px) {
+  .root { padding-left: 1.5rem; padding-right: 1.5rem; }
+}
+```
+
+```tsx
+import styles from "./SaveButton.module.css";
+
+export function SaveButton({ children }: { children: React.ReactNode }) {
+  return <button className={styles.root}>{children}</button>;
+}
+```
+
+The bundler turns `styles.root` into a hashed class name such as `_root_1a2b3`, and the matching selectors in the CSS file are hashed the same way. No Tailwind build step is involved.
+
+## Mapping table: what changes in a module
+
+| Tailwind form | Converter output | CSS Modules adjustment |
+| --- | --- | --- |
+| `bg-teal-700` | `background-color: #0f766e` | None; put it under the local class |
+| `hover:bg-teal-800` | `.btn:hover { ... }` | None; both class and pseudo-class hash together |
+| `md:grid-cols-3` | `@media (min-width: 768px) { .grid { ... } }` | None; media queries are valid in modules |
+| `dark:bg-slate-900` | `.dark .card { ... }` | Change to `:global(.dark) .card` |
+| `group-hover:underline` | `.group:hover .child` | Change parent to `:global(.group):hover .child` or keep `group` via `:global` |
+| `before:block` / `after:block` | Not emitted; reported as unsupported | Write `.item::before { content: ""; display: block; }` in the module |
+| `space-y-4` | Not emitted; reported as unsupported | Write `.stack > * + * { margin-top: 1rem; }` |
+| `ring-2 ring-teal-600` | Not emitted; reported as unsupported | Write `box-shadow: 0 0 0 2px #0d9488;` |
+| `!p-4` or `p-4!` | `padding: 1rem !important` | Prefer a more specific local selector over `!important` |
+
+## A repeatable migration order
+
+1. **Convert the component's class list.** Paste a single class list in Class list mode with the selector set to `root`, or paste a whole template in HTML / JSX mode and split the rules by element.
+2. **Fix the unsupported list first.** Every skipped class appears with its line and column. Decide each one now: `gap` for `space-*`, `box-shadow` for `ring-*`, and hand-written pseudo-element rules for `before:` and `after:`.
+3. **Scope the selectors.** Rename the generated classes to the local names your component needs. Add `:global(...)` around any class that lives outside the module, which in practice is `.dark` and any `.group` parent controlled by another component.
+4. **Pull shared values into custom properties.** Repeated literals such as `#0f766e` or `0.5rem` are easier to theme as `--color-teal-700` and `--radius-md`. Define them in a global `tokens.css`.
+5. **Delete Tailwind from the component.** Replace `className="..."` with the module class map. Run the component tests and check `:hover`, `:focus-visible`, and one narrow and one wide viewport.
+
+## Three edge cases that bite real migrations
+
+### 1. `dark:` and `group-hover:` create cross-component selectors
+
+The generated `.dark .card` rule assumes an ancestor with the literal class `dark`. In a module file, `.dark` is rewritten to a hashed local class and stops matching `<html class="dark">`. Wrap it: `:global(.dark) .card`. The same applies to `.group`: either keep the `group` class global on the parent or generate the hover state from the child itself.
+
+### 2. Specificity changes when utilities become one class
+
+In Tailwind, every utility has the same single-class specificity, and stylesheet order decides conflicts. After merging classes into one rule, longhand utilities such as `px-6` and shorthand utilities such as `p-4` end up in the same block. Order inside that block decides the result. The converter keeps your class order and lets a later declaration for the same property replace an earlier one, so check pairs like `p-2 px-4` and `rounded rounded-t-xl` in the output.
+
+### 3. Global resets and base styles
+
+Tailwind's Preflight sets `box-sizing: border-box`, zeroes margins on headings and paragraphs, and gives images `display: block`. Those rules are not part of a class list, so they are not in the generated CSS. Keep a small base stylesheet with your reset in the app shell; otherwise migrated components inherit browser default margins that Tailwind used to remove.
+
+## Migration options compared
+
+| Approach | Scoped by default | Handles Tailwind variants | Risk | Reversible |
+| --- | --- | --- | --- | --- |
+| Converter to CSS Modules | Yes, via the bundler | Yes, with `:global()` for ancestors | Low: inspect the unsupported list | Yes, declarations are plain CSS |
+| Hand rewrite per component | Yes | Depends on discipline | Medium: missed hover and responsive states | Yes |
+| Keep Tailwind alongside modules | Only module classes | Yes, both systems work | High: two styling systems and mixed specificity | Not needed |
+| Utility classes generated at runtime | Yes | Yes | Bundle and runtime cost | No |
+
+## Frequently asked questions
+
+### How do I migrate Tailwind components to CSS Modules without breaking variants?
+
+Convert the class list to CSS, then check any selector that refers to an ancestor. Local classes and pseudo-classes (`.card:hover`) work unchanged inside a module. Ancestor classes (`.dark .card`, `.group:hover .child`) need `:global()` around the ancestor, or the bundler hashes that class and the selector never matches. Media queries need no change.
+
+### Should I use camelCase or kebab-case class names in CSS Modules?
+
+Either works with Vite and webpack. `styles.planCard` is convenient in JSX; `styles["plan-card"]` matches the generated selector names without renaming. Choose one convention across the design system, and keep the converter's selector names close to it to make reviews faster.
+
+### Why does my dark mode stop working after moving Tailwind to CSS Modules?
+
+Because `.dark .card` was emitted as two local classes. CSS Modules scopes both, so the ancestor class becomes a hash that does not exist on `<html>`. Change the rule to `:global(.dark) .card` and keep only the component class scoped.
+
+### Can I keep Tailwind tokens as CSS custom properties during the migration?
+
+Yes. Put the scale in a global token file (`--space-4: 1rem`, `--color-teal-700: #0f766e`, `--radius-md: 0.375rem`) and reference them inside each module with `var()`. The converter gives you resolved values to start from, and the token pass is a search-and-replace that keeps the migration reversible.
+
+For the raw numbers behind the token table, see the [Tailwind spacing and breakpoint cheat sheet](/blog/tailwind-spacing-and-breakpoint-scale-cheat-sheet/) or the [component extraction walkthrough](/blog/convert-tailwind-classes-to-vanilla-css/).
