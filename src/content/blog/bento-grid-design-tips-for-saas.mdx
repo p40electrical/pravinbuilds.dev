@@ -1,0 +1,85 @@
+---
+title: "Anti-AI-Slop Landing Page Design: Making Bento Grids Look Custom and Crisp"
+description: "Bento grid design tips for SaaS landing pages: visual hierarchy, whitespace ratios, uneven spans, and card content rules that avoid a generic look."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["css-bento-generator", "web-install-snippet-gen", "json-formatter"]
+tags: ["bento-grid", "landing-page-design", "visual-hierarchy", "saas", "whitespace"]
+howToSteps:
+  - "Decide the one card that must win attention, give it a 2x2 or 4x2 span, and keep every other card at half its visual weight."
+  - "Set one gap value and one card radius for the whole grid, and use the same inner padding on every card."
+  - "Limit each card to one heading, one supporting line, and at most one visual, then check the filled cells in the generator."
+  - "Review the layout at 1440px and 375px and remove any card that adds a span without adding a distinct fact or visual."
+faqs:
+  - question: "What makes a bento grid look generic or AI-generated?"
+    answer: "Even spans, identical card content patterns, centered text on every tile, a purple gradient background, and three lines of filler copy per card. A bento reads as custom when one card clearly dominates, the span pattern is irregular but aligned, every card holds a different kind of content (number, quote, logo, product shot), and typography and spacing come from a small fixed scale."
+  - question: "How many cards should a SaaS landing page bento have?"
+    answer: "Five to seven cards on a 4- or 6-column grid. Below four cards the uneven spans read as an accident; above eight the eye has no entry point and each card gets too little space for one clear idea. One hero card at roughly 30 to 40 percent of the grid area and four to six supporting cards is a reliable default."
+  - question: "What gap and padding values keep bento cards crisp?"
+    answer: "Use a gap between 12px and 24px, and make the inner card padding equal to or larger than the gap, commonly 16px to 28px. A 16px gap with 12px padding makes cards look cramped; a 12px gap with 24px padding makes small cards feel empty. Pick one gap and one padding value for the whole grid instead of varying them per card."
+  - question: "Should bento grid cards all be the same height?"
+    answer: "No. Rows sized with minmax(120px, auto) let content define height while keeping a floor. Cards in the same row must share a track height, which CSS Grid does for you, but rows can differ. Forcing every card to a fixed 240px height creates empty space in text cards and clipped visuals in media cards."
+  - question: "Is my layout sent anywhere when I use the generator?"
+    answer: "No. The CSS Grid Bento Layout Generator builds the area map, CSS, HTML, and Tailwind classes in your browser tab, including the live preview. Share links keep the layout in the URL hash, which browsers do not send to a server."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A crisp bento grid has one dominant card, an irregular but aligned span pattern, one gap value, one card padding, and at most one idea per tile. The [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) turns those layout decisions into `grid-template-areas` CSS, line-placement CSS, HTML, and Tailwind classes in your browser, so you can test hierarchy before writing copy.
+
+<ToolCallout slug="css-bento-generator" />
+
+## Start with hierarchy, not decoration
+
+Most generic landing pages fail before color enters the picture. They give every card the same span, the same centered text, and the same padding, so the eye has nowhere to land. A bento grid fixes this only if the spans encode priority.
+
+A practical rule: the hero card should cover 30 to 40 percent of the grid area. On a 6x4 grid (24 cells) that is a 4x2 hero (8 cells, 33 percent) with the rest split across five cards. On a 4x3 grid (12 cells) it is a 2x2 card (4 cells, 33 percent). The [pure CSS Grid tutorial](/blog/responsive-bento-grid-pure-css-tutorial/) shows the exact `grid-template-areas` map for that 6x4 layout.
+
+## Visual hierarchy rules that survive a redesign
+
+| Element | Boring default | Crisp rule | Why it reads as custom |
+| --- | --- | --- | --- |
+| Span pattern | Every card 1x1 or 2x1 | One hero at 2x2 or 4x2 plus mixed 2x1 and 1x1 cards | The eye follows size before color |
+| Card content | Icon + title + three lines | One metric, quote, logo, or visual per card | Each tile becomes a distinct fact |
+| Text alignment | Centered on every card | Left-aligned, bottom-anchored content | Bottom anchoring lines up baselines across rows |
+| Gap vs padding | Gap larger than padding | Padding equal to or larger than gap | Cards read as surfaces, not boxes |
+| Radius and border | Mixed radii, heavy shadows | One radius, hairline border, no shadow | Flat cards keep focus on content |
+| Color | Gradient background, accent everywhere | One accent used by a single card or metric | Scarcity makes the accent mean something |
+
+## Whitespace ratios that keep cards readable
+
+Whitespace inside a bento card is what separates a premium layout from a template. Two ratios do most of the work:
+
+- **Gap to padding.** Keep inner padding at or above the gap. A 16px gap with 20px padding is a safe starting pair; a 24px gap with 24px padding is airier for marketing pages.
+- **Content to card area.** Leave at least 40 percent of each card as empty space. A 2x2 hero can hold a headline and a product visual; a 1x1 tile should hold one number or one logo, not a paragraph.
+
+Grid rows sized with `minmax(120px, auto)` give small tiles a floor while letting tall rows grow with content. That avoids the classic failure where a fixed 240px row clips a screenshot and leaves dead space under a short quote. The [mobile reflow guide](/blog/mobile-responsive-css-bento-grid/) covers what happens to those row sizes below the breakpoint.
+
+## Three real card compositions that avoid the template look
+
+### 1. Hero with an embedded product frame
+
+Give the hero card a 4x2 span and place the product screenshot inside it, cropped at the bottom edge. The crop signals that the product continues, and the card dominates without a giant headline. Keep the headline to six words or fewer.
+
+### 2. A single metric tile beside a signup tile
+
+A 2x1 metrics card with one large number and a one-line label reads as proof, not filler. Pair it with a 2x1 signup card that uses the accent color for a single button. Two adjacent tiles doing different jobs create rhythm that an even grid cannot.
+
+### 3. A logo row as a full-width strip
+
+Five 1x1 logo tiles under a headline strip give the grid a calm base. Mark the logos in grayscale with a hover or scroll reveal so they do not fight the accent color. This is the easiest way to add social proof without another paragraph.
+
+## What to remove before you ship
+
+- Any card whose only content is an icon and a generic verb such as "Automate" or "Scale".
+- A second accent color. One accent, one neutral surface, and one muted text tone is enough.
+- Decorative gradients behind the whole section. Put color inside cards, not behind them.
+- Cards that repeat the same span in every row. If every row is `2x1 + 2x1 + 2x1`, you have a feature grid, not a bento.
+
+## Check the layout in seconds
+
+1. Open the [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) and load the **SaaS hero** or **Feature mosaic** preset.
+2. Change a cell line such as `hero: 1, 4, 1, 2` to test a larger hero or a wider proof card, and watch the fill percentage and preview update.
+3. Copy **CSS (grid-template-areas)** for a static landing page or **Tailwind classes** for your component library.
+
+The generator validates spans and overlaps with exact line and column errors, runs entirely in your browser tab, and keeps the layout in the URL hash for sharing with a designer.

@@ -1,0 +1,35 @@
+---
+title: "CSS Grid Bento Layout Generator"
+description: "Ship log: a browser-based bento grid builder that validates spans and overlaps with exact line and column errors and emits four code formats."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["css-bento-generator", "web-install-snippet-gen", "json-formatter"]
+---
+
+The CSS Grid Bento Layout Generator is live: [CSS Grid Bento Layout Generator](/tools/css-bento-generator/).
+
+Indie makers building SaaS landing pages keep hand-writing `grid-template-areas` maps on paper, then discovering on a phone that a card placed at column 5 pushes the whole grid sideways. This tool takes a plain cell list, validates it before generating anything, draws the desktop layout live, and emits `grid-template-areas` CSS, line-placement CSS, drop-in HTML, and Tailwind classes with tablet and mobile breakpoint rules in the same tab.
+
+## What shipped
+
+- **Cell list parser with exact errors.** Each line is `name: colStart, colSpan, rowStart, rowSpan`. Invalid names, reserved CSS keywords such as `span` and `auto`, duplicate names, non-integer tokens, out-of-bounds spans, and overlapping cells each return the line and column of the problem, for example `Line 2, column 7: rows 4 to 5 fall outside the 4-row grid.`
+- **Four synchronized outputs.** `grid-template-areas` CSS with an aligned ASCII map, line-placement CSS with `grid-column` and `grid-row` spans, a self-contained HTML section with card styles, and Tailwind utility classes using `max-[...]` responsive variants.
+- **Breakpoint reflow built in.** Mobile reflow is one column, two columns, or none, mobile breakpoint is configurable, and tablet columns are 0, 2, or 3. Every card span is clamped with `min(cardSpan, breakpointColumns)` and desktop row placement is cleared below each breakpoint.
+- **Live desktop preview and gap warnings.** The preview renders the real `grid-template-areas` map, shows filled versus empty cells, and warns on zero gap, empty tracks, single-card grids, and disabled mobile reflow.
+- **Four presets, sharing, and MCP.** SaaS hero (6x4), feature mosaic (4x3), social proof (5x2), and pricing bento (3x2), plus URL-hash sharing that keeps the full layout offline, and a `remote-and-stdio` MCP adapter (`css_bento_generator`).
+
+## One technical lesson: clear the row template, not just the columns
+
+The first version of the tablet media query set `grid-template-areas: none` and switched to `repeat(3, minmax(0, 1fr))`, but left the desktop `grid-template-rows: repeat(4, minmax(120px, auto))` in place. At 375px the cards stacked correctly, yet the first cards filled the four explicit 120px-minimum rows before any auto row appeared, leaving a tall band of empty tracks between cards. The fix was one deleted track list: `grid-template-rows: none` in both the tablet and mobile blocks, with `grid-auto-rows: minmax(120px, auto)` for the tablet grid and `grid-auto-rows: auto` for mobile. It is easy to assume clearing the area map is enough, but explicit row tracks keep shaping auto-placed items even after the areas are gone.
+
+A second small decision paid off in tests: emitting the tablet block before the mobile block, both as `max-width` queries. When both match at 375px, the later mobile rules override the tablet rules by source order with no extra specificity or `!important`.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, Vitest unit and MCP adapter tests covering malformed lines, overlaps, bounds, Unicode names, CRLF input, and every preset, `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and the Playwright smoke test at desktop and 375px mobile widths.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guides: [Building Responsive Bento Grid Landing Pages with Pure CSS Grid](/blog/responsive-bento-grid-pure-css-tutorial/), [Anti-AI-Slop Landing Page Design: Making Bento Grids Look Custom and Crisp](/blog/bento-grid-design-tips-for-saas/), and [Making Complex CSS Bento Grids Collapse Gracefully on Mobile Screens](/blog/mobile-responsive-css-bento-grid/).
