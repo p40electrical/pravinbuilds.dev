@@ -1,0 +1,132 @@
+---
+title: "Why Long Context Windows Eat More VRAM Than You Expect (KV Cache Math)"
+description: "KV cache VRAM math for local LLMs: the per-token formula, a context length vs. VRAM growth table, KV quantization, and batching effects."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["llm-vram-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+tags: ["llm", "kv-cache", "vram", "context-window", "gpu", "ollama", "vllm"]
+howToSteps:
+  - "Open the LLM VRAM Calculator and pick a model."
+  - "Set the KV cache type and context length you plan to use."
+  - "Read the per-token KV size and the context length vs. VRAM table."
+  - "Lower context, quantize the KV cache, or reduce concurrent sequences until the verdict is Fits."
+faqs:
+  - question: "How much VRAM does a 128K context use on Llama 3.1 8B?"
+    answer: "At 128K tokens with an FP16 KV cache, Llama 3.1 8B stores 16 GiB of KV cache on top of 4.53 GiB of Q4_K_M weights, for 21.03 GiB total with overhead. A Q8_0 KV cache brings it to 13.53 GiB, and Q4_0 brings it to 9.53 GiB."
+  - question: "Why does KV cache grow linearly with context?"
+    answer: "Every token stores one key vector and one value vector per layer, sized by the KV head count and head dimension. The bytes per token are constant, so doubling the context doubles the KV cache. Only models with sliding-window, sparse, or compressed attention deviate from this rule."
+  - question: "Does KV cache quantization hurt answer quality?"
+    answer: "Q8_0 KV cache has little measurable effect on typical tasks and halves KV memory. Q4_Q0 cuts KV memory to about a quarter but can degrade long-context recall. Test Q4_0 on your own prompts before using it for code or document search."
+  - question: "Does batching in vLLM cost more KV cache?"
+    answer: "Yes. Each concurrent sequence holds its own KV cache for the full context. Four 8K sequences hold the same KV memory as one 32K sequence, so a 24GB card can serve fewer parallel requests as context grows. vLLM's gpu_memory_utilization setting budgets this shared pool."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Each token in context costs a fixed number of bytes in KV cache: 2 × layers × KV heads × head dim × KV bytes. For Llama 3.1 8B in FP16 that is 128 KiB per token, so an 8K context costs 1 GiB, 32K costs 4 GiB, and 128K costs 16 GiB. Long context grows linearly, not gently.
+
+<ToolCallout slug="llm-vram-calculator" />
+
+## The KV cache formula
+
+```text
+KV bytes per token = 2 × layers × kv_heads × head_dim × kv_bytes
+```
+
+The `2` is one key tensor and one value tensor for every layer. `kv_heads` is the number of grouped-query attention heads, not the number of attention heads. `head_dim` is the dimension of each head. `kv_bytes` is the storage size per element: 2 for FP16 or BF16, 1.0625 for Q8_0, and 0.5625 for Q4_0.
+
+```text
+KV cache (GiB) = kv_bytes_per_token × context_tokens × concurrent_sequences / 1,024³
+```
+
+Two facts follow directly from this formula:
+
+1. **The KV cache is linear in context length.** Every token adds the same bytes, whether it is the first or the hundred-thousandth.
+2. **The KV cache scales with concurrency.** In vLLM, every active sequence keeps its own KV cache. Four 8K sequences cost the same KV memory as one 32K sequence.
+
+## Context length vs. VRAM growth table
+
+Llama 3.1 8B, FP16 KV cache, Q4_K_M weights (4.53 GiB), one sequence, 0.5 GiB overhead, on an 8 GB GPU:
+
+| Context (tokens) | KV per token | KV cache (GiB) | Total (GiB) | Share of 8GB | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 2,048 | 128 KiB | 0.25 | 5.28 | 66% | Fits |
+| 4,096 | 128 KiB | 0.50 | 5.53 | 69% | Fits |
+| 8,192 | 128 KiB | 1.00 | 6.03 | 75% | Fits |
+| 16,384 | 128 KiB | 2.00 | 7.03 | 88% | Tight |
+| 32,768 | 128 KiB | 4.00 | 9.03 | 113% | Exceeds |
+| 65,536 | 128 KiB | 8.00 | 13.03 | 163% | Exceeds |
+| 131,072 | 128 KiB | 16.00 | 21.03 | 263% | Exceeds |
+
+The weights stay at 4.53 GiB in every row. The KV cache starts as a rounding error at 2K context and becomes the largest consumer by 128K: 16 GiB of KV cache against 4.53 GiB of weights. On an 8GB card, an 8B Q4_K_M model fits at 8K context and exceeds VRAM at 32K. At 16K it is a tight fit at 88% of the card.
+
+## KV size per token is not proportional to model size
+
+Compare FP16 KV cache per token across open-weight models, all with Causal grouped-query attention and a full-attention cache:
+
+| Model | Layers | KV heads | Head dim | FP16 KV per token | KV at 128K |
+| --- | --- | --- | --- | --- | --- |
+| Qwen2.5 7B | 28 | 4 | 128 | 56 KiB | 7.00 GiB |
+| Llama 3.2 3B | 28 | 8 | 128 | 112 KiB | 14.00 GiB |
+| Llama 3.1 8B | 32 | 8 | 128 | 128 KiB | 16.00 GiB |
+| Qwen2.5 14B | 48 | 8 | 128 | 192 KiB | 24.00 GiB |
+| Qwen2.5 32B | 64 | 8 | 128 | 256 KiB | 32.00 GiB |
+| Llama 3.1 70B | 80 | 8 | 128 | 320 KiB | 40.00 GiB |
+| Gemma 2 9B | 42 | 8 | 256 | 336 KiB | 42.00 GiB |
+
+Qwen2.5 7B costs 56 KiB per token because it has 4 KV heads. Gemma 2 9B costs 336 KiB per token because it has 42 layers and a 256-dim head. At 128K context, Gemma 2 9B needs 42 GiB of KV cache for 9B parameters, while Llama 3.1 70B needs 40 GiB for 70B parameters. Weight size is a poor proxy for long-context VRAM.
+
+## Three ways to cut KV cache VRAM
+
+### 1. Quantize the KV cache
+
+llama.cpp and Ollama support a quantized KV cache. For Llama 3.1 8B at 8K context:
+
+| KV cache type | Bytes per element | KV at 8K (GiB) | Total with Q4_K_M (GiB) |
+| --- | --- | --- | --- |
+| FP16 / BF16 | 2.0 | 1.00 | 6.03 |
+| Q8_0 | 1.0625 | 0.53 | 5.56 |
+| Q4_0 | 0.5625 | 0.28 | 5.31 |
+
+Q8_0 roughly halves KV memory with little quality loss. Q4_0 cuts it to about a quarter but can hurt recall on long documents. The calculator lets you switch KV type independently of weight quantization.
+
+### 2. Reduce concurrent sequences
+
+In vLLM, `max_num_seqs` and `gpu_memory_utilization` control how many sequences share the KV pool. Four 8K sequences on Llama 3.1 8B cost 4 GiB of FP16 KV cache, not 1 GiB. On a 24GB card with Q4_K_M weights, four 8K sequences total 9.03 GiB; sixteen would total 20.53 GiB. Set concurrency in the calculator to match your vLLM batch size.
+
+### 3. Lower the context, or shorten the prompt
+
+If a model at 16K context is a tight fit, dropping to 8K frees 1 GiB on Llama 3.1 8B. For coding agents that send 30K tokens of file context per turn, the KV cache often decides whether the model fits more than the quantization does. The [Prompt Bloat Checker](/tools/prompt-bloat-checker/) helps trim prompt tokens; the [LLM Image Token Calculator](/tools/llm-image-token-calculator/) shows how many tokens screenshots add.
+
+## Edge cases where the formula overestimates
+
+- **Sliding-window or local attention** caps some layers' KV cache at the window size instead of the full context. Models that use it need less KV memory than the full-attention formula predicts.
+- **Compressed or latent attention** (for example MLA-style designs) stores a compressed KV representation, so per-token KV bytes are much lower than `2 × layers × kv_heads × head_dim × bytes`.
+- **Prefix caching** in vLLM shares KV blocks across requests with the same prefix, which reduces effective memory for repeated system prompts.
+
+The calculator assumes full attention with no prefix sharing. That is the safe upper bound for Llama 3, Qwen2.5, Gemma 2, and Mistral 7B v0.3, which all store full-attention KV caches.
+
+## Measure the growth for your own model
+
+1. Open the [LLM VRAM Calculator](/tools/llm-vram-calculator/) and pick your model or enter its architecture.
+2. Set the quantization, KV cache type, and concurrent sequences you plan to run.
+3. Read the KV per token figure and the context length vs. VRAM table. Rows above 100% of your card are where out-of-memory errors start.
+4. If the verdict is Tight or Exceeds, try Q8_0 KV cache, a lower concurrency, or a shorter context.
+5. Copy the report or share the settings as a URL hash.
+
+## Frequently asked questions
+
+### How much VRAM does a 128K context use on Llama 3.1 8B?
+
+At 128K tokens with an FP16 KV cache, Llama 3.1 8B stores 16 GiB of KV cache on top of 4.53 GiB of Q4_K_M weights, for 21.03 GiB total with overhead. A Q8_0 KV cache brings it to 13.53 GiB, and Q4_0 brings it to 9.53 GiB.
+
+### Why does KV cache grow linearly with context?
+
+Every token stores one key vector and one value vector per layer, sized by the KV head count and head dimension. The bytes per token are constant, so doubling the context doubles the KV cache. Only models with sliding-window, sparse, or compressed attention deviate from this rule.
+
+### Does KV cache quantization hurt answer quality?
+
+Q8_0 KV cache has little measurable effect on typical tasks and halves KV memory. Q4_0 cuts KV memory to about a quarter but can degrade long-context recall. Test Q4_0 on your own prompts before using it for code or document search.
+
+### Does batching in vLLM cost more KV cache?
+
+Yes. Each concurrent sequence holds its own KV cache for the full context. Four 8K sequences hold the same KV memory as one 32K sequence, so a 24GB card can serve fewer parallel requests as context grows. vLLM's `gpu_memory_utilization` setting budgets this shared pool.

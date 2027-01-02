@@ -1,0 +1,113 @@
+---
+title: "Best Open-Weight Coding Models You Can Run on 8GB, 16GB, and 24GB GPUs"
+description: "VRAM-to-model compatibility matrix for open-weight coding models on 8GB, 16GB, and 24GB GPUs at Q4_K_M, with KV cache and context headroom."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["llm-vram-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+tags: ["llm", "vram", "gpu", "coding", "qwen", "llama", "ollama"]
+howToSteps:
+  - "Pick your GPU size: 8GB, 16GB, or 24GB."
+  - "Find the largest model row in the matrix whose total fits your card."
+  - "Check the context table in the LLM VRAM Calculator for your real prompt length."
+  - "Drop one quant or shorten context if the verdict is tight or exceeds."
+faqs:
+  - question: "Which coding model runs on an 8GB GPU?"
+    answer: "Llama 3.1 8B, Qwen2.5 7B, Qwen2.5-Coder 7B, and Mistral 7B v0.3 all fit on 8GB at Q4_K_M with 8K context and FP16 KV cache. Totals are 6.03 GiB, 5.24 GiB, 5.24 GiB, and 5.59 GiB. Llama 3.1 8B leaves about 2 GiB of headroom; at 16K context it becomes a tight fit at 7.03 GiB."
+  - question: "Can a 24GB GPU run a 32B coding model?"
+    answer: "Yes, with care. Qwen2.5-Coder 32B at Q4_K_M uses about 18.5 GiB for weights, 2 GiB of FP16 KV cache at 8K, and 0.5 GiB of overhead, for 21.0 GiB total. That is 88% of 24GB, which is a tight fit. At 4K context the total drops to 20.0 GiB, and switching KV cache to Q8_0 saves another 1 GiB."
+  - question: "Why does Gemma 2 9B not fit on 8GB while Llama 3.1 8B does?"
+    answer: "Weights differ by less than 1 GiB, but Gemma 2 9B has 42 layers, 8 KV heads, and a 256-dim head dimension, which is 336 KiB of KV cache per token against 128 KiB for Llama 3.1 8B. At 8K context Gemma 2 9B adds 2.63 GiB of KV cache, pushing the total to 8.34 GiB, while Llama 3.1 8B totals 6.03 GiB."
+  - question: "Can a 70B coding model run on a 24GB GPU?"
+    answer: "Not at full GPU speed. Llama 3.1 70B at Q4_K_M needs about 39.8 GiB for weights alone, and even Q2_K totals 24.58 GiB at 8K context with FP16 KV cache. A 24GB card needs a smaller model, CPU offload, or a second GPU."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+On an 8GB GPU, Llama 3.1 8B, Qwen2.5 7B, and Mistral 7B v0.3 run at Q4_K_M with 8K context. On 16GB, Qwen2.5-Coder 14B and Gemma 2 27B-class models fit. On 24GB, Qwen2.5-Coder 32B fits as a tight fit, and Gemma 2 27B fits with headroom.
+
+<ToolCallout slug="llm-vram-calculator" />
+
+## The compatibility matrix
+
+Every row uses Q4_K_M weights (0.606 bytes per parameter), an 8,192-token context, an FP16 KV cache, and 0.5 GiB of Ollama overhead. Totals are in GiB. "Fits" means at most 85% of VRAM, "Tight" means 86–100%, and "No" means it exceeds the card.
+
+| Model | Params (B) | Q4_K_M weights | KV at 8K | Total (GiB) | 8GB | 16GB | 24GB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Llama 3.2 3B | 3.21 | 1.81 | 0.88 | 3.19 | Fits | Fits | Fits |
+| Llama 3.1 8B | 8.03 | 4.53 | 1.00 | 6.03 | Fits | Fits | Fits |
+| Qwen2.5 7B | 7.61 | 4.30 | 0.44 | 5.24 | Fits | Fits | Fits |
+| Mistral 7B v0.3 | 7.25 | 4.09 | 1.00 | 5.59 | Fits | Fits | Fits |
+| Gemma 2 9B | 9.24 | 5.21 | 2.63 | 8.34 | No | Fits | Fits |
+| Qwen2.5 14B | 14.70 | 8.30 | 1.50 | 10.30 | No | Fits | Fits |
+| Gemma 2 27B | 27.20 | 15.35 | 2.88 | 18.73 | No | No | Fits |
+| Qwen2.5 32B | 32.50 | 18.34 | 2.00 | 20.84 | No | No | Tight |
+| Llama 3.1 70B | 70.60 | 39.85 | 2.50 | 42.85 | No | No | No |
+
+The Qwen2.5-Coder 14B and Qwen2.5-Coder 32B models use the same transformer shapes as Qwen2.5 14B and 32B (48 layers, 8 KV heads, 128 head dim for 14B; 64 layers, 8 KV heads, 128 head dim for 32B). Their weight counts are close enough that the Qwen2.5 14B and 32B presets in the calculator give a safe estimate; Qwen2.5-Coder 32B carries 32.8B parameters against 32.5B, which adds about 0.18 GiB at Q4_K_M.
+
+## What to run on each GPU size
+
+### 8GB GPUs: Llama 3.1 8B or Qwen2.5 7B at Q4_K_M
+
+At 8GB, the sweet spot is an 8B-class model at Q4_K_M. Llama 3.1 8B Q4_K_M totals 6.03 GiB at 8K context, leaving about 2 GiB of headroom. Qwen2.5 7B and Qwen2.5-Coder 7B total 5.24 GiB because they carry only 4 KV heads, so KV cache growth is slower.
+
+Three traps catch 8GB users:
+
+- **Long context turns a fit into a tight fit.** Llama 3.1 8B Q4_K_M at 16K context is 7.03 GiB (88% of 8GB). Switching the KV cache to Q8_0 brings it to 6.09 GiB.
+- **Q5_K_M at 8K is already tight.** Llama 3.1 8B Q5_K_M totals 6.82 GiB (85% of 8GB) before any desktop app uses VRAM.
+- **Gemma 2 9B does not fit at 8K.** Its 336 KiB per-token KV cache adds 2.63 GiB, for 8.34 GiB total. At 4K context the KV cache is 1.31 GiB and the total is 7.03 GiB, a tight fit.
+
+### 16GB GPUs: Qwen2.5-Coder 14B at Q4_K_M
+
+At 16GB, Qwen2.5 14B and Qwen2.5-Coder 14B at Q4_K_M total 10.30 GiB at 8K context, which is 64% of the card. That leaves room for a 32K context: the KV cache grows to 6 GiB, and the total becomes 14.80 GiB, still a tight fit. Qwen2.5-Coder 14B at 32K is the strongest fully local coding setup on a 16GB card.
+
+Llama 3.1 8B also works at 16GB with a much larger context or at Q8_0: weights are 7.95 GiB, KV at 8K is 1 GiB, and the total is 9.45 GiB, which fits. Choose Q8_0 when quality matters more than context length.
+
+### 24GB GPUs: Qwen2.5-Coder 32B and Gemma 2 27B at Q4_K_M
+
+At 24GB, Qwen2.5-Coder 32B at Q4_K_M totals 21.01 GiB at 8K context. That is 88% of the card, so it is a tight fit. Two changes make it comfortable:
+
+- **Lower the context to 4K.** KV cache drops from 2 GiB to 1 GiB, and the total becomes 20.01 GiB (83% of 24GB).
+- **Quantize the KV cache to Q8_0.** At 8K context the KV cache drops from 2 GiB to about 1.06 GiB.
+
+Gemma 2 27B Q4_K_M totals 18.73 GiB at 8K (78% of 24GB), a comfortable fit. Llama 3.1 70B at Q4_K_M needs 42.85 GiB and does not fit; even Q2_K is 24.58 GiB at 8K context, over the card.
+
+## Quantization vs. VRAM at a glance
+
+For Llama 3.1 8B with 8K context and 0.5 GiB overhead:
+
+| Quant | Total (GiB) | Fits 8GB? | Fits 16GB? |
+| --- | --- | --- | --- |
+| FP16 | 16.46 | No | Tight |
+| Q8_0 | 9.45 | No | Fits |
+| Q6_K | 7.63 | Tight | Fits |
+| Q5_K_M | 6.82 | Tight | Fits |
+| Q4_K_M | 6.03 | Fits | Fits |
+| Q2_K | 3.95 | Fits | Fits |
+
+Moving from Q4_K_M to Q8_0 roughly doubles weight memory. Moving from Q4_K_M to Q2_K saves about 2 GiB but costs measurable answer quality on code. For most coding work, Q4_K_M or Q5_K_M with a Q8_0 KV cache is the better trade than a lower weight quant.
+
+## Check your exact model and context
+
+1. Open the [LLM VRAM Calculator](/tools/llm-vram-calculator/) and choose the model preset that matches your download.
+2. Set Q4_K_M, your GPU size, and your real context length. Coding agents often send 16K–32K tokens, not 8K.
+3. Read the quantization table and pick the largest quant that still says Fits.
+4. Check the context table to see where KV growth pushes the total over the card.
+5. Copy the report into your setup notes, or share the settings as a URL hash. To estimate the VRAM cost of screenshots in a coding agent session, use the [LLM Image Token Calculator](/tools/llm-image-token-calculator/).
+
+## Frequently asked questions
+
+### Which coding model runs on an 8GB GPU?
+
+Llama 3.1 8B, Qwen2.5 7B, Qwen2.5-Coder 7B, and Mistral 7B v0.3 all fit on 8GB at Q4_K_M with 8K context and FP16 KV cache. Totals are 6.03 GiB, 5.24 GiB, 5.24 GiB, and 5.59 GiB. Llama 3.1 8B leaves about 2 GiB of headroom; at 16K context it becomes a tight fit at 7.03 GiB.
+
+### Can a 24GB GPU run a 32B coding model?
+
+Yes, with care. Qwen2.5-Coder 32B at Q4_K_M uses about 18.5 GiB for weights, 2 GiB of FP16 KV cache at 8K, and 0.5 GiB of overhead, for 21.0 GiB total. That is 88% of 24GB, which is a tight fit. At 4K context the total drops to 20.0 GiB, and switching KV cache to Q8_0 saves another 1 GiB.
+
+### Why does Gemma 2 9B not fit on 8GB while Llama 3.1 8B does?
+
+Weights differ by less than 1 GiB, but Gemma 2 9B has 42 layers, 8 KV heads, and a 256-dim head dimension, which is 336 KiB of KV cache per token against 128 KiB for Llama 3.1 8B. At 8K context Gemma 2 9B adds 2.63 GiB of KV cache, pushing the total to 8.34 GiB, while Llama 3.1 8B totals 6.03 GiB.
+
+### Can a 70B coding model run on a 24GB GPU?
+
+Not at full GPU speed. Llama 3.1 70B at Q4_K_M needs about 39.8 GiB for weights alone, and even Q2_K totals 24.58 GiB at 8K context with FP16 KV cache. A 24GB card needs a smaller model, CPU offload, or a second GPU.

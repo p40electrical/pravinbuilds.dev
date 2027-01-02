@@ -1,0 +1,46 @@
+---
+title: "LLM VRAM Calculator"
+description: "Build log: a local VRAM estimator for open-weight LLMs with quant bytes per parameter, KV cache math, context growth tables, and GPU fit checks."
+pubDate: 2026-12-31
+author: aarav-mehta
+relatedTools: ["llm-vram-calculator", "llm-image-token-calculator", "prompt-bloat-checker"]
+---
+
+The LLM VRAM Calculator is live: [LLM VRAM Calculator](/tools/llm-vram-calculator/).
+
+The seed came from a common question on local-LLM forums: how much VRAM does a 70B Q4_K_M model need, and why does it stop working when the context grows? Most online calculators only multiply parameters by a quant size. That misses the KV cache, which is the part that grows with context and batching. This tool breaks VRAM into weights, KV cache, and runtime overhead, then shows how each one changes across quants, context lengths, and GPU sizes.
+
+## What shipped
+
+The tool is a pure calculation module in `logic.ts`, a React workspace, an MCP adapter, and no new dependencies.
+
+- **Weights from real quant rates.** FP16 uses 2 bytes per parameter, Q8_0 uses 1.0625, and Q4_K_M uses 0.606. Ten quant formats are included, with the block overhead of GGUF K-quants built in rather than a naive `bits / 8`.
+- **KV cache math from architecture.** The KV cache uses `2 × layers × KV heads × head dim × KV bytes × tokens × sequences`. Thirteen model presets cover Llama 3.1 and 3.2, Qwen2.5 and Qwen2.5-Coder sizes, Mistral 7B, and Gemma 2, and a custom mode takes any architecture.
+- **KV cache types.** FP16, Q8_0, and Q4_0 KV caches are selectable independently of weight quantization, so you can see that Q8_0 roughly halves KV VRAM.
+- **Runtime overhead presets.** Ollama and llama.cpp default to 0.5 and 0.4 GiB, and vLLM defaults to 1.5 GiB. The overhead field is editable.
+- **Comparison tables and a fit verdict.** The report shows weights, KV cache, overhead, total, headroom, and a Fits, Tight, or Exceeds verdict, plus a quantization table, a context-length growth table, GPU preset rows from 4 GB to 80 GB, and the maximum context that fits the selected card.
+- **Share links, embedding, and MCP.** Settings are stored in the URL hash, nothing is uploaded, and an isolated `mcp.ts` adapter exposes the same calculator with input bounds.
+
+## Lesson: bytes per parameter is not bits divided by eight
+
+The first draft used `bits / 8` for every quant. That gave Q4_K_M 0.5 bytes per parameter, which put Llama 3.1 8B weights at 3.74 GiB and Llama 3.1 70B weights at 32.9 GiB. Real Q4_K_M files are larger because GGUF K-quants store scales, minimums, and super-block metadata alongside the weights. Q8_0 packs 32 weights into 34 bytes, and Q6_K packs 256 weights into 210 bytes. Q4_K_M averages about 4.85 bits per weight, or 0.606 bytes, which puts Llama 3.1 8B at 4.53 GiB and Llama 3.1 70B at 39.85 GiB.
+
+That difference decides verdicts. With the naive number, Llama 3.1 70B Q4_K_M looks like it might fit a 48 GB card with lots of room and looks closer to fitting 24 GB. With the real rate, 70B Q4_K_M at 8K context totals 42.85 GiB: a tight fit on 48 GB and impossible on 24 GB.
+
+The second lesson was unit consistency. Model download pages quote decimal GB, while GPUs report GiB. A 70B Q4_K_M file is about 42.8 GB decimal but 39.85 GiB. Mixing the two made the weight line look larger than it is and confused the headroom calculation. The calculator uses GiB everywhere and says so in the UI and report.
+
+One honest limit: the calculator assumes full attention with no prefix sharing and dense weights. Models with sliding-window attention, compressed KV designs, or Mixture-of-Experts routing will differ; the estimate is an upper bound for those architectures, and custom mode lets you adjust layers, KV heads, and head dimension to match.
+
+## Verification
+
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests, the MCP registry tests, `pnpm build`, the SEO verifier, the cadence gate, and the Playwright tool smoke test. The logic tests cover the worked examples for Llama 3.1 8B and 70B, KV growth at 2K through 128K, every quant and model preset, custom architectures, boundary inputs, and malformed input.
+
+## Progress
+
+Every tool in this series ships with companion guides and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guides:
+
+- [How to Calculate Exact GPU VRAM Needed for Q4, Q8, and FP16 Local LLMs](/blog/calculate-gpu-vram-local-llm-q4-q8-fp16/)
+- [Best Open-Weight Coding Models You Can Run on 8GB, 16GB, and 24GB GPUs](/blog/best-open-weight-coding-models-8gb-16gb-24gb-vram/)
+- [Why Long Context Windows Eat More VRAM Than You Expect (KV Cache Math)](/blog/llm-kv-cache-vram-long-context-math/)
