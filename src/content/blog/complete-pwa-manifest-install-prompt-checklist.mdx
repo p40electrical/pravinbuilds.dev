@@ -1,0 +1,108 @@
+---
+title: "Complete PWA manifest.json Checklist to Trigger the Install Prompt in 2026"
+description: "The exact manifest.json fields and icon sizes (192, 512) that make a PWA installable, with a validation checklist and common failure fixes."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["pwa-manifest-generator", "web-install-snippet-gen", "json-formatter"]
+tags: ["pwa", "manifest", "frontend", "web-app-manifest"]
+howToSteps:
+  - "Link a valid manifest with <link rel=\"manifest\"> in every page head."
+  - "Declare name or short_name, start_url, scope, display, theme_color, and background_color."
+  - "List real PNG icons at 192x192 and 512x512, plus a 512x512 maskable icon."
+  - "Serve the manifest over HTTPS as JSON, then check the install prompt in Chrome or Edge."
+faqs:
+  - question: "What fields are required in manifest.json for an installable PWA?"
+    answer: "Chromium requires name (or short_name), start_url, display set to standalone, minimal-ui, or fullscreen, and icons including 192x192 and 512x512 entries. background_color and theme_color are strongly recommended because they fill the splash screen and title bar. A stable id and a maskable 512px icon improve the installed result on Android."
+  - question: "Does a PWA need a service worker to show the install prompt?"
+    answer: "No. Chromium no longer requires a service worker with a fetch handler for installability, but the prompt still waits for the engagement heuristic, so a visitor may need to interact with the page first. A service worker is still required for offline use and for reliable repeat visits."
+  - question: "Why is my 512 icon rejected even though the file is 512px?"
+    answer: "Check the declared sizes string and the real pixel dimensions. The manifest requires an exact sizes value such as 512x512, the file at src must exist at that URL with a resolvable MIME type, and purpose any and maskable should be separate entries so Android does not shrink a maskable icon."
+  - question: "Should start_url be absolute or relative?"
+    answer: "Relative paths such as /app/ are the safer default because the browser resolves them against the manifest URL. Absolute URLs must stay same-origin with the manifest. Either way, start_url must resolve inside scope, and the resolved URL is the app identity when id is missing."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+The install prompt needs four things: a linked manifest, `name` (or `short_name`), `start_url`, and `display` set to `standalone`, `minimal-ui`, or `fullscreen` with 192x192 and 512x512 icons. `background_color` and `theme_color` fill the splash screen and title bar. The [PWA Manifest Generator](/tools/pwa-manifest-generator/) builds the manifest and checks each field in your browser.
+
+<ToolCallout slug="pwa-manifest-generator" />
+
+## What fields are required in manifest.json for an installable PWA?
+
+Chromium's install criteria are small, and most failed installs come from one missing or mismatched field:
+
+| Field | Required? | What breaks without it | Good value |
+| --- | --- | --- | --- |
+| `name` or `short_name` | Yes | Install dialog has no label | `"Acme Notes"` / `"Acme Notes"` |
+| `icons` with 192x192 and 512x512 | Yes | No install prompt; home screen icon missing | Real PNGs at those sizes, `purpose: "any"` |
+| `start_url` | Recommended (resolved from document URL if absent) | App opens at the wrong page | `"/app/"` inside the scope |
+| `scope` | Recommended (defaults to manifest directory) | Out-of-scope links open a browser tab | `"/app/"` matching `start_url` |
+| `display` | Recommended | Falls back to `browser`; many browsers skip the prompt | `"standalone"` |
+| `theme_color` | Recommended | Title bar stays default | `"#0F766E"` |
+| `background_color` | Recommended | Splash screen flashes white | Match your app canvas |
+| `id` | Recommended | App identity changes when `start_url` changes | `"/app/"`, computed from `start_url` |
+
+A minimal, valid manifest looks like this:
+
+```json
+{
+  "id": "/",
+  "name": "Acme Notes",
+  "short_name": "Acme Notes",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0F766E",
+  "background_color": "#FAFAFA",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
+```
+
+## The exact 192 and 512 icon rules
+
+Chrome and Edge look for at least a 144px icon and inspect the `sizes` string, not just the file. The accepted pattern is `192x192` and `512x512` listed with `purpose: "any"`. Three things fail silently:
+
+1. **The file does not exist at `src`.** A manifest can be perfect JSON and still fail installability when `GET /icons/icon-512.png` returns 404 or an HTML error page.
+2. **Declared size does not match pixels.** A 1024px export named `icon-512.png` and declared `sizes: "512x512"` is not a 512px icon. Resize the file.
+3. **Maskable artwork is reused with `purpose: "any"`.** Use a separate `purpose: "maskable"` entry with the logo inside the center 80% circle. Otherwise Android launchers crop the edges or shrink the icon inside a colored bubble.
+
+The `src` path is resolved relative to the manifest URL, not the page URL. A manifest at `/app/manifest.webmanifest` with `"src": "/icons/icon-192.png"` points at the site root, which is what you want when icons live in one shared folder.
+
+## Why the install prompt still does not appear
+
+If the manifest passes, check these causes in order:
+
+- **Not served over HTTPS.** Install prompts require a secure context. `localhost` is exempt for testing.
+- **Manifest not linked or wrong MIME type.** Every page needs `<link rel="manifest" href="/manifest.webmanifest" />`, and the server should return `application/manifest+json` or `application/json` with a 200 status.
+- **Engagement heuristic not met.** Chromium waits until the user has interacted with the page, so `beforeinstallprompt` does not fire on a cold first load. Reload once, click inside the page, then check Chrome DevTools → Application → Manifest for the installability status and errors.
+- **`display: "browser"`.** That is a valid manifest but not an installable app experience, so many browsers do not offer installation.
+- **`start_url` outside `scope`.** The browser cannot open the installed window outside its navigation scope and rejects the install. `/app/` with scope `/dashboard/` fails; `/app/settings/` with scope `/app/` passes.
+
+## Does a PWA need a service worker for installability?
+
+No. Chromium removed the service-worker requirement for installability, so a static site with a valid manifest can be installed without registering one. The service worker is still what makes the app work offline: precache the shell, serve a fallback page when the network is down, and update the cache when you ship. Keep the manifest and the service worker separate concerns so an offline bug never breaks installability.
+
+## Manifest versus iOS Safari head tags
+
+A manifest alone is not enough on iOS. Safari ignores manifest icons, `start_url`, and `display` for the home screen. It reads HTML head tags instead: `<link rel="apple-touch-icon" sizes="180x180">`, `apple-mobile-web-app-capable`, `apple-mobile-web-app-status-bar-style`, and `apple-mobile-web-app-title`. The generator emits both the manifest and these tags from one form so the app name and icon folder do not drift apart. The Apple-specific details are covered in the [iOS Safari icons and splash screen guide](/blog/ios-safari-pwa-icons-splash-screens-meta-tags/).
+
+## Pre-ship checklist
+
+1. `manifest.webmanifest` is linked from every page with `<link rel="manifest" href="/manifest.webmanifest" />`.
+2. `name` and `short_name` are set; `short_name` is 12 characters or fewer so launchers do not clip it.
+3. `start_url` resolves inside `scope`, both as site-relative paths starting with `/`.
+4. `display` is `standalone`, `minimal-ui`, or `fullscreen`.
+5. `theme_color` and `background_color` are hex colors.
+6. Real PNG files exist at `/icons/icon-192.png` (192×192), `/icons/icon-512.png` (512×512), and `/icons/icon-maskable-512.png` (512×512, safe-zone artwork).
+7. The server returns the manifest with a JSON content type over HTTPS.
+8. Chrome DevTools → Application → Manifest shows no installability errors after one page interaction.
+
+The [PWA Manifest Generator](/tools/pwa-manifest-generator/) checks fields 1–5 live, lists the exact icon files to create, and outputs the JSON and HTML head tags together. It runs in your browser tab and stores only your form settings in a share link.
+
+Related guides: [Fixing iOS Safari PWA Icons, Splash Screens, and Status Bar Meta Tags](/blog/ios-safari-pwa-icons-splash-screens-meta-tags/) and [Turning a React + Vite Utility Tool into an Offline-First Installable PWA](/blog/react-vite-offline-first-pwa-manifest-service-worker/). For the install button itself, use the [Web Install Snippet Generator](/tools/web-install-snippet-gen/).
+
+Sources: [MDN Web App Manifest](https://developer.mozilla.org/en-US/docs/Web/Manifest), [web.dev: Make your app installable](https://web.dev/articles/install-criteria), and [Chrome: Manifest icons](https://developer.chrome.com/docs/lighthouse/pwa/installable-manifest).
