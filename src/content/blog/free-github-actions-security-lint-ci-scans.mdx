@@ -1,0 +1,205 @@
+---
+title: "Setting Up Free Automated Security & Lint CI Scans for Solo Projects"
+description: "A minimal zero-cost GitHub Actions workflow blueprint for workflow linting, secret scanning, SAST, dependency checks, and CodeQL on solo repositories."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["github-actions-validator", "github-app-oidc-migrator", "ci-log-exfil-auditor", "yaml-frontmatter-to-json"]
+tags: ["github-actions", "security", "ci-cd", "codeql", "solo-dev"]
+howToSteps:
+  - "Add a single ci.yml workflow with least-privilege permissions (contents: read at the top) and separate jobs for workflow lint, secret scan, dependency audit, and CodeQL."
+  - "Run actionlint and zizmor on .github/workflows so YAML and expression mistakes are caught before a run wastes minutes."
+  - "Enable GitHub secret scanning push protection, Dependabot alerts, and Dependabot version updates in repository settings, which cost nothing on any repository."
+  - "Keep private-repo usage inside the monthly included Actions minutes: skip unchanged paths, cancel superseded runs, cap timeouts, and avoid macOS runners for lint jobs."
+faqs:
+  - question: "Which GitHub Actions security and lint checks are actually free for a solo developer?"
+    answer: "On public repositories, GitHub Actions standard runners are free and GitHub code scanning with CodeQL default setup is free, alongside Dependabot alerts, security updates, and dependency review. On private repositories on the Free plan you get 2,000 included Actions minutes per month with public standard runners billed at 0 minutes, while CodeQL code scanning requires GitHub Code Security and gitleaks-action needs a license for organizations. Open-source CLI tools such as actionlint, zizmor, Semgrep OSS, Trivy, and OSV-Scanner are free to run anywhere in your own jobs."
+  - question: "How many GitHub Actions minutes does a solo project use per push?"
+    answer: "A typical lint, secret-scan, and dependency job plus a small CodeQL analysis takes roughly 3 to 8 Linux minutes on a small repository. Linux multipliers count one minute per minute, Windows counts 2, and macOS counts 10, so keeping lint and SAST on ubuntu-latest protects a 2,000-minute private-repo allowance. Add concurrency cancel-in-progress, path filters, and timeout-minutes so pushes and docs-only edits do not queue full runs."
+  - question: "Do I need CodeQL, Semgrep, or Trivy if I already run actionlint?"
+    answer: "They check different layers. actionlint and zizmor validate the workflow YAML and Actions security patterns, not your application code. CodeQL or Semgrep analyzes source code for injection and unsafe API patterns, Trivy scans containers and filesystems for vulnerable packages and misconfigurations, and OSV-Scanner or pnpm audit checks dependency manifests. Start with workflow lint plus secret scanning plus dependency alerts, then add CodeQL default setup when the code scanning allowance fits your repository visibility."
+  - question: "Why did a security job fail on a pull request from a fork?"
+    answer: "Pull requests from forks receive a read-only GITHUB_TOKEN and no repository secrets, so jobs that need security-events: write for code scanning or a token for secret scanning cannot upload results. Run scanning on pull_request rather than pull_request_target so untrusted code never executes with write permissions, grant permissions per job instead of workflow-wide write, and accept that some uploads only complete after merge to the default branch."
+  - question: "How should I pin third-party security actions?"
+    answer: "Pin each action to a full 40-character commit SHA for the strictest supply-chain posture, and let Dependabot version updates bump those SHAs with a grouped pull request. Release tags such as @v4 are mutable if a maintainer force-pushes, and branch refs such as @main are the riskiest. After any workflow edit, run the file through a validator to catch broken structure before pushing."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> **Direct answer:** A solo project can run automated workflow linting, secret scanning, dependency audits, and SAST for zero additional spend by combining one small GitHub Actions workflow with repository features that are free on public repositories and within included minutes on private ones. Start with `actionlint` and `zizmor` for workflow files, `gitleaks` for secrets, `pnpm audit` or OSV-Scanner for dependencies, and CodeQL default setup where code scanning is free for your repository visibility.
+
+This guide gives a minimal blueprint that fits in one workflow file, lists which scanners cost nothing and where, and covers the usage and permissions traps that surprise solo developers on private repositories. Before relying on CI to lint your workflow file, validate the YAML and job structure locally with the [GitHub Actions Workflow Validator](/tools/github-actions-validator/) so a YAML syntax error never gets its own CI run.
+
+<ToolCallout slug="github-actions-validator" />
+
+## Free scanner matrix for solo projects
+
+"Free" has two meanings here: an open-source tool you run in your own job costs only runner minutes, while a GitHub-native feature may depend on repository visibility and plan. The statements below reflect GitHub's documentation and open-source licenses as of December 2026; check the linked billing and plan pages before sizing a private-repo pipeline.
+
+| Scanner | What it catches | Public repo cost | Private repo cost | License / source |
+| --- | --- | --- | --- | --- |
+| `actionlint` | Workflow YAML syntax, expression type errors, shellcheck findings in `run:` | Free (runner minutes only) | Free (runner minutes only) | MIT, [rhysd/actionlint](https://github.com/rhysd/actionlint) |
+| `zizmor` | GitHub Actions security issues: template injection, credential persistence, excessive permissions | Free (runner minutes only) | Free (runner minutes only) | MIT, [zizmorcore/zizmor](https://github.com/zizmorcore/zizmor) |
+| GitHub secret scanning + push protection | Known credential patterns in commits | Free | Free | [GitHub docs](https://docs.github.com/en/code-security/secret-scanning) |
+| `gitleaks` | Secrets scanned in your checkout | CLI free; action free for personal accounts | CLI free; `gitleaks-action` needs a license for organizations | MIT, [gitleaks/gitleaks](https://github.com/gitleaks/gitleaks) |
+| Dependabot alerts + security updates | Vulnerable dependency versions | Free | Free | [GitHub docs](https://docs.github.com/en/code-security/dependabot) |
+| `pnpm audit` / OSV-Scanner | Known CVEs in lockfiles | Free (runner minutes only) | Free (runner minutes only) | Open source, [OSV-Scanner](https://github.com/google/osv-scanner) |
+| CodeQL code scanning | SAST for injection, XSS, path traversal, and similar | Free with default setup | Requires GitHub Code Security | [CodeQL docs](https://docs.github.com/en/code-security/code-scanning) |
+| Semgrep OSS | Custom and community SAST rules | Free (runner minutes only) | Free (runner minutes only) | [semgrep/semgrep](https://github.com/semgrep/semgrep) LGPL |
+| Trivy | Container image, filesystem, and IaC vulnerabilities | Free (runner minutes only) | Free (runner minutes only) | Apache-2.0, [aquasecurity/trivy](https://github.com/aquasecurity/trivy) |
+
+Billing context: on the GitHub Free plan, private repositories include 2,000 Actions minutes per month on standard GitHub-hosted runners, with Linux billed at 1×, Windows at 2×, and macOS at 10×; public repositories use standard runners at no charge. Full details live in [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions). GitHub's CodeQL default setup is the lowest-effort SAST job because it needs no build configuration for JavaScript/TypeScript, Python, Go, and Ruby, but private repositories need Code Security for code scanning, so check your plan before adding it there.
+
+## Minimal zero-cost CI workflow blueprint
+
+One workflow with four small jobs covers workflow lint, secrets, dependencies, and code scanning. Replace the pnpm steps with your package manager if needed.
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Lint workflow files with actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest -color
+      - uses: astral-sh/setup-uv@v5
+      - name: Audit workflow security with zizmor
+        run: uvx zizmor .github/workflows
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: corepack enable
+      - run: corepack pnpm install --frozen-lockfile
+      - run: corepack pnpm audit --audit-level=high
+
+  codeql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+      - uses: github/codeql-action/analyze@v3
+```
+
+Why each choice keeps the cost at zero and the risk low:
+
+- **Workflow-level `contents: read` with a per-job exception.** Only the `codeql` job asks for `security-events: write`. If a malicious dependency or script runs in another job, it cannot upload SARIF or push code.
+- **`persist-credentials: false` on checkout.** Prevents the job token from being written into `.git/config` where a later step or uploaded artifact could read it.
+- **`concurrency` with `cancel-in-progress`.** A second push to the same branch cancels the older run instead of paying for both.
+- **`timeout-minutes` on every job.** A hung scanner or package install stops instead of consuming the monthly allowance.
+- **`ubuntu-latest` everywhere.** Linux is the 1× minute multiplier and supports Docker for actionlint.
+- **`pnpm audit --audit-level=high`.** Fails only on high or critical advisories so low-severity transitive findings do not break every pull request. Complement it with Dependabot alerts and grouped version updates.
+
+Two notes on the blueprint: the `gitleaks-action` step is free for personal accounts but requires a license for organizations, in which case run the `gitleaks` CLI from a pinned release artifact or use GitHub secret scanning push protection plus `gitleaks detect` locally. The `rhysd/actionlint:latest` image and tag-based actions such as `@v5` are convenient for a guide; for stricter supply-chain hygiene, pin every `uses:` to a full commit SHA and let Dependabot bump it. Also run the blueprint through the [GitHub Actions Workflow Validator](/tools/github-actions-validator/) after editing; it flags schema mistakes such as an unknown job key, a step with both `uses` and `run`, or a `permissions` scope that does not exist, which otherwise only appear as failed runs.
+
+## Three edge cases on solo repositories
+
+### 1. Private-repo Actions minutes disappear on macOS and noisy runs
+
+On the GitHub Free plan, a private repo gets 2,000 included Linux minutes per month. A macOS runner consumes 10 minutes of allowance per minute, so a 10-minute iOS build costs 100 minutes of quota; three pushes a day can exhaust the month. Keep lint, SAST, and dependency jobs on `ubuntu-latest`, reserve macOS or Windows runners for packaging that genuinely needs them, and use `on.push.paths` and `on.pull_request.paths` filters to skip docs-only changes:
+
+```yaml
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "**/*.mdx"
+```
+
+Remember that `paths` and `paths-ignore` cannot both be set on the same event, and skipped workflows still report as skipped checks if you mark them as required.
+
+### 2. Fork pull requests have no secrets and a read-only token
+
+A workflow triggered by `pull_request` from a fork runs with a read-only `GITHUB_TOKEN` and no repository secrets. That is the safety feature that stops fork PRs from stealing credentials, but it also means steps that upload SARIF with `security-events: write` or call a token-gated API fail on those PRs. Do not switch to `pull_request_target` with a checkout of the PR head just to make a scanner pass; that combination gives untrusted code access to write permissions and secrets, the classic "pwn request" pattern. Keep `pull_request`, make upload jobs tolerant of read-only tokens, and let results from the default-branch run provide the complete picture. The [CI Log Exfil Auditor](/tools/ci-log-exfil-auditor/) helps review whether logs leak tokens once a job does run with credentials.
+
+### 3. Mutable action tags and overly broad workflow permissions
+
+Copying a blueprint with `permissions: write-all` or leaving the default token permissions untouched gives every step more access than it needs. GitHub's repository default can be set to read-only under Settings → Actions → General → Workflow permissions, and explicit `permissions:` blocks in the workflow override it. For third-party actions, a release tag such as `@v4` can be moved if a maintainer account is compromised; a full-length commit SHA pins the exact code you reviewed. Dependabot's `github-actions` ecosystem can update both tags and SHAs. Add a `.github/dependabot.yml` entry:
+
+```yaml
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+```
+
+## What this blueprint deliberately leaves out
+
+It does not add container scanning with Trivy or a full Semgrep rule pack by default, because most solo projects have neither container images nor a dedicated security maintainer to triage the noise. Add [Trivy](https://github.com/aquasecurity/trivy) when you publish Docker images, and add Semgrep once you want custom rules for your framework. It also does not replace local validation: CI catches problems after a push, while the [GitHub Actions Workflow Validator](/tools/github-actions-validator/) gives you the line and column before you commit. For workflow syntax and expression patterns, pair this guide with [Fixing the top 10 GitHub Actions YAML syntax and indentation errors](/blog/github-actions-yaml-syntax-errors-fix/) and [Understanding needs, matrix, and if expressions in GitHub Actions](/blog/github-actions-needs-matrix-if-guide/).
+
+## Frequently asked questions
+
+### Which GitHub Actions security and lint checks are actually free for a solo developer?
+
+On public repositories, GitHub Actions standard runners are free and GitHub code scanning with CodeQL default setup is free, alongside Dependabot alerts, security updates, and dependency review. On private repositories on the Free plan you get 2,000 included Actions minutes per month with public standard runners billed at 0 minutes, while CodeQL code scanning requires GitHub Code Security and `gitleaks-action` needs a license for organizations. Open-source CLI tools such as actionlint, zizmor, Semgrep OSS, Trivy, and OSV-Scanner are free to run anywhere in your own jobs.
+
+### How many GitHub Actions minutes does a solo project use per push?
+
+A typical lint, secret-scan, and dependency job plus a small CodeQL analysis takes roughly 3 to 8 Linux minutes on a small repository. Linux multipliers count one minute per minute, Windows counts 2, and macOS counts 10, so keeping lint and SAST on `ubuntu-latest` protects a 2,000-minute private-repo allowance. Add `concurrency` `cancel-in-progress`, path filters, and `timeout-minutes` so pushes and docs-only edits do not queue full runs.
+
+### Do I need CodeQL, Semgrep, or Trivy if I already run actionlint?
+
+They check different layers. `actionlint` and `zizmor` validate the workflow YAML and Actions security patterns, not your application code. CodeQL or Semgrep analyzes source code for injection and unsafe API patterns, Trivy scans containers and filesystems for vulnerable packages and misconfigurations, and OSV-Scanner or `pnpm audit` checks dependency manifests. Start with workflow lint plus secret scanning plus dependency alerts, then add CodeQL default setup when the code scanning allowance fits your repository visibility.
+
+### Why did a security job fail on a pull request from a fork?
+
+Pull requests from forks receive a read-only `GITHUB_TOKEN` and no repository secrets, so jobs that need `security-events: write` for code scanning or a token for secret scanning cannot upload results. Run scanning on `pull_request` rather than `pull_request_target` so untrusted code never executes with write permissions, grant permissions per job instead of workflow-wide write, and accept that some uploads only complete after merge to the default branch.
+
+### How should I pin third-party security actions?
+
+Pin each action to a full 40-character commit SHA for the strictest supply-chain posture, and let Dependabot version updates bump those SHAs with a grouped pull request. Release tags such as `@v4` are mutable if a maintainer force-pushes, and branch refs such as `@main` are the riskiest. After any workflow edit, run the file through a validator to catch broken structure before pushing.
+
+## Related tools and next steps
+
+Validate the blueprint at the [GitHub Actions Workflow Validator](/tools/github-actions-validator/), read the [build log](/journey/github-actions-validator/), and browse the [Security tools category](/tools/category/security/) and [Developer tools category](/tools/category/developer/). Move long-lived cloud keys out of CI with the [GitHub App OIDC Migrator](/tools/github-app-oidc-migrator/), and audit step logs with the [CI Log Exfil Auditor](/tools/ci-log-exfil-auditor/).

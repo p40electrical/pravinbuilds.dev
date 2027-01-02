@@ -1,0 +1,116 @@
+---
+title: "Why AWS Reserves 5 IP Addresses in Every VPC Subnet (With Examples)"
+description: "AWS reserves 5 IPs in every VPC subnet: .0, .1, .2, .3, and the last address. See exact /24, /28, and /20 usable counts and why each IP is held."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["aws-cidr-calculator"]
+tags: ["aws", "vpc", "cidr", "subnetting", "networking"]
+howToSteps:
+  - "Pick the subnet CIDR block, for example 10.0.0.0/24, inside the VPC range."
+  - "Calculate the block size as 2^(32 - prefix); a /24 has 256 addresses."
+  - "Subtract the 5 addresses AWS reserves: .0 network, .1 VPC router, .2 reserved (DNS is VPC base + 2), .3 future use, and the last broadcast address."
+  - "Use the remaining range from network + 4 to broadcast - 1 for EC2, ENIs, NAT gateways, and load balancers."
+  - "Re-check the subnet with the AWS VPC CIDR calculator before applying Terraform or CloudFormation."
+faqs:
+  - question: "Which 5 IP addresses does AWS reserve in every subnet?"
+    answer: "AWS reserves the first four addresses and the last address of each subnet CIDR: .0 is the network address, .1 is the VPC router, .2 is reserved by AWS (the Amazon-provided DNS server is VPC base + 2), .3 is reserved for future use, and the last address is the broadcast address. VPCs do not support broadcast, so that last address is never assignable."
+  - question: "How many usable IPs are in an AWS /24 subnet?"
+    answer: "An AWS /24 subnet has 256 addresses and 251 usable IPs. A generic calculator subtracts 2 for network and broadcast and reports 254, but AWS also holds .1, .2, and .3. The usable range for 10.0.0.0/24 is 10.0.0.4 through 10.0.0.254."
+  - question: "Why is the AWS DNS server not always the same as subnet address + 2?"
+    answer: "AWS documents the Amazon-provided DNS server at the VPC network address + 2, in the primary CIDR block. For a 10.0.0.0/16 VPC that is 10.0.0.2 even for a subnet like 10.0.16.0/24. AWS also reserves subnet base + 2 in every subnet, so 10.0.16.2 is unavailable too, but it is not the DNS server address."
+  - question: "Does AWS reserve 5 addresses in IPv6 subnets too?"
+    answer: "No. An IPv6 VPC subnet is a /64 with 2^64 addresses, and AWS does not subtract 5 reserved addresses from it. The 5-address rule applies to IPv4 subnets and includes the network address, VPC router, two AWS-held addresses, and the broadcast address."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+> AWS reserves 5 IP addresses in every VPC subnet: the network address (.0), the VPC router (.1), two addresses reserved by AWS (.2 and .3), and the broadcast address (the last IP). So a /24 subnet has 256 addresses and 251 usable IPs, not 254.
+
+That sentence is the whole rule, but the details decide whether a subnet plan works. The five addresses sit in every subnet, not once per VPC. They apply to IPv4 only. And one of them, `.2`, is easy to describe wrongly.
+
+<ToolCallout slug="aws-cidr-calculator" />
+
+## The five reserved addresses in a 10.0.0.0/24 subnet
+
+| Address | Role | Notes |
+| --- | --- | --- |
+| `10.0.0.0` | Network address | Names the subnet CIDR. It cannot be assigned to an instance or ENI. |
+| `10.0.0.1` | VPC router | Reserved by AWS for the router that handles traffic inside the VPC. |
+| `10.0.0.2` | Reserved by AWS | The Amazon-provided DNS server is the VPC network address + 2. In a `10.0.0.0/16` VPC that is `10.0.0.2`. AWS also reserves subnet base + 2 in every subnet. |
+| `10.0.0.3` | Future use | Reserved by AWS. Do not assign it to resources. |
+| `10.0.0.255` | Broadcast address | VPCs do not support broadcast, so AWS reserves the last address of each block. |
+
+For `10.0.0.0/24`, the usable range is `10.0.0.4` through `10.0.0.254`. Count it: 254 minus 3 = 251 usable addresses.
+
+The `.2` detail matters in larger VPCs. In a VPC with primary block `10.0.0.0/16`, the DNS server stays at `10.0.0.2`. A subnet `10.0.16.0/24` still loses `10.0.16.2` to AWS, but that address is not the DNS server. With multiple CIDR blocks, the DNS server stays in the primary CIDR block.
+
+## Worked examples: /28, /24, and /20
+
+The formula for an IPv4 subnet that AWS allows is:
+
+```text
+total addresses = 2^(32 - prefix)
+reserved by AWS = 5
+usable          = total - 5
+first usable    = network address + 4
+last usable     = broadcast address - 1
+```
+
+| Subnet | Total addresses | Reserved by AWS | Usable | Usable range | Typical AWS use |
+| --- | --- | --- | --- | --- | --- |
+| `10.0.10.0/28` | 16 | 5 | 11 | `10.0.10.4` – `10.0.10.14` | NAT gateway, gateway endpoint, small admin subnet |
+| `10.0.0.0/24` | 256 | 5 | 251 | `10.0.0.4` – `10.0.0.254` | Web or app tier, one subnet per Availability Zone |
+| `10.0.16.0/20` | 4,096 | 5 | 4,091 | `10.0.16.4` – `10.0.31.254` | Large private tier, EKS pods, batch workers |
+| `10.0.0.0/16` | 65,536 | 5 | 65,531 | `10.0.0.4` – `10.0.255.254` | Entire VPC as one subnet; allowed, rarely sensible |
+
+AWS accepts VPC and subnet IPv4 prefixes from `/16` down to `/28`. A `/29` has 8 addresses, and after the 5 reserved addresses only 3 would remain, so AWS does not allow it as a VPC subnet. For more rows, see the [CIDR subnetting cheat sheet](/blog/cidr-subnet-mask-usable-ips-cheat-sheet/).
+
+## Three real-world edge cases
+
+### 1. A /24 web tier across three Availability Zones
+
+Three subnets such as `10.0.0.0/24`, `10.0.1.0/24`, and `10.0.2.0/24` give 251 usable addresses each, or 753 across the three zones. That is not 753 free servers. Each NAT gateway takes a private IP from its subnet, an Application Load Balancer takes an IP per AZ, and interface endpoints each take an IP in every AZ where they are enabled. A tier that needs 80 instances per AZ still fits, but a plan that budgets 251 instances per AZ before counting network services does not.
+
+### 2. A /28 subnet fits plumbing, not workloads
+
+A `/28` has 16 addresses and 11 usable. Put one NAT gateway in it and 10 remain. Add three interface VPC endpoints in that AZ and 7 remain. That is fine for a subnet built only to host NAT and endpoints. It is not enough for an Auto Scaling group that needs 12 instances per AZ for rolling updates. AWS's smallest allowed subnet is a tool for small fixed sets of network interfaces, not for general compute.
+
+### 3. EKS pods and Lambda ENIs drain /24s faster than EC2
+
+EC2 instances consume one primary private IP each. Pods on the Amazon VPC CNI consume additional IPs from the subnet, and VPC-attached Lambda functions need ENI addresses too. If a node runs 30 pods and you plan 8 nodes per AZ, that is 240 pod IPs plus node IPs and ENI overhead, which does not fit in a `/24` with 251 usable addresses. A `/20` with 4,091 usable addresses leaves room for pod churn and new nodes.
+
+## Five reserved per subnet, not per VPC
+
+The reservation multiplies with the subnet count:
+
+- A `/16` VPC split into six `/20` subnets reserves 30 addresses (6 × 5) and leaves 24,546 usable addresses across those six subnets.
+- The same `/16` split into 256 `/24` subnets reserves 1,280 addresses (256 × 5).
+- A single `/24` split from that VPC reserves only 5 addresses, but its 251 usable count still drives the size of the workload it can host.
+
+Generic subnet calculators subtract 2 (`network` and `broadcast`) and stop at 254 usable IPs for a `/24`. On AWS the answer is 251. The [VPC CIDR calculator](/tools/aws-cidr-calculator/) applies the 5-address rule to every subnet and shows the reserved addresses for the first block.
+
+The rule is IPv4-only. AWS IPv6 VPCs use `/56` prefixes and `/64` subnets. An IPv6 subnet has 2^64 addresses and loses no 5-address reservation.
+
+## Check the range before you create the subnet
+
+Paste your VPC block into the [AWS VPC CIDR Subnet IP Range Calculator](/tools/aws-cidr-calculator/) to see the exact network, broadcast, first usable, and last usable address for each subnet. It also splits one VPC across up to six Availability Zones, reports how many `/20` or `/24` blocks remain free, and exports a text plan or JSON you can keep beside your Terraform variables.
+
+For the next step, read [how to design a multi-AZ VPC CIDR plan](/blog/aws-multi-az-vpc-cidr-plan/) and the [CIDR cheat sheet from /16 to /32](/blog/cidr-subnet-mask-usable-ips-cheat-sheet/). If you audit Terraform changes, the [Terraform Lockfile Verifier](/tools/terraform-lockfile-verifier/) checks a different kind of deployment drift.
+
+## Frequently asked questions
+
+### Which 5 IP addresses does AWS reserve in every subnet?
+
+The first four addresses and the last address: `.0` network, `.1` VPC router, `.2` reserved by AWS (the Amazon-provided DNS server is VPC base + 2), `.3` future use, and the last address for broadcast. VPCs do not support broadcast, so the last address is never assignable.
+
+### How many usable IPs are in an AWS /24 subnet?
+
+251. A `/24` has 256 addresses; AWS holds 5, leaving `10.0.0.4` through `10.0.0.254` when the block is `10.0.0.0/24`. Generic calculators that subtract only 2 report 254.
+
+### Why is the AWS DNS server not always the same as subnet address + 2?
+
+The Amazon-provided DNS server is the VPC network address + 2 in the primary CIDR. For a `10.0.0.0/16` VPC it is `10.0.0.2`, even for subnet `10.0.16.0/24`. AWS also reserves subnet base + 2 (`10.0.16.2`) in every subnet, but that is not the DNS server address.
+
+### Does AWS reserve 5 addresses in IPv6 subnets too?
+
+No. IPv6 subnets are `/64` blocks with 2^64 addresses and no 5-address deduction. The 5-address rule applies only to IPv4 VPC subnets.

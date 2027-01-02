@@ -1,0 +1,165 @@
+---
+title: "How Prompt Caching Cuts Agentic AI Coding Costs by Up to 80%"
+description: "How prompt caching cuts agentic coding bills 60–81%: 40k-prefix math, write-premium break-even, hit-rate sensitivity, and cache pitfalls."
+pubDate: 2026-12-28
+author: ananya-iyer
+relatedTools: ["llm-token-cost-calculator", "claude-5-6-api-cost-cache-calculator", "prompt-bloat-checker", "json-formatter"]
+tags: ["prompt-caching", "llm-api-pricing", "agentic-coding", "cost-optimization", "claude", "gpt", "gemini"]
+howToSteps:
+  - "Open the LLM Token Cost Calculator and load the Agentic coding loop preset: 40,000 cached prefix tokens, 7,000 fresh input tokens, 1,000 output tokens, and 10,000 requests per month."
+  - "Keep Prompt caching on, set the cache hit rate (90% for a stable loop), choose short or extended retention, and pick a model or compare all 15 GPT, Claude, and Gemini models."
+  - "Read the cache break-even card and savings vs no caching figures to see how many cache reads pay back the write premium and how 0%, 50%, and 95% hit rates change the bill."
+  - "For a long-prefix workload, raise the cached prefix to 100,000 tokens, set fresh input to 5,000 and hit rate to 95%, then review the monthly split, warnings, and long-context cliff alert."
+faqs:
+  - question: "How much can prompt caching save on agentic coding API costs?"
+    answer: "On a typical coding-agent loop with a 40,000-token cached prefix, 7,000 fresh input tokens, 1,000 output tokens, and 10,000 requests per month on Claude Sonnet 5.6, prompt caching cuts the bill from $1,040.00 to $376.00 per month at a 90% hit rate, a 63.8% saving. At a 100,000-token prefix and 95% hits on 20,000 requests, the bill drops from $4,400.00 to $840.00 per month, an 80.9% saving that reaches 86.4% at 100% hits."
+  - question: "How many cache reads do you need to break even on a cache write?"
+    answer: "A 1.25x write premium, such as Anthropic's 5-minute cache or OpenAI GPT-6's 30-minute cache, pays back after one cache read (two requests total): one write with no read costs 25% more than uncached, while one write plus one read is 35% cheaper. A 2x extended write premium, such as a 1-hour Claude cache or 12-hour GPT-6 cache, needs two cache reads (three requests total) because one write plus one read still costs 2.5% more than uncached."
+  - question: "Why did prompt caching savings disappear at a low hit rate?"
+    answer: "Every cache miss on a write-premium model bills the cached prefix at the write rate, which is 1.25x base input for short retention and 2x for extended retention. On the default Sonnet 5.6 loop, a 0% hit rate raises the bill from $1,040.00 uncached to $1,240.00 per month, 19.2% higher, and even a 50% hit rate only saves 26.9%. Savings return when prefix reuse is high and the cache window matches the gap between requests."
+  - question: "Does prompt caching stack with Batch pricing or extended retention?"
+    answer: "Yes. The 50% Batch API discount scales input, output, cache-write, and cache-hit rates, cutting the default Sonnet 5.6 loop from $376.00 to $188.00 per month. Extended retention raises the write premium from 1.25x to 2x, which lifts the same 90%-hit loop from $376.00 to $436.00 per month and pushes break-even to two cache reads; combining Batch with extended retention lands at $218.00 per month."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Prompt caching cuts agentic coding API costs by 60–81% when a coding agent reuses a stable prefix of system instructions, tool schemas, and repository context across requests. On a 40,000-token cached prefix plus 7,000 fresh input tokens, 1,000 output tokens, and 10,000 monthly requests on Claude Sonnet 5.6, caching turns a $1,040.00 uncached bill into $376.00 at a 90% hit rate (63.8% saved); with a 100,000-token prefix and 95% hits on 20,000 requests, savings reach 80.9% ($4,400.00 down to $840.00).
+
+<ToolCallout slug="llm-token-cost-calculator" />
+
+The [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/) models this workload across 15 OpenAI GPT, Anthropic Claude, and Google Gemini models, including write premiums, hit discounts, Batch pricing, and long-context cliffs.
+
+*Source note: rates and cache multipliers match the [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing), [OpenAI API pricing](https://platform.openai.com/docs/pricing), and [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) pages checked 2026-12-28. See the [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [OpenAI prompt caching](https://platform.openai.com/docs/guides/prompt-caching), and [Gemini caching](https://ai.google.dev/gemini-api/docs/caching) guides for provider mechanics such as minimum cacheable lengths. USD estimates exclude taxes, negotiated discounts, and tool fees.*
+
+## Why agentic coding loops burn so many input tokens
+
+Chat completions are stateless: the model does not remember your last request, so an agent sends the same context again on every turn. In a coding assistant that context is large and mostly static:
+
+- The system prompt and behavior rules.
+- Tool definitions for file reads, patches, shell commands, and search.
+- Repository instructions such as `AGENTS.md`, directory maps, and style guides.
+- Long reference documents or pinned files.
+
+Every turn resends that block, then appends the changing user request, recent tool output, and current file snippets. A 40,000–100,000-token static prefix is common for agentic coding, which means input tokens dominate the bill long before output tokens matter. Prompt caching tells the provider: "this prefix was already processed; bill the repeated part as a cache read instead of full input."
+
+## How prompt caching is priced across Claude, GPT, and Gemini
+
+Providers do not use one cache formula. There are three mechanics in the calculator, and each changes the break-even math:
+
+| Mechanic | Models in this calculator | Cache miss (write) | Cache hit (read) | Break-even |
+| --- | --- | ---: | ---: | --- |
+| Write premium | Claude Fable 5.2, Opus 5.6, Sonnet 5.6, Haiku 5.5; OpenAI GPT-6.3 Astra, 6.2 Sol, 6 Luna | 1.25x base input (5m Claude / 30m GPT-6) or 2x (1h / 12h) | 0.025x–0.1x base input | 1 read for 1.25x writes; 2 reads for 2x writes |
+| Automatic | OpenAI GPT-5.6 Sol, GPT-4o, GPT-4o mini | Base input (no fee) | 0.1x (GPT-5.6 Sol) or 0.5x (GPT-4o models) | First hit saves 50%–90% |
+| Implicit | Gemini 4 Carbon, 4 Neon, Helium, 3.1 Pro Preview, 3.1 Flash-Lite | Base input (no fee) | 0.05x–0.1x base input | First hit saves 90%–95% |
+
+The write premium is the detail most cost estimates miss. When caching is on and a prefix misses, a Claude or GPT-6 request pays more than base input for those tokens — not less. That makes the break-even point a simple ratio: a 1.25x write plus one 0.05x read equals 1.30x base input, compared with 2x uncached for the same prefix over two requests, a 35% saving. With a 2x write, one write plus one read is 2.05x against 2x uncached, still 2.5% more expensive; the second read (2.10x versus 3x) is where it wins.
+
+## Worked example: a 40k-prefix coding agent on Sonnet 5.6
+
+Take the default scenario in the calculator:
+
+- **Workload:** 40,000 cached prefix tokens, 7,000 fresh input tokens, 1,000 output tokens, 10,000 requests per month.
+- **Total prompt:** 47,000 tokens per request, below every long-context threshold in the model table.
+- **Caching:** on, 90% hit rate, 5-minute retention.
+- **Model:** Claude Sonnet 5.6 at $2.00 input / $10.00 output / $0.10 cached input / $2.50 write per MTok.
+
+Per request, 90% of the 40,000-token prefix becomes 36,000 cache-hit tokens and 4,000 miss tokens:
+
+| Line item | Tokens/request | Rate | Monthly (10,000 req) |
+| --- | ---: | ---: | ---: |
+| Fresh input | 7,000 | $2.00/MTok | $140.00 |
+| Cache hits | 36,000 | $0.10/MTok | $36.00 |
+| Cache misses (writes) | 4,000 | $2.50/MTok | $100.00 |
+| Output | 1,000 | $10.00/MTok | $100.00 |
+| **Cached total** | 47,000 prompt + 1,000 output | | **$376.00** |
+| **Uncached baseline** | 47,000 prompt + 1,000 output | $2.00 / $10.00 | **$1,040.00** |
+
+Caching saves $664.00 per month (63.8%) even though 10% of prefix requests still pay the 1.25x write premium and fresh input plus output still bill at full rate. At a theoretical 100% hit rate the bill falls to $280.00 per month (73.1% saved); that is the ceiling, because the first request in each warm-cache window must write the cache.
+
+The same workload across selected models shows how mechanics and base rates interact:
+
+| Model | Caching mechanic | Monthly cost | Savings vs own uncached bill |
+| --- | --- | ---: | ---: |
+| GPT-6 Luna | Write premium (1.25x) | $20.60 | 60.4% |
+| Claude Haiku 5.5 | Write premium (1.25x) | $20.60 | 60.4% |
+| GPT-4o mini | Automatic (0.5x hits) | $49.50 | 35.3% |
+| Gemini 3.1 Flash-Lite | Implicit (0.1x hits) | $51.50 | 61.1% |
+| Claude Sonnet 5.6 | Write premium (1.25x) | $376.00 | 63.8% |
+| Gemini 3.1 Pro Preview | Implicit (0.1x hits) | $412.00 | 61.1% |
+| Gemini 4 Carbon | Implicit (0.05x hits) | $712.00 | 65.8% |
+| Claude Opus 5.6 | Write premium (1.25x) | $752.00 | 63.8% |
+| GPT-5.6 Sol | Automatic (0.1x hits) | $1,030.00 | 61.1% |
+| GPT-6.3 Astra | Write premium (1.25x) | $1,504.00 | 63.8% |
+
+GPT-4o mini illustrates the automatic-cache trade-off: no write fee makes it safe at low hit rates, but its 50% hit discount caps the saving at 35.3% even at 90% hits.
+
+## When savings reach 80%: a 100k prefix with 95% hits
+
+Bigger prefixes and steadier reuse push savings past 80%. Use 100,000 cached prefix tokens, 5,000 fresh input tokens, 1,000 output tokens, and 20,000 requests per month on Sonnet 5.6 with 95% hits:
+
+- **Uncached:** (105,000 × $2.00 + 1,000 × $10.00) / 1M × 20,000 = **$4,400.00/month**.
+- **Cached:** fresh $200.00 (5,000 × $2.00), hits $190.00 (95,000 × $0.10), misses $250.00 (5,000 × $2.50), output $200.00 (1,000 × $10.00) = **$840.00/month** — an 80.9% saving ($3,560.00/month).
+- **At 100% hits:** $600.00/month, an 86.4% saving. The remaining $600 is fresh input, output, and the ideal hit rate on the prefix.
+
+The same 100,000-token prefix at 90% hits costs $1,080.00/month (75.5% saved). Each extra 5 percentage points of cache hits removes 5,000 miss tokens per request from the 2.5x write rate and moves them to the 0.1x hit rate — a swing of 5,000 × ($2.50 − $0.10) / 1M × 20,000 = $240.00/month at this volume.
+
+## Hit-rate sensitivity and retention choices
+
+Hit rate is the single biggest lever after prefix design. Holding the 40k-prefix Sonnet 5.6 workload constant and varying only cache hit rate:
+
+| Cache hit rate | Monthly cost | Change vs uncached ($1,040.00) |
+| ---: | ---: | ---: |
+| 0% | $1,240.00 | 19.2% higher |
+| 50% | $760.00 | 26.9% lower |
+| 90% | $376.00 | 63.8% lower |
+| 95% | $328.00 | 68.5% lower |
+| 100% | $280.00 | 73.1% lower |
+
+At 0% hits, leaving caching on costs $200.00 more than turning it off because all 40,000 prefix tokens pay the 1.25x write rate. The calculator now reports this as a negative saving and an "Extra cost vs no caching" card instead of clamping savings at zero.
+
+Retention and Batch pricing shift the curve:
+
+- **Extended retention (1-hour cache on Claude, 12-hour on GPT-6):** the write multiplier doubles to 2x. On the default 40k workload the monthly bill rises from $376.00 to $436.00 (58.1% saved), and break-even needs two reads after a write. Use extended retention only when the gap between turns or jobs exceeds the short window; for turns seconds apart, the 5-minute cache is cheaper.
+- **Batch API (-50%):** halves input, output, write, and hit rates, taking the default loop from $376.00 to $188.00 per month. Pairing Batch with extended retention costs $218.00 per month on this workload.
+- **Automatic and implicit models:** retention selection has no write-fee effect on GPT-5.6 Sol, GPT-4o, GPT-4o mini, or Gemini models. The break-even card switches to "no write fee — saves on first hit."
+
+## What breaks prompt-cache savings
+
+1. **A changing prefix.** Cache hits require an exact prefix match. Timestamps, request IDs, shuffled tool definitions, per-user greetings, or regenerated JSON keys near the start of the prompt invalidate everything after them. Put stable instructions, tool schemas, and static docs first; put volatile content last.
+2. **Non-deterministic tool-schema serialization.** If your agent framework rebuilds JSON schemas with different property order on each deploy or request, the prefix changes even when the tool list looks identical. Stable serialization is part of cache hygiene.
+3. **TTL expiry between turns.** A 5-minute cache that expires during a 7-minute human pause pays the write premium again on the next request. Longer agent pauses favor extended retention; rapid turns favor short retention.
+4. **Prefixes below the provider's minimum cacheable length.** Providers ignore caching for short prefixes; check the provider's caching docs for current per-model minimums and keep them in mind when splitting a prompt into a small cached block plus a large fresh block.
+5. **Long-context cliffs count cached tokens.** A 100,000-token cached prefix plus 5,000 fresh tokens is a 105,000-token prompt, which triggers Claude Haiku 5.5's 5x tier above 100,000 tokens even at 100% cache hits. OpenAI's 272k tier and Gemini 3.1 Pro Preview's 200k tier work the same way.
+
+## How to model your own agent loop
+
+1. Open the [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/) and select **Agentic coding loop**, or enter your own cached prefix, fresh input, output, and monthly requests.
+2. If you only have text, paste a representative prompt, tool schema, or JSON payload into the text-to-token estimator and click **Use as fresh input**. It uses deterministic ratios (about 4 chars/token for prose, 3 for JSON, 3.5 for code, 1 token per CJK character) with a ±15% range.
+3. Set caching on, choose a realistic hit rate and retention window, and optionally toggle Batch pricing. Compare the selected model against the sorted 15-model table and read the cache break-even card.
+4. Check the long-context cliff alert and warnings before copying the report or JSON. For a Claude-only, turn-by-turn transcript simulation with staggered gaps between turns, use the [Claude 5.6 API Cost & Cache Calculator](/tools/claude-5-6-api-cost-cache-calculator/) alongside this cross-provider comparator.
+5. Before shipping a prompt change, trim oversized context with the [Prompt Bloat Checker](/tools/prompt-bloat-checker/), and format copied JSON output in the [JSON Formatter](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### How much can prompt caching save on agentic coding API costs?
+
+Savings depend on prefix size, hit rate, and how often the cache stays warm. On a 40,000-token prefix plus 7,000 fresh input and 1,000 output with 10,000 monthly requests on Claude Sonnet 5.6, 90% hits cut $1,040.00/month to $376.00 (63.8%), and 100% hits reach $280.00 (73.1%). At a 100,000-token prefix with 20,000 requests and 95% hits, savings reach 80.9% ($4,400.00 to $840.00).
+
+### How many cache reads do you need to break even on a cache write?
+
+With a 1.25x write premium, one cache read after the write is enough: two requests cost 1.30x base input cached versus 2x uncached, 35% cheaper. With a 2x extended write premium, one write plus one read still costs 2.5% more than uncached, so you need two cache reads (three requests total) to come out ahead. Models with no write fee save from the first cache hit.
+
+### Why did my prompt caching savings disappear at a low hit rate?
+
+Write-premium providers charge more than base input on cache misses: 1.25x for short retention and 2x for extended retention. At a 0% hit rate, the default Sonnet 5.6 loop costs $1,240.00/month instead of $1,040.00 uncached, 19.2% more. Low hit rates usually mean the prefix is changing between requests, the cache expired between turns, or the workload has too little repetition to amortize the write.
+
+### Does prompt caching stack with Batch pricing or extended retention?
+
+Yes. Batch pricing multiplies input, output, cache-write, and cache-hit rates by 0.5, cutting the default Sonnet 5.6 loop from $376.00 to $188.00/month. Extended retention doubles the write rate and raises the same loop to $436.00/month with a two-read break-even. Using both together gives $218.00/month.
+
+## Related guides and tools
+
+- Compare GPT, Claude, and Gemini list rates, cache mechanics, and long-context cliffs in [LLM API Pricing: Comparing Claude, Gemini, and GPT Token Costs](/blog/llm-api-pricing-claude-gemini-gpt/).
+- See why JSON and code inflate token counts in [Words to Tokens Rule of Thumb: Why Code and JSON Cost More Tokens](/blog/words-to-tokens-code-json-ratio/).
+- Read the build log for the cross-provider calculator in the [LLM Token Cost Calculator journey entry](/journey/llm-token-cost-calculator/).
+- Model turn-by-turn Claude agent loops, including the Haiku 5.5 100k cliff, in [Modeling Claude 5.6 Agent-Loop Cost](/blog/claude-5-6-agent-loop-cost-prompt-cache-100k-cliff/).

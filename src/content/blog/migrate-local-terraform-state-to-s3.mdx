@@ -1,0 +1,154 @@
+---
+title: "Migrate Local terraform.tfstate to S3 Without Losing Resources"
+description: "Move local terraform.tfstate to S3 safely: back up state, generate the backend block, run terraform init -migrate-state, and verify no changes."
+pubDate: 2026-12-27
+author: kabir-nair
+relatedTools: ["terraform-s3-backend"]
+tags: ["terraform", "aws", "s3", "remote-state", "migration", "terraform-init"]
+howToSteps:
+  - "Back up terraform.tfstate and save the output of terraform state list so you have a record of every managed resource."
+  - "Create the S3 bucket with versioning, encryption, public access blocked, and a TLS-only policy, plus the lock permissions for your runner."
+  - "Add the generated backend \"s3\" block to your root module with bucket, key, region, encrypt = true, and use_lockfile = true."
+  - "Run terraform init -migrate-state and answer yes when Terraform asks to copy existing state to the new backend."
+  - "Verify with terraform state list and terraform plan that every resource is present and plan reports no changes, then remove local state files from source control."
+faqs:
+  - question: "What does terraform init -migrate-state actually do?"
+    answer: "When the configured backend changes from local to S3, terraform init detects that existing state is stored in the old backend. With -migrate-state, Terraform reads the local state, writes an equivalent copy to the new S3 backend, updates .terraform/terraform.tfstate to record the new backend, and keeps a local backup of the original state. It does not recreate or modify your cloud resources; it only moves the record of them."
+  - question: "When should I use -reconfigure instead of -migrate-state?"
+    answer: "Use -migrate-state when you want Terraform to copy state from the old backend to the new one. Use -reconfigure when you intentionally do not want to copy state, for example when you have changed the backend configuration and are pointing at an already populated backend or a brand-new empty state path. Running -reconfigure during a first migration tells Terraform to ignore the local state, so the next plan will try to create everything again."
+  - question: "How do I verify nothing was lost after migrating state to S3?"
+    answer: "Run terraform state list before the migration, save the resource addresses, and compare the count and names with terraform state list afterward. Then run terraform plan. If the migration copied the full state, plan reports no changes; any proposed creates or destroys mean the state is incomplete or points at the wrong workspace. You can also confirm the object exists with aws s3 ls s3://bucket/key and check that the temporary .tflock object was deleted after the run."
+  - question: "What happens to local backups and state files after migration?"
+    answer: "Terraform writes a backup of the original state beside the local state file, so keep it outside version control until you are confident. After terraform init -migrate-state completes and terraform plan reports no changes, stop committing terraform.tfstate to git and add it to .gitignore along with terraform.tfstate.backup and terraform.tfstate.d/. State files can contain secrets in plain text, and an old committed copy is a security liability even after you move to S3."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Running Terraform on a laptop or a single build server works until two people apply at once or the machine dies. Moving the state file to an S3 backend fixes shared access, adds locking, and keeps state history through S3 versioning. The move is mostly one command, `terraform init -migrate-state`, but a few details decide whether resources survive or get duplicated. This guide walks through the safe sequence and the mistakes that cause Terraform to propose recreating everything.
+
+> Back up `terraform.tfstate`, create and harden the S3 bucket, add a `backend "s3"` block with `use_lockfile = true`, then run `terraform init -migrate-state` and answer yes to copy state. Verify with `terraform state list` and confirm `terraform plan` reports no changes before deleting local state files or committing the backend block. The migration copies the state record only; it never recreates your resources.
+
+<ToolCallout slug="terraform-s3-backend" />
+
+## Step 1: Record and back up the local state
+
+Before touching configuration, capture what Terraform currently manages:
+
+```bash
+terraform state list > resources-before.txt
+cp terraform.tfstate terraform.tfstate.backup-local
+wc -l resources-before.txt
+```
+
+`terraform state list` prints every resource address in the state. Saving it gives you an exact list to compare against after migration. The copy is a second safety net; Terraform also writes its own backup during the migration. Keep both out of git. State files can contain database passwords, API keys, and other sensitive values, so the repository should never have one in the first place.
+
+If the module uses only the default workspace, one state file is enough. If you created workspaces, local state for them lives in `terraform.tfstate.d/<workspace>/terraform.tfstate`, and each workspace needs attention.
+
+## Step 2: Create the state bucket and permissions
+
+Use the bootstrap script from the [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/) to create the bucket with versioning enabled, ACLs disabled, public access blocked, default encryption, and a TLS-only policy. The script also prints the matching IAM policy for your runner: `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state key, and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on `<key>.tflock`.
+
+The bucket must exist before the migration. If your credentials cannot create buckets, ask the account owner for a dedicated state bucket and an IAM role, then reference the role with the `assume_role` block instead of embedding credentials.
+
+## Step 3: Add the generated backend block
+
+Save the block as `backend.tf` in the root module:
+
+```hcl
+terraform {
+  required_version = ">= 1.11"
+
+  backend "s3" {
+    bucket       = "acme-terraform-state-prod"
+    key          = "network/prod/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+```
+
+The `key` must not already hold a different stack's state. Use one key per stack and environment, such as `<project>/<env>/terraform.tfstate`. If the backend is configured with partial configuration in CI, keep `bucket`, `key`, and `region` out of the block and pass them through `-backend-config=prod.s3.tfbackend`; the rest of the sequence is unchanged.
+
+## Step 4: Run `terraform init -migrate-state`
+
+```bash
+terraform init -migrate-state
+```
+
+Terraform detects that the module previously used the local backend and now uses S3, then prompts:
+
+```text
+Initializing the backend...
+Do you want to copy existing state to the new backend?
+  Pre-existing state was found while migrating the previous "local" backend to the new "s3" backend.
+  No existing state was found in the new "s3" backend.
+  Do you want to copy this state to the new "s3" backend?
+  Enter a value: yes
+```
+
+Answer `yes`. Terraform uploads the state to S3, updates `.terraform/terraform.tfstate` to record the S3 backend configuration, and saves a local backup. It does not run a plan and does not modify any resources.
+
+If Terraform reports that the new backend already contains state, stop. Either the key is wrong or another stack already uses it. Pick a different key rather than answering yes to overwrite.
+
+## Step 5: Verify the migration
+
+```bash
+terraform state list > resources-after.txt
+diff resources-before.txt resources-after.txt
+terraform plan
+aws s3 ls s3://acme-terraform-state-prod/network/prod/
+```
+
+The `diff` should show no differences. `terraform plan` should report "No changes. Your infrastructure matches the configuration." When it holds the lock, Terraform creates `network/prod/terraform.tfstate.tflock` and deletes it when the run finishes, so the final bucket listing should show only the state object. If plan proposes creating everything from scratch, the state did not migrate; do not apply. Restore the local backup and repeat the steps with the correct key and backend settings.
+
+Once verification passes:
+
+- Commit `backend.tf` and remove `terraform.tfstate`, `terraform.tfstate.backup`, and `terraform.tfstate.d/` from git, then add them to `.gitignore`.
+- Keep `resources-before.txt` and the local backup in a secure location until a second person or a CI run confirms the same plan result.
+- Run `terraform init -migrate-state` for each non-default workspace if resources remain in `terraform.tfstate.d/`.
+
+## Choosing lock behavior during the move
+
+| State location | Command | Lock after migration |
+| --- | --- | --- |
+| Local state, new S3 backend | `terraform init -migrate-state` | `use_lockfile = true` on Terraform 1.11+ |
+| Existing S3 backend with DynamoDB lock | `terraform init -reconfigure` after adding `use_lockfile = true` alongside `dynamodb_table` | Both locks until you remove `dynamodb_table` |
+| Backend values changed, no state copy wanted | `terraform init -reconfigure` | New backend settings, state not migrated |
+
+The middle row is the migration from DynamoDB locking described in [Terraform S3 Native State Locking (use_lockfile) vs DynamoDB in 2026](/blog/terraform-s3-native-lockfile-vs-dynamodb/). For first-time S3 setup details, read [Setting Up a Secure Terraform S3 Remote State Backend with State Locking](/blog/terraform-s3-backend-state-locking-setup/).
+
+## Three mistakes that lose state or duplicate resources
+
+### 1. Using `-reconfigure` on the first migration
+
+`terraform init -reconfigure` reconfigures the backend and ignores pre-existing state in the old backend. On a first migration it makes Terraform start from an empty S3 state, so the next `plan` proposes creating every resource again and an `apply` would collide with or orphan real infrastructure. Use `-migrate-state` for the first move. Reserve `-reconfigure` for later backend setting changes where you already have the state where you want it.
+
+### 2. Migrating only the default workspace
+
+Local workspaces live in `terraform.tfstate.d/<workspace>/terraform.tfstate`. Switching to `staging` after migrating the default workspace and running `terraform init -migrate-state` copies that workspace's state to `<workspace_key_prefix>/staging/<key>` if it is still local. If the workspace switch instead shows an empty plan proposing creates, check whether the state is still local or was stored under another key; do not apply until `terraform state list` matches the workspace's resources.
+
+### 3. Ignoring the KMS and lock permissions
+
+An S3 bucket encrypted with a customer-managed KMS key needs `kms:Encrypt`, `kms:Decrypt`, and `kms:GenerateDataKey` for the runner before `init -migrate-state` can write the state object. Native locking also needs `s3:DeleteObject` on `<key>.tflock`; without it, migration can upload state and then fail while releasing the lock, leaving a `.tflock` object behind. Fix the policy, run `terraform force-unlock <LOCK_ID>` if a lock ID is reported, and verify the bucket listing has no `.tflock` object after the next successful plan.
+
+## Generate the backend files
+
+The [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/) produces the `backend.tf` block, the bucket bootstrap script, and the IAM policy from three inputs: bucket, key, and Region. It validates bucket naming rules, rejects keys with leading slashes or a `.tflock` suffix, and checks that KMS and role ARNs match the bucket partition. Everything runs in the browser tab, and the Share button stores inputs in the URL hash only. Audit provider locks in the same repository with the [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/), and format JSON reports with the [JSON Formatter & Validator](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### What does terraform init -migrate-state actually do?
+
+It reads state from the old local backend, writes an equivalent copy to the configured S3 backend, records the new backend in `.terraform/terraform.tfstate`, and keeps a local backup. It moves the record of resources; it does not modify or recreate them.
+
+### When should I use -reconfigure instead of -migrate-state?
+
+Use `-migrate-state` to copy state from the old backend to the new one. Use `-reconfigure` only when you intentionally do not want to copy state, such as changing backend settings against an already populated backend. On a first migration, `-reconfigure` skips the local state and the next plan proposes recreating everything.
+
+### How do I verify nothing was lost after migrating state to S3?
+
+Compare `terraform state list` before and after the migration, then run `terraform plan` and confirm it reports no changes. Check that the state object exists in the bucket and that the `.tflock` object was removed after the run.
+
+### What happens to local backups and state files after migration?
+
+Terraform keeps a local backup beside the original state; store it securely and remove state files from git. Add `terraform.tfstate`, its backups, and `terraform.tfstate.d/` to `.gitignore`, because state can contain secrets in plain text.

@@ -1,0 +1,139 @@
+---
+title: "Words to Tokens Rule of Thumb: Why Code and JSON Cost More Tokens"
+description: "Why JSON and code cost more tokens per word: measured chars-per-token ratios, a 1,000-character comparison, and how token bloat raises API bills."
+pubDate: 2026-12-28
+author: ananya-iyer
+relatedTools: ["llm-token-cost-calculator", "json-formatter", "prompt-bloat-checker", "claude-5-6-api-cost-cache-calculator"]
+tags: ["tokens", "llm-api-pricing", "json", "code", "tokenization", "cost-estimation"]
+howToSteps:
+  - "Open the LLM Token Cost Calculator and paste a prompt, JSON payload, or code snippet into the text-to-token estimator, or click Prose, JSON, Code, or CJK to load a sample."
+  - "Compare the estimated tokens, ±15% range, characters per token, tokens per word, and tokens per 1,000 characters to see how the same character budget translates into different token counts."
+  - "Click Use as fresh input to send the estimated token count into the workload fields, then enter monthly requests and choose a model to price the difference."
+  - "Check the monthly cost split and model comparison, then copy the report or JSON; validate final billing assumptions with your provider's real tokenizer."
+faqs:
+  - question: "How many tokens are in a word?"
+    answer: "For English prose, budget roughly 1.25 to 1.5 tokens per word once spaces and punctuation are included; OpenAI's help center describes the common rule of thumb as about 4 characters per token and 100 tokens per 75 English words. Code and JSON sit much higher per whitespace-separated word because punctuation, quotes, braces, and split identifiers count as their own tokens: the calculator's built-in samples measured 1.49 tokens per word for prose, 2.29 for code, and 2.80 for JSON."
+  - question: "Why does JSON use more tokens than plain English?"
+    answer: "JSON is dense with punctuation (quotes, braces, brackets, colons, and commas), repeated keys, and numeric values, so the same character count packs fewer characters into each token. In the calculator's built-in samples, prose averaged 4.01 characters per token (about 249 tokens per 1,000 characters), while JSON averaged 3.01 characters per token (about 333 tokens per 1,000 characters), roughly 34% more tokens for the same character count."
+  - question: "How many tokens is a line of code?"
+    answer: "There is no universal tokens-per-line number because line length, indentation, and language all matter. The calculator's built-in code sample of 8 lines and 467 characters estimated 133 tokens, about 16.6 tokens per line, at roughly 3.5 characters per token. Budget from total characters or a measured tokenizer count rather than line count, and remember that minified or very long lines can pack far more tokens per line."
+  - question: "How accurate is a words-to-tokens estimate for API budgeting?"
+    answer: "A character-ratio estimate is accurate enough to compare formats and flag token bloat within about ±15%, but it is not a provider tokenizer: rare identifiers, emoji, non-Latin scripts, and symbol-heavy code can fall outside that range. Use the estimator to size and compare payloads, then confirm final billing with the provider's tokenizer or token-counting endpoint and paste the real counts into the cost calculator."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+English prose runs roughly 1.25–1.5 tokens per word — about 4 characters per token — while JSON and source code need roughly 3 and 3.5 characters per token, or about 15–35% more tokens than prose at the same character count. The reason is that tokenizers split punctuation, quotes, braces, indentation, digits, and compound identifiers into short pieces, so a payload full of JSON syntax or code symbols produces more tokens per character than plain sentences.
+
+<ToolCallout slug="llm-token-cost-calculator" />
+
+The [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/) includes a text-to-token estimator that classifies pasted text as prose, JSON, code, or CJK, reports tokens and a ±15% range, and sends the estimate straight into a cross-provider cost calculation.
+
+*Source note: OpenAI's [token help article](https://help.openai.com/en/articles/4936856-what-are-tokens-and-how-to-count-them) documents the common rule of thumb that 1 token is about 4 characters of English text and 100 tokens about 75 English words. Anthropic publishes a [token counting guide](https://platform.claude.com/docs/en/build-with-claude/token-counting), and Google publishes a [Gemini tokens guide](https://ai.google.dev/gemini-api/docs/tokens); always use a provider tokenizer for exact billing counts. Sample measurements below come from the calculator's deterministic character-ratio estimator, not a vendor tokenizer.*
+
+## The words-to-tokens rule of thumb
+
+For everyday English prose, three rules get you close before you touch a tokenizer:
+
+- **1 token ≈ 4 characters.** A 400-character paragraph is about 100 tokens.
+- **100 tokens ≈ 75 words.** That works out to about 1.33 tokens per word, or 0.75 words per token.
+- **1,000 tokens ≈ 750 words ≈ 3,000 characters**, roughly a page and a half of single-spaced text.
+
+Those rules assume ordinary prose with normal spacing and punctuation. They break down for three reasons:
+
+1. **Punctuation and formatting.** Commas, periods, quotes, and newlines may join the preceding word or become separate tokens, so densely punctuated text uses more tokens than the same word count without punctuation. The calculator's prose sample has 75 words in 449 characters and estimates 112 tokens — 1.49 tokens per word — because it includes spaces and punctuation.
+2. **Rare words and identifiers.** Tokenizers build vocabulary from common subwords. A frequent word like "request" is one token; an uncommon identifier like `fetchOrdersByTenantId` splits into several pieces.
+3. **Script and symbols.** Chinese, Japanese, and Korean characters often cost about one token each even though each character is 3 UTF-8 bytes, and emoji or unusual symbols can cost several tokens.
+
+## Why code and JSON cost more tokens
+
+Tokenizers use subword vocabularies trained on natural text, so English prose compresses well: common words and word fragments become single tokens, and spaces attach to the following word. JSON and code are not natural language — they are dense streams of punctuation, short identifiers, and numbers, which is exactly the pattern subword vocabularies compress least efficiently.
+
+**JSON inflates token counts because of syntax.** A single object line like `{ "sku": "NODE-14", "qty": 2, "unit_price": 49.9 }` contains quotes, braces, colons, commas, hyphens, digits, and a decimal point. In a real tokenizer, quotes and braces often land as separate tokens or glue awkwardly to keys, and keys such as `awaiting_fulfillment` or `webhook_sent` split into subwords. Repeated keys on every item mean the same punctuation pattern is paid for again and again. Indentation and newlines add characters too, which is why pretty-printed JSON usually tokenizes higher than minified JSON of the same data.
+
+**Code mixes identifiers, symbols, and numbers.** Source code has camelCase and snake_case names that split at case changes and underscores, operator runs like `=>`, `??`, and `===`, brackets and semicolons on nearly every line, indentation whitespace, and long numeric literals, URLs, hashes, or UUIDs. A line that looks short to a human can still be four or five tokens because each symbol and identifier fragment counts separately.
+
+**CJK and mixed text break character ratios entirely.** CJK scripts encode information much more densely per character than Latin text, so character-based estimates must switch to roughly one token per CJK character. A 64-character Chinese sample is only 64 characters but 192 UTF-8 bytes, and the estimator puts it at 62 tokens — about 969 tokens per 1,000 characters.
+
+## Measured samples: prose, JSON, code, and CJK
+
+The calculator ships with four built-in samples. Running them through the estimator produces the following measurements (open the tool, click each sample, and read the same figures):
+
+| Sample | Characters | Words | Lines | UTF-8 bytes | Est. tokens (±15% range) | Chars / token | Tokens / word | Tokens per 1,000 chars |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Prose | 449 | 75 | 1 | 449 | 112 (95–129) | 4.01 | 1.49 | 249 |
+| JSON | 412 | 49 | 11 | 412 | 137 (116–158) | 3.01 | 2.80 | 333 |
+| Code | 467 | 58 | 8 | 467 | 133 (113–153) | 3.51 | 2.29 | 285 |
+| CJK | 64 | 1 | 1 | 192 | 62 (53–71) | 1.03 | n/a | 969 |
+
+Reading the table:
+
+- **JSON uses about 34% more tokens than prose at equal character count** (333 vs 249 tokens per 1,000 characters). Its "words" metric is misleadingly high per token (2.80) because whitespace splits JSON into punctuation-heavy fragments, not real words.
+- **Code lands between prose and JSON**, about 14% more tokens per character than prose (285 vs 249).
+- **CJK is nearly 4x prose per character** (969 vs 249 tokens per 1,000 characters), with the same byte footprint roughly 3x larger.
+- **Characters per token track the estimator's configured ratios** — 4 for prose, 3 for JSON, 3.5 for code, 1 per CJK character — while tokens per word depend on how punctuation-heavy the "words" are.
+
+## What 12,000 characters costs in each format
+
+Character count is the cleaner way to compare formats. Take a 12,000-character budget — about 2,000 words of English prose — and convert it with the estimator's ratios:
+
+| Format | Approx. tokens at 12,000 characters | How it relates to prose |
+| --- | ---: | --- |
+| English prose | 3,000 | Baseline (4 chars/token) |
+| Source code | ~3,429 | ~14% more tokens (3.5 chars/token) |
+| JSON | 4,000 | ~33% more tokens (3 chars/token) |
+| CJK text | ~12,000 | ~4x more tokens (~1 token/char) |
+
+Now price the prose-versus-JSON gap on 50,000 requests per month with caching off and no output tokens (input-only comparison, standard tier, prompts far below long-context thresholds):
+
+| Model | Input rate | 3,000-token prose prompt | 4,000-token JSON prompt | JSON premium |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6 Luna | $0.10/MTok | $15.00/mo | $20.00/mo | +$5.00/mo |
+| Claude Sonnet 5.6 | $2.00/MTok | $300.00/mo | $400.00/mo | +$100.00/mo |
+| GPT-6.3 Astra | $8.00/MTok | $1,200.00/mo | $1,600.00/mo | +$400.00/mo |
+
+The format choice does not change the work the model does, yet the same 12,000 characters cost 33% more on every model when those characters are JSON instead of prose. Add output tokens and multi-turn history and the gap compounds: every subsequent turn that resends the JSON pays the premium again unless prompt caching is on and the payload is a stable cached prefix.
+
+## How the estimator decides which ratio to use
+
+The text-to-token estimator is deterministic and runs locally in the browser. It counts characters, words, lines, UTF-8 bytes, CJK characters, punctuation, digits, and whitespace, then classifies the sample:
+
+1. **Empty input** returns 0 tokens.
+2. **Valid JSON object or array** (after trimming, parsed successfully as a JSON object or array) is classified as JSON and billed at about 3 characters per token.
+3. **CJK share of 50% or more** uses 1 token per CJK character, with any remaining Latin characters at 4 characters per token. A CJK share of 8%–50% is treated as mixed text, using 1 token per CJK character and 3.5 characters per token for the non-CJK remainder.
+4. **Code detection** uses punctuation density and marker keywords: punctuation making up 14% or more of non-whitespace characters is treated as code, as are multiple code markers across multiple lines, or one marker plus at least 8% punctuation. Otherwise the sample is treated as prose.
+5. **The result** is rounded to the nearest token, shown with a ±15% range, and clamped to the first 100,000 characters so pasting a huge document cannot freeze the page.
+
+This is a budgeting model, not a tokenizer. It cannot know whether a specific provider's vocabulary merges `"unit_price"` into two tokens or four, and it does not run a BPE vocabulary in the browser. That is why every estimate is shown as a range and why final invoices should be checked against provider token counts.
+
+## How to cut token costs for JSON and code prompts
+
+1. **Minify payloads sent to the model.** Strip indentation and newlines from JSON unless the task genuinely needs pretty formatting. Keep a human-readable copy in your logs or UI, and use the [JSON Formatter](/tools/json-formatter/) when you need to inspect or validate the payload.
+2. **Send only the fields the task needs.** Dropping unused keys, nulls, verbose metadata, and repeated descriptions cuts characters and tokens directly. Compare before and after in the estimator to see the token delta.
+3. **Keep schemas and instructions terse and stable.** Short, consistent key names and enum values reduce tokens, and putting them in a stable prefix lets prompt caching discount them on every reuse. A 40,000-token cached prefix at 90% hits cuts a Sonnet 5.6 coding loop from $1,040.00 to $376.00 per month — see [How Prompt Caching Cuts Agentic AI Coding Costs by Up to 80%](/blog/prompt-caching-agentic-coding-cost-savings/).
+4. **Send focused code snippets, not whole files.** Retrieve the relevant functions or line ranges instead of pasting entire modules; trim stale comments and dead code before sending.
+5. **Measure both formats.** When you can choose between a verbose and compact representation, estimate both, then feed the real token count into the calculator's fresh input field to see the monthly difference. Cross-provider rates and long-context cliffs are compared in [LLM API Pricing: Comparing Claude, Gemini, and GPT Token Costs](/blog/llm-api-pricing-claude-gemini-gpt/).
+
+## Frequently asked questions
+
+### How many tokens are in a word?
+
+For English prose, budget roughly 1.25–1.5 tokens per word once spaces and punctuation are included. OpenAI's help center describes the common rule of thumb as about 4 characters per token and 100 tokens per 75 English words. Code and JSON measure much higher per whitespace-separated word because punctuation and split identifiers become their own tokens: 2.29 tokens per word for the code sample and 2.80 for JSON in the calculator's built-in samples.
+
+### Why does JSON use more tokens than plain English?
+
+JSON packs quotes, braces, brackets, colons, commas, digits, and repeated keys into every object, and subword tokenizers split those into many short tokens. In the built-in samples, prose averaged 4.01 characters per token while JSON averaged 3.01, so equal character counts produce about 34% more tokens for JSON (333 vs 249 tokens per 1,000 characters).
+
+### How many tokens is a line of code?
+
+There is no fixed number: it depends on line length, indentation, language, and how many symbols or long identifiers the line contains. The built-in code sample (467 characters across 8 lines) estimates 133 tokens, about 16.6 tokens per line, at 3.51 characters per token. Estimate from character count, or count tokens with your provider's tokenizer, rather than budgeting by line count.
+
+### How accurate is a words-to-tokens estimate for API budgeting?
+
+Character-ratio estimates are useful for comparing formats and spotting token bloat, and the calculator shows a ±15% range because rare identifiers, emoji, and non-Latin scripts can shift real tokenizer counts. For final billing, run the text through your provider's tokenizer or token-counting endpoint, then enter the measured token counts and current rates (or custom overrides) into the [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/).
+
+## Related guides and tools
+
+- Model prompt caching, hit-rate sensitivity, and write-premium break-even in [How Prompt Caching Cuts Agentic AI Coding Costs by Up to 80%](/blog/prompt-caching-agentic-coding-cost-savings/).
+- Compare Claude, Gemini, and GPT list rates and 272k/200k/100k cliffs in [LLM API Pricing: Comparing Claude, Gemini, and GPT Token Costs](/blog/llm-api-pricing-claude-gemini-gpt/).
+- Read how the estimator and cross-provider comparison were built in the [LLM Token Cost Calculator journey entry](/journey/llm-token-cost-calculator/).

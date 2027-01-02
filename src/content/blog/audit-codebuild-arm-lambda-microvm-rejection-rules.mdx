@@ -1,0 +1,187 @@
+---
+title: "Auditing the 10 Blockers That Break AWS CodeBuild ARM_LAMBDA_MICROVM Migrations"
+description: "All 10 AWS CodeBuild Lambda MicroVM rejection rules, config fixes for each blocker, BUILD_MICROVM_* tiers, and create-project commands."
+pubDate: 2026-12-25
+author: aarav-mehta
+relatedTools: ["codebuild-lambda-microvm-migrator", "terraform-lockfile-verifier", "cloudformation-stack-alias-validator"]
+tags: ["aws-codebuild", "lambda-microvm", "ci-cd", "terraform", "cloudformation"]
+howToSteps:
+  - "Paste the CodeBuild project JSON, BatchGetProjects output, CloudFormation template, or Terraform aws_codebuild_project resource into the AWS CodeBuild Lambda MicroVM Migrator."
+  - "Read the readiness report: each of the 10 rejection rules shows PASS or FAIL with the found value, the source line where available, and the exact config fix."
+  - "Choose a BUILD_MICROVM_* tier and runtime image tag, or leave Auto to keep an existing MicroVM tier and a valid image tag."
+  - "Copy the migrated create-project JSON (unsupported fields removed, timeout clamped to 480) and the aws codebuild create-project command."
+  - "Replace any REPLACE placeholders from CloudFormation !Ref or !GetAtt values and Terraform references, then run the command or apply the same changes to your template."
+faqs:
+  - question: "What are the 10 CodeBuild Lambda MicroVM rejection rules?"
+    answer: "AWS rejects a project or build on ARM_LAMBDA_MICROVM when it uses a non-ARM environment type, a timeout over 480 minutes, a custom image or non-managed image, private registry credentials, SERVICE_ROLE image pull credentials, VPC connectivity, Amazon EFS file systems, reserved capacity fleets, computeConfiguration, batch builds or BUILD_BATCH webhooks, local caching, a Docker image server, hostKernel, or debugSessionEnabled."
+  - question: "Why does my CodeBuild project get rejected on ARM_LAMBDA_MICROVM?"
+    answer: "The usual causes are a timeout over 480 minutes, an x86 image such as aws/codebuild/amazonlinux-x86_64-standard, a LOCAL or LOCAL_CUSTOM_CACHE cache type, a vpcConfig or fileSystemLocations block, or a buildBatchConfig. Check every field with the validator before you run create-project, because CodeBuild rejects the project or the build when any one of them is present."
+  - question: "Which images and compute types work with Lambda MicroVM compute?"
+    answer: "Use computeType BUILD_MICROVM_BASE_512MB, BUILD_MICROVM_BASE_1GB, BUILD_MICROVM_BASE_2GB, BUILD_MICROVM_BASE_4GB, or BUILD_MICROVM_BASE_8GB with environment type ARM_LAMBDA_MICROVM. Images must come from aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard with a supported tag such as python3.14, nodejs24, go1.27, corretto25, dotnet10, ruby4.0, or rust1.99, and imagePullCredentialsType must be CODEBUILD."
+  - question: "Can I keep VPC, EFS, or batch builds on Lambda MicroVM?"
+    answer: "No. Lambda MicroVM builds run outside your VPC and reject vpcConfig, fileSystemLocations, buildBatchConfig, registryCredential, and SERVICE_ROLE image pulls. Keep builds that need private subnets, EFS, or batch orchestration on EC2 compute, and move only the builds that fit the MicroVM limits."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+AWS CodeBuild rejects an `ARM_LAMBDA_MICROVM` project or build that uses x86, a timeout over 480 minutes, a non-managed image or registry credentials, VPC or EFS, fleets or computeConfiguration, batch builds, local cache, a Docker image server, hostKernel, or debugSessionEnabled. The validator checks all 10 rules in your browser, removes the blocked fields, and generates a `BUILD_MICROVM_*` create-project command.
+
+<ToolCallout slug="codebuild-lambda-microvm-migrator" />
+
+The [AWS CodeBuild Lambda MicroVM Migrator](/tools/codebuild-lambda-microvm-migrator/) audits CodeBuild project JSON, BatchGetProjects output, CloudFormation templates (JSON or YAML), and Terraform `aws_codebuild_project` resources against all 10 rejection rules, then produces the migrated project payload and CLI command for any `BUILD_MICROVM_*` tier. Everything runs in the browser tab, and CloudFormation or Terraform references stay visible as `REPLACE` placeholders instead of guessed values.
+
+## What AWS shipped on 14 December 2026
+
+AWS CodeBuild added **Lambda MicroVM compute** on 14 December 2026 ([AWS What's New](https://aws.amazon.com/about-aws/whats-new/2026/12/codebuild-lambda-microvm-support)). Each build runs in its own isolated MicroVM, starts faster than EC2 builds, supports Docker when privileged mode is enabled, and can run for up to 8 hours (480 minutes). A MicroVM runs at a base size and scales up to four times its base vCPU and memory while the build needs them.
+
+The important planning detail is how narrow the supported surface is. Lambda MicroVM compute uses **CodeBuild-managed images only**, from `aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard`, all on Amazon Linux 2023 for `aarch64`. It is available in 21 AWS Regions, it does not support x86_64, VPC connectivity, Amazon EFS, custom images, private registries, reserved capacity fleets, attribute-based compute, batch builds, local caching, a Docker image server, `hostKernel`, or Session Manager debugging. Existing buildspec files work unchanged, and `StartBuild` accepts `computeTypeOverride` to change the tier for one build.
+
+## The 10 hard rejection rules and the config fix for each
+
+The CodeBuild User Guide says plainly that CodeBuild **rejects a project or build** that uses any of these ([Run builds on Lambda MicroVM compute](https://docs.aws.amazon.com/codebuild/latest/userguide/lambda-microvm.html)). Each row maps the documented limitation to the field that triggers it and the migration action the [validator](/tools/codebuild-lambda-microvm-migrator/) applies.
+
+| # | Rejection rule | What triggers it | Fix applied by the migrator |
+| --- | --- | --- | --- |
+| 1 | ARM architecture only | `environment.type` is anything other than `ARM_LAMBDA_MICROVM` (for example `LINUX_CONTAINER` or `ARM_CONTAINER`) | Set `environment.type` to `ARM_LAMBDA_MICROVM`; x86_64 MicroVM builds do not exist |
+| 2 | Timeout 5 to 480 minutes | `timeoutInMinutes` over 480 or under 5 | Clamp to 480 or 5; missing timeout becomes the 60-minute default |
+| 3 | Managed image only | Image outside `aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard:<tag>`, `imagePullCredentialsType: SERVICE_ROLE`, `registryCredential`, custom entrypoints | Write the managed image tag, set `imagePullCredentialsType` to `CODEBUILD`, remove `registryCredential` |
+| 4 | No VPC or EFS | `vpcConfig` or non-empty `fileSystemLocations` | Remove `vpcConfig` and `fileSystemLocations` |
+| 5 | No fleets or attribute-based compute | `environment.fleet` or `environment.computeConfiguration` | Remove both fields; use an on-demand `BUILD_MICROVM_*` tier |
+| 6 | No batch builds | `buildBatchConfig`, or a webhook with `buildType: BUILD_BATCH` | Remove `buildBatchConfig`; change webhook build type to `BUILD` |
+| 7 | No local caching | `cache.type` is `LOCAL` or `LOCAL_CUSTOM_CACHE` | Rewrite to `NO_CACHE`, or `S3` when a bucket location exists |
+| 8 | No Docker image server | `environment.dockerServer` | Remove `dockerServer`; use `privilegedMode: true` for Docker |
+| 9 | No hostKernel | `environment.hostKernel` | Remove `hostKernel` |
+| 10 | No Session Manager debugging | `debugSessionEnabled: true` | Remove `debugSessionEnabled` |
+
+Two rules deserve emphasis because they fail in subtler ways than the others. Rule 3 is not only about the image string: a project that points at the right Lambda MicroVM repository but sets `imagePullCredentialsType: SERVICE_ROLE` is still rejected, and so is a project with any `registryCredential`. Rule 7 rejects the cache **type**, not the cache modes: `cache.type: S3` with `LOCAL_SOURCE_CACHE` modes is allowed, while `cache.type: LOCAL` is rejected.
+
+## Compute types: base, peak, and disk
+
+The compute type name is the **base** memory, not the peak. A `BUILD_MICROVM_BASE_2GB` build runs at 2 GiB and 1 vCPU and can scale up to 8 GiB and 4 vCPUs while it needs them; disk space scales with the tier ([compute types reference](https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-compute-types.html)).
+
+| `computeType` | Base memory | Base vCPUs | Peak memory | Peak vCPUs | Max disk space |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BUILD_MICROVM_BASE_512MB` | 0.5 GiB | 0.25 | 2 GiB | 1 | 10 GB |
+| `BUILD_MICROVM_BASE_1GB` | 1 GiB | 0.5 | 4 GiB | 2 | 16 GB |
+| `BUILD_MICROVM_BASE_2GB` | 2 GiB | 1 | 8 GiB | 4 | 32 GB |
+| `BUILD_MICROVM_BASE_4GB` | 4 GiB | 2 | 16 GiB | 8 | 64 GB |
+| `BUILD_MICROVM_BASE_8GB` | 8 GiB | 4 | 32 GiB | 16 | 128 GB |
+
+If a build runs out of disk space, move up a tier. To change the tier for one build without editing the project, pass `computeTypeOverride` to `StartBuild`:
+
+```bash
+aws codebuild start-build \
+  --project-name checkout-api \
+  --compute-type-override BUILD_MICROVM_BASE_4GB
+```
+
+## Supported image tags
+
+Every supported image uses the same repository and a runtime tag ([Lambda MicroVM compute images](https://docs.aws.amazon.com/codebuild/latest/userguide/lambda-microvm-compute-images.html)):
+
+- **dotnet:** `dotnet10`
+- **Go:** `go1.26`, `go1.27`
+- **Java (Corretto):** `corretto11`, `corretto17`, `corretto21`, `corretto25`
+- **Node.js:** `nodejs22`, `nodejs24`, `nodejs26`
+- **Python:** `python3.11`, `python3.12`, `python3.13`, `python3.14`, `python3.15`
+- **Ruby:** `ruby3.4`, `ruby4.0`
+- **Rust:** `rust1.99`
+
+For example: `aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard:python3.14`. The validator rejects any other repository, any unknown tag, and any pull credential setting other than `CODEBUILD`.
+
+## Before and after: a blocked project and its create-project command
+
+Here is a typical pre-migration CodeBuild project that breaks every rule:
+
+```json
+{
+  "name": "checkout-api",
+  "source": { "type": "GITHUB", "location": "https://github.com/acme/checkout-api" },
+  "artifacts": { "type": "NO_ARTIFACTS" },
+  "environment": {
+    "type": "LINUX_CONTAINER",
+    "computeType": "BUILD_GENERAL1_MEDIUM",
+    "image": "aws/codebuild/amazonlinux-x86_64-standard:5.0",
+    "privilegedMode": true,
+    "imagePullCredentialsType": "SERVICE_ROLE",
+    "dockerServer": { "computeType": "BUILD_GENERAL1_MEDIUM" },
+    "hostKernel": "LINUX_KERNEL_4"
+  },
+  "serviceRole": "arn:aws:iam::111122223333:role/codebuild-checkout-api",
+  "timeoutInMinutes": 720,
+  "cache": { "type": "LOCAL", "modes": ["LOCAL_SOURCE_CACHE"] },
+  "vpcConfig": { "vpcId": "vpc-0a1b2c3d", "subnets": ["subnet-1"], "securityGroupIds": ["sg-1"] },
+  "fileSystemLocations": [{ "identifier": "efs-cache", "type": "EFS" }],
+  "buildBatchConfig": { "serviceRole": "arn:aws:iam::111122223333:role/batch" },
+  "debugSessionEnabled": true
+}
+```
+
+The migrator reports **10 of 10 rules failed**, lists each fix, and generates this command for the selected tier and runtime:
+
+```bash
+aws codebuild create-project \
+  --name checkout-api \
+  --source 'type=GITHUB,location=https://github.com/acme/checkout-api' \
+  --artifacts 'type=NO_ARTIFACTS' \
+  --service-role 'arn:aws:iam::111122223333:role/codebuild-checkout-api' \
+  --timeout-in-minutes 480 \
+  --environment 'type=ARM_LAMBDA_MICROVM,computeType=BUILD_MICROVM_BASE_2GB,image=aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard:python3.14,privilegedMode=true' \
+  --region us-east-1
+```
+
+For projects that also carry environment variables, `logsConfig`, or an inline buildspec, the **Migrated JSON** tab contains the full `CreateProject` payload. Save it and run `aws codebuild create-project --cli-input-json file://checkout-api.json`. Existing projects can reuse the same fields with `update-project`.
+
+## Three edge cases that decide whether the migration works
+
+### 1. x86 images and native binaries do not carry over
+
+Changing `environment.type` to `ARM_LAMBDA_MICROVM` is not enough if your build produces native dependencies or Docker images for x86_64. Lambda MicroVM is `aarch64` only, so a Dockerfile that starts `FROM --platform=linux/amd64 node:24` or a build that downloads an x86 binary fails or produces an image that will not run on Graviton or ARM Fargate. The validator warns when the original image is an x86 or Windows CodeBuild image. Rebuild multi-arch images with `docker buildx build --platform linux/arm64`, and confirm each base image publishes an arm64 manifest.
+
+### 2. CloudFormation intrinsics and Terraform references are kept as placeholders
+
+A CloudFormation template usually sets `ServiceRole: !GetAtt CodeBuildRole.Arn` and a Terraform resource usually sets `service_role = aws_iam_role.codebuild.arn`. Neither value exists until the stack or plan runs, so the migrator cannot expand it. Rather than inventing a fake ARN or dropping the field, it writes an explicit placeholder such as `<REPLACE:GetAtt CodeBuildRole.Arn>` into the migrated JSON and CLI command, lists it under Warnings, and counts it in the report summary. Replace every placeholder before you run the command; the Terraform and CloudFormation source files themselves are not edited by the tool.
+
+### 3. Docker needs privileged mode, and VPC-dependent builds must stay on EC2
+
+Builds run as root on Lambda MicroVM, so `yum` and `dnf` installs work, and Docker runs inside the build's own MicroVM when `privilegedMode` is `true`. If an inline buildspec contains `docker build`, `docker run`, or `docker compose` and `privilegedMode` is not true, the migrator raises a warning. Separately, builds that reach RDS or ElastiCache in private subnets, mount EFS, or rely on step-to-step batch orchestration cannot move at all: keep those projects on EC2 compute and migrate only the stateless builds. Also confirm your Region is one of the 21 supported Regions; the tool warns when the Region you enter is not on the list.
+
+## How the validator handles JSON, CloudFormation, and Terraform
+
+- **Format detection.** JSON is parsed as a single CodeBuild project, BatchGetProjects output (`projects` array), an array of projects, or a CloudFormation template with `AWS::CodeBuild::Project` resources. YAML templates use a focused CloudFormation parser that handles mappings, sequences, inline lists and maps, quoted strings, comments, block scalars, and tags such as `!Ref` and `!GetAtt`. Terraform configs are parsed from `resource "aws_codebuild_project"` blocks, including nested `environment`, `cache`, `vpc_config`, `file_system_locations`, `build_batch_config`, `source`, `artifacts`, and `logs_config` blocks and heredoc buildspecs.
+- **Batch checks in one pass.** Paste a BatchGetProjects export or a template with dozens of projects; each project gets its own verdict, rule list, warnings, and CLI command. The CLI tab writes a separate JSON file name per project and adds `-2`, `-3` suffixes when names collide.
+- **Deterministic errors.** Malformed JSON returns the line and column; malformed YAML and Terraform return the line number; the input cap is 512,000 characters and 100 projects in the UI (131,072 bytes over MCP). Unsupported fields are removed only in the generated payload, never from your source file.
+
+## Frequently asked questions
+
+### What are the 10 CodeBuild Lambda MicroVM rejection rules?
+
+AWS rejects a project or build on `ARM_LAMBDA_MICROVM` when it uses a non-ARM environment type, a timeout over 480 minutes, a custom or non-managed image, private registry credentials, `SERVICE_ROLE` image pull credentials, VPC connectivity, Amazon EFS file systems, reserved capacity fleets, `computeConfiguration`, batch builds or `BUILD_BATCH` webhooks, local caching, a Docker image server, `hostKernel`, or `debugSessionEnabled`. The [migrator](/tools/codebuild-lambda-microvm-migrator/) checks each one separately and shows the found value with the fix.
+
+### Why does my CodeBuild project get rejected on ARM_LAMBDA_MICROVM?
+
+The usual causes are a timeout over 480 minutes, an x86 image such as `aws/codebuild/amazonlinux-x86_64-standard`, a `LOCAL` or `LOCAL_CUSTOM_CACHE` cache type, a `vpcConfig` or `fileSystemLocations` block, or a `buildBatchConfig`. Check every field before you run `create-project`, because CodeBuild rejects the project or the build when any one of them is present.
+
+### Which images and compute types work with Lambda MicroVM compute?
+
+Use `BUILD_MICROVM_BASE_512MB`, `BUILD_MICROVM_BASE_1GB`, `BUILD_MICROVM_BASE_2GB`, `BUILD_MICROVM_BASE_4GB`, or `BUILD_MICROVM_BASE_8GB` with environment type `ARM_LAMBDA_MICROVM`. Images must come from `aws/codebuild/amazonlinux-aarch64-lambda-microvm-standard` with a supported tag such as `python3.14`, `nodejs24`, `go1.27`, `corretto25`, `dotnet10`, `ruby4.0`, or `rust1.99`, and `imagePullCredentialsType` must be `CODEBUILD`.
+
+### Can I keep VPC, EFS, or batch builds on Lambda MicroVM?
+
+No. Lambda MicroVM builds run outside your VPC and reject `vpcConfig`, `fileSystemLocations`, `buildBatchConfig`, `registryCredential`, and `SERVICE_ROLE` image pulls. Keep builds that need private subnets, EFS, or batch orchestration on EC2 compute, and move only the builds that fit the MicroVM limits.
+
+## Related tools in this cluster
+
+- Check provider hashes and pins in your Terraform working directory with the [Terraform Lockfile Hash & Pin Verifier](/tools/terraform-lockfile-verifier/).
+- Validate stack aliases and IAM policies before changing CloudFormation projects with the [CloudFormation Stack Alias & IAM Validator](/tools/cloudformation-stack-alias-validator/).
+- Reformat or diff the migrated create-project JSON with the [JSON Formatter](/tools/json-formatter/).
+- Browse more CI and developer utilities in the [developer tools category](/tools/category/developer/).
+- Read the build log in the [AWS CodeBuild Lambda MicroVM Migrator journey entry](/journey/codebuild-lambda-microvm-migrator/).
+
+## Sources
+
+- [AWS What's New: AWS CodeBuild now supports Lambda MicroVM compute](https://aws.amazon.com/about-aws/whats-new/2026/12/codebuild-lambda-microvm-support)
+- [AWS CodeBuild User Guide: Run builds on Lambda MicroVM compute](https://docs.aws.amazon.com/codebuild/latest/userguide/lambda-microvm.html)
+- [AWS CodeBuild User Guide: Lambda MicroVM compute images](https://docs.aws.amazon.com/codebuild/latest/userguide/lambda-microvm-compute-images.html)
+- [AWS CodeBuild User Guide: Build environment compute modes and types](https://docs.aws.amazon.com/codebuild/latest/userguide/build-env-ref-compute-types.html)
+- [AWS CLI Command Reference: codebuild create-project](https://docs.aws.amazon.com/cli/latest/reference/codebuild/create-project.html)
