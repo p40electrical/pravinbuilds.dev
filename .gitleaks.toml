@@ -1,0 +1,14 @@
+title = "pravinbuilds.dev gitleaks config"
+
+# Keep every default gitleaks rule; only add narrowly scoped allowlists below.
+[extend]
+useDefault = true
+
+# Documented fake example credentials that appear verbatim in tool tests, demo
+# data and guides. Each entry is a literal placeholder, never a real secret, so
+# any other key in the repository is still reported.
+[allowlist]
+description = "Fake example values shipped with tool tests and guides"
+regexes = [
+  '''sk_live_51Nexample''',
+]

@@ -1,0 +1,129 @@
+---
+title: "Setting Requests vs Limits in Kubernetes to Cut Cloud Costs Without Throttling"
+description: "Requests reserve capacity and drive cloud cost; limits cap usage. Learn why CPU limits throttle, memory limits OOMKill, and how to right-size pods safely."
+pubDate: 2026-12-27
+author: aarav-mehta
+relatedTools: ["k8s-resource-calculator", "kubernetes-pod-resize-linter", "docker-run-to-compose"]
+tags: ["kubernetes", "devops", "cost-optimization", "cloud"]
+howToSteps:
+  - "Measure CPU and memory working sets for 7 to 14 days and read the 95th percentile for each container."
+  - "Set CPU requests near the measured 95th percentile, set memory requests from steady working set, and keep memory limits above peak usage with headroom."
+  - "Paste the manifest and node allocatable values into the Kubernetes CPU and Memory Calculator to see pod totals, QoS class, and pods per node."
+  - "Roll out the change, then watch container_cpu_cfs_throttled_seconds_total, OOMKilled restarts, and node request utilization before sizing further."
+faqs:
+  - question: "Do Kubernetes requests or limits decide how much I pay for nodes?"
+    answer: "Requests decide what the scheduler reserves, so the sum of pod requests on a node is what forces you to add nodes and what autoscalers such as Cluster Autoscaler react to. Limits do not reserve capacity and do not reduce the node count. Rightsizing requests to real usage is the lever that cuts cloud cost without adding throttling."
+  - question: "Why does my pod get throttled when the node has idle CPU?"
+    answer: "A CPU limit is enforced as a CFS quota per 100ms period, independent of node load. A container limited to 250m may run for 25ms of each period; if it needs 60ms of CPU in a burst, it is throttled for the remaining time even on an idle node. Removing the CPU limit or raising it above burst usage stops that throttling."
+  - question: "What happens if I set a limit but no request?"
+    answer: "Kubernetes copies the limit into the request when no admission controller sets a default. A container with only limits.cpu: 1 and limits.memory: 1Gi requests 1 CPU and 1Gi and becomes Guaranteed, so deleting the request does not lower the scheduler reservation or the cost. The calculator shows defaulted requests with an asterisk."
+  - question: "Should I remove CPU limits in Kubernetes?"
+    answer: "For latency-sensitive services, removing limits.cpu (or setting it well above peak usage) removes CFS throttling while CPU requests still reserve fair-share capacity during node contention. Keep memory limits: memory is incompressible, and without a limit one container can push a node into kernel OOM kills. Measure throttling first and change one workload class at a time."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Requests tell the scheduler how much CPU and memory to reserve; limits cap what a container may use. CPU above a limit is throttled (slowed), not killed; memory above a limit triggers OOMKilled. Requests drive cloud cost because nodes must fit the sum of requests, so match requests to real usage and set memory limits with headroom.
+
+<ToolCallout slug="k8s-resource-calculator" />
+
+Right-sizing is a two-variable problem. Lowering requests frees node capacity and can remove nodes, but it also lowers a pod's share of CPU under contention. Lowering limits reduces the scheduling footprint not at all, and it adds throttling or OOM kills. The [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) sums requests, limits, sidecars, and the init peak from a manifest, reports the QoS class, and estimates how many pods fit on a node with given allocatable CPU and memory.
+
+## Requests vs limits: what each one controls
+
+| Field | Who reads it | What it does | When it is exceeded |
+| --- | --- | --- | --- |
+| `requests.cpu` | Scheduler, kubelet, CPU shares | Reserves CPU capacity on a node and sets relative CPU weight under contention | Nothing is killed; the container competes by weight |
+| `requests.memory` | Scheduler, kubelet, eviction manager | Reserves memory for placement and sets the OOM score adjustment | Pod is evicted earlier under node memory pressure |
+| `limits.cpu` | Linux CFS bandwidth controller | Caps CPU time per 100ms quota period | Container is throttled for the rest of the period |
+| `limits.memory` | Linux cgroup memory controller | Caps charged memory (RSS, page cache, kernel memory) | Kernel OOM killer kills the process: `OOMKilled` |
+| Neither set | Scheduler | Pod is treated as needing zero (BestEffort) | First to be evicted under node pressure |
+
+Two rules change the picture more often than people expect. First, if a container sets a limit and no request, Kubernetes copies the limit into the request unless an admission controller such as a LimitRange already set a default. Second, requests are what autoscalers and bin-packing use, so a Deployment that reserves 2 CPU per pod but uses 0.3 cores still costs you the nodes to hold 2 CPU per pod.
+
+## CPU throttling vs memory OOMKilled
+
+CPU is compressible: the kernel can take CPU time away and give it back later, so exceeding a CPU limit slows the workload. Memory is incompressible: the kernel cannot take back a page that a process is using, so exceeding a memory limit kills the largest offender in the cgroup.
+
+| Resource | Over request | Over limit | Signal to watch | Typical fix |
+| --- | --- | --- | --- | --- |
+| CPU | Lower share under node contention | CFS throttling, higher tail latency | `container_cpu_cfs_throttled_seconds_total` ÷ (`container_cpu_cfs_periods_total` × 0.1) | Raise or remove `limits.cpu`; set requests from p95 usage |
+| Memory | Evicted before Guaranteed pods under pressure | `OOMKilled`, exit code 137, restart loop | `container_memory_working_set_bytes`, restart count, `lastState.terminated.reason` | Raise `limits.memory` with headroom; lower requests only to measured working set |
+
+A throttling ratio above 5–10% on a latency-sensitive service is a signal to look at CPU limits, especially when the node is not CPU-saturated. For batch jobs, some throttling is normal and a CPU limit can protect neighbours.
+
+## How many pods fit per node at your current requests?
+
+Use the sample Deployment from the calculator: 3 replicas of a pod with `api` (500m CPU, 512Mi), `worker` (250m CPU, 1Gi), and a `metrics-proxy` sidecar (100m CPU, 64Mi), plus a `migrate` init container (250m CPU, 256Mi).
+
+- Steady-state requests per pod: CPU `500m + 250m + 100m = 850m`, memory `512Mi + 1Gi + 64Mi = 1600Mi`.
+- Init peak: `250m` CPU and `256Mi`, lower than steady state, so the scheduler uses `850m` and `1600Mi`.
+- At 3 replicas: `2550m` (2.55 cores) of CPU requests and `4800Mi` (4.69 GiB) of memory requests.
+- On a node with 8 CPU and 16Gi allocatable: `floor(8000m ÷ 850m) = 9` pods by CPU and `floor(16384Mi ÷ 1600Mi) = 10` pods by memory, so 9 pods fit and the node is CPU-bound.
+
+Now change only the requests. If measured p95 CPU usage shows the pod needs `600m` instead of `850m`, then `floor(8000m ÷ 600m) = 13` pods fit on the same node, 4 more than before, with no new hardware. The memory bound is `10` pods, so memory becomes the bottleneck once CPU requests drop below `800m`. That is the check to run before adding nodes: find the bound resource, lower the request that is above real usage, and confirm the other resource does not cap the gain.
+
+## 3 requests-vs-limits edge cases
+
+### 1. A limit-only container still reserves full capacity
+
+A manifest with `limits.cpu: 1` and `limits.memory: 1Gi` and no `requests` block becomes Guaranteed: Kubernetes copies the limit into the request, so the pod reserves 1 CPU and 1Gi. Deleting requests does not make the pod cheaper. The calculator marks defaulted requests with `*` in the table and the report, and the QoS class confirms the effect.
+
+### 2. Guaranteed pods are still throttled by CPU limits
+
+Guaranteed sets requests equal to limits and raises eviction priority, but the CPU limit is still a CFS quota. A pod with `requests.cpu: 250m` and `limits.cpu: 250m` is throttled whenever it wants more than 25ms of CPU in a 100ms period. If latency matters, keep the request and raise or remove the limit; the [Kubernetes pod resize linter](/tools/kubernetes-pod-resize-linter/) checks whether the new values can be applied in place without a restart.
+
+### 3. Sidecars and init containers raise the pod request
+
+The scheduler does not use the sum of app containers alone. Sidecars (`initContainers` with `restartPolicy: Always`) run for the whole pod lifetime and count toward the steady-state sum; each init container is scored together with the sidecars listed before it, and the highest init value competes with the steady sum. A pod with a 300m sidecar listed before an 800m init container and 500m of app containers has a steady sum of 800m but an init peak of 1100m, so the node must fit 1100m. The calculator reports steady state and init peak separately and uses the higher value for node fit.
+
+## How to right-size requests and limits without throttling
+
+1. Collect 7 to 14 days of CPU and memory usage per container. Use the 95th percentile of CPU and a high percentile of working-set memory as starting points, not averages.
+2. Set `requests.cpu` near measured p95 CPU. Set `requests.memory` to the steady working set. Keep `limits.memory` 20–50% above peak working set, or equal to a well-understood fixed heap.
+3. For latency-sensitive services, remove `limits.cpu` or set it well above burst usage, and compare `container_cpu_cfs_throttled_seconds_total` before and after. Keep memory limits.
+4. Paste the updated manifest and node allocatable values into the [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) to see pod totals, the QoS class, defaulted requests, and pods per node.
+5. Roll out gradually, then watch throttling ratio, OOMKilled restarts, and node request utilization. Adjust one variable per rollout so the cause of any change is clear.
+
+For a CPU-constrained API, this usually means raising or removing the CPU limit while keeping memory limits tight enough to catch leaks:
+
+```yaml
+resources:
+  requests:
+    cpu: 500m      # measured p95 usage
+    memory: 512Mi  # steady working set
+  limits:
+    memory: 1Gi    # headroom above peak; no CPU limit, so no CFS throttling
+```
+
+## Frequently asked questions
+
+### Do Kubernetes requests or limits decide how much I pay for nodes?
+
+Requests decide. The scheduler only places a pod if a node can satisfy its requests, and autoscalers add nodes when pods do not fit, so the sum of requests sets the node count and the bill. Limits neither reserve capacity nor reduce nodes. Lowering requests that sit above measured usage is what cuts cost without adding throttling. Check the effect with the [calculator's node fit estimate](/tools/k8s-resource-calculator/).
+
+### Why does my pod get throttled when the node has idle CPU?
+
+A CPU limit is enforced as a CFS quota per 100ms period, regardless of node load. A container limited to `250m` may run for 25ms in each 100ms period; a 60ms burst is throttled for the rest of the period even if the node is idle. Raise or remove the limit, or move the workload to a container sized for its burst.
+
+### What happens if I set a limit but no request?
+
+Kubernetes copies the limit into the request when no admission mechanism applies a default. A container with only `limits.cpu: 1` and `limits.memory: 1Gi` requests 1 CPU and 1Gi and is Guaranteed, so removing the request does not lower the reservation or cost. The calculator shows defaulted requests with an asterisk and counts them in the totals.
+
+### Should I remove CPU limits in Kubernetes?
+
+For latency-sensitive services, removing `limits.cpu` or setting it above peak burst usage removes CFS throttling while CPU requests still give fair-share weight under contention. Keep memory limits: memory is incompressible, and one unbounded container can consume a node until the kernel kills pods. Measure throttling and OOMKilled counts before and after, and change one workload class at a time.
+
+## Related tools and guides
+
+- [Kubernetes CPU and Memory Calculator](/tools/k8s-resource-calculator/) — totals, QoS, init peak, and pods per node from one manifest.
+- [Kubernetes CPU millicores explained](/blog/kubernetes-cpu-millicores-explained/) — millicore math and rounding rules.
+- [MiB vs MB in Kubernetes YAML](/blog/kubernetes-mib-vs-mb-oomkilled/) — the `512m` memory trap and unit gaps.
+- [5 validation traps that leave pod resizes stuck in PodResizePending](/blog/kubernetes-pod-resize-pending-validation-traps/) — apply resizes in place safely.
+
+## Sources
+
+- [Resource Management for Pods and Containers](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers)
+- [Pod Quality of Service Classes](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos)
+- [Effective Pod requests and limits](https://kubernetes.io/docs/concepts/resource-management/effective-pod-requests-limits/)
+- [Sidecar Containers](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers)
+- [Assign CPU Resources to Containers and Pods](https://kubernetes.io/docs/tasks/configure-pod-container/assign-cpu-resource)

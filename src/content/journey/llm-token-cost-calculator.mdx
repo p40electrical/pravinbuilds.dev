@@ -1,0 +1,41 @@
+---
+title: "LLM Token Cost Calculator: Cross-Provider Pricing & Cache Break-Even"
+description: "Ship log: a cross-provider GPT, Claude, and Gemini cost calculator with cache break-even, long-context cliffs, and a text-to-token estimator."
+pubDate: 2026-12-28
+author: ananya-iyer
+relatedTools: ["llm-token-cost-calculator", "claude-5-6-api-cost-cache-calculator", "llm-image-token-calculator", "prompt-bloat-checker", "json-formatter"]
+---
+
+The LLM Token Cost Calculator is live: [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/).
+
+The existing Claude 5.6 cost calculator answers a turn-by-turn question for one provider. Most teams picking a model for an agent or batch pipeline ask a different one: given the same cached prefix, fresh input, output volume, and monthly requests, how do 15 OpenAI, Anthropic, and Google models compare once prompt-cache mechanics and long-context cliffs are included? This tool answers that in the browser, with a heuristic text-to-token estimator for when you have text but not token counts yet.
+
+## What shipped
+
+- **15 models across three providers.** Published USD-per-MTok rates checked 2026-12-28 for six OpenAI GPT models (GPT-6.3 Astra, GPT-6.2 Sol, GPT-6 Luna, GPT-5.6 Sol, GPT-4o, GPT-4o mini), four Claude models (Fable 5.2, Opus 5.6, Sonnet 5.6, Haiku 5.5), and five Gemini models (4 Carbon, 4 Neon, Helium, 3.1 Pro Preview, 3.1 Flash-Lite).
+- **Three cache mechanics in one simulation.** Write-premium models bill cache misses at 1.25x (short) or 2x (extended) base input with hits at 0.025x–0.1x; automatic models (GPT-5.6 Sol, GPT-4o, GPT-4o mini) have no write fee; Gemini uses implicit caching with no write fee. The break-even card reports minimum cache reads, total requests, and the one-write/one-read penalty or saving.
+- **Long-context cliff alerts.** OpenAI's 272,000-token tier, Gemini 3.1 Pro Preview's 200,000-token tier, and Claude Haiku 5.5's 5x cliff above 100,000 tokens are evaluated per request on cached prefix plus fresh input, with a triggered/near/safe status and the exact monthly premium.
+- **Text-to-token estimator.** Paste prose, JSON, code, or CJK and get estimated tokens with a ±15% range, detected content type, chars per token, tokens per word, and UTF-8 bytes. Four built-in samples make the format differences measurable, and one click sends the estimate into the fresh input field.
+- **Scenario presets, reports, sharing, and chaining.** Four presets (agentic coding loop, 500k-token prompt, JSON extraction batch, support chat with a 1-hour cache), Report and JSON tabs, per-model custom rate overrides that preserve long-context tiers and write multipliers, URL-hash sharing, a JSON Formatter handoff, and a `remote-and-stdio` MCP adapter (`llm_token_cost_calculator`).
+
+## One technical lesson: clamping savings at zero hid the cache-write penalty
+
+The calculator initially computed savings as `Math.max(0, uncachedMonthly - cachedMonthly)` for both the selected model and every comparison row. That looked harmless: "savings" should never be negative, right?
+
+It is wrong for cache-write-premium models. On the default Sonnet 5.6 loop (40,000-token prefix, 7,000 fresh input, 1,000 output, 10,000 requests, caching on, short retention), a 0% cache hit rate means every request pays the 1.25x write rate on the full prefix. The bill is $1,240.00 per month versus $1,040.00 with caching off — $200.00 more. The clamp turned that into "$0.00 saved, 0% lower", which reads as "caching didn't help" when the truth is "caching cost you 19.2% more." The same masking affected the comparison table's Saved column, which showed 0% instead of a negative saving when a model's write premium outweighed its hit rate.
+
+The fix was to report signed savings everywhere: `uncachedMonthly - cachedMonthly` without clamping. At 0% hits the monthly card now switches to "Extra cost vs no caching" and shows $200.00/mo and 19.2% higher, the text report says "costs $200.00/month more (19.2% higher)", and the comparison table's Saved column carries the negative percentage with a footnote explaining that a negative value means caching costs more. A unit test pins the 0%-hit case to -$200.00 and -19.23% so the penalty cannot silently disappear again.
+
+## Verification
+
+Verified with Biome formatting and linting, `pnpm typecheck`, 36 Vitest tests (31 logic and boundary tests plus 5 MCP adapter tests), `pnpm build` with Pagefind indexing, `pnpm test:seo`, `pnpm seo:cadence`, and Playwright smoke tests at desktop and `375px` mobile widths.
+
+## Progress
+
+Every tool in this series ships with pure TypeScript unit tests, a companion guide, and a build log. Display numbers are assigned at build time so parallel branches never collide.
+
+Companion guides:
+
+- [LLM API Pricing: Comparing Claude, Gemini, and GPT Token Costs](/blog/llm-api-pricing-claude-gemini-gpt/)
+- [How Prompt Caching Cuts Agentic AI Coding Costs by Up to 80%](/blog/prompt-caching-agentic-coding-cost-savings/)
+- [Words to Tokens Rule of Thumb: Why Code and JSON Cost More Tokens](/blog/words-to-tokens-code-json-ratio/)

@@ -1,0 +1,44 @@
+---
+title: "Terraform S3 Backend Config Generator"
+description: "Ship log for the Terraform S3 backend generator: HCL block, bootstrap script, least-privilege IAM, and locking checks in the browser."
+pubDate: 2026-12-27
+author: kabir-nair
+relatedTools: ["terraform-s3-backend", "terraform-lockfile-verifier", "json-formatter"]
+---
+
+The Terraform S3 Backend Config Generator is live: [Terraform S3 Backend Config Generator](/tools/terraform-s3-backend/).
+
+The seed was "generate Terraform S3 backend config block." A bare generator for that is a five-line template, so the useful part is everything around the block that people get wrong: whether locking is on at all, which IAM actions the `.tflock` object needs, what `encrypt = false` does to `kms_key_id`, and how the bucket itself should be hardened. The tool turns three inputs (bucket, key, Region) into a checked set of three files.
+
+## What shipped
+
+- **Three locking modes with truthful versions.** `native` emits `use_lockfile = true` with `required_version = ">= 1.11"`, `dynamodb` emits `dynamodb_table` with a medium deprecation warning, and `both` emits both locks for a migration window. Picking a mode matters because `use_lockfile` defaults to `false`, so a block with neither setting has no locking.
+- **Validation with field-specific errors.** Bucket names are checked against S3 rules: 3 to 63 characters, lowercase, no adjacent dots, no IPv4-like names, and none of the reserved prefixes or suffixes such as `xn--`, `sthree-`, `-s3alias`, `--ol-s3`, `.mrap`, `--x-s3`, or `--table-s3`. State keys reject leading or trailing slashes, empty segments, `.` or `..` segments, whitespace, backslashes, control characters, and a `.tflock` suffix. Region, profile, role ARN, DynamoDB table, KMS key, and workspace prefix each get their own check.
+- **Bootstrap script.** A Bash script creates the bucket (with the `LocationConstraint` branch for Regions other than `us-east-1`), enables versioning, disables ACLs, blocks public access, sets default encryption to SSE-S3 or SSE-KMS, attaches a TLS-only bucket policy using the correct partition, and creates the DynamoDB lock table when the mode asks for it.
+- **Least-privilege IAM JSON.** Separate statements for `s3:ListBucket` with an `s3:prefix` condition, `GetObject` and `PutObject` on the state key (no delete), `GetObject`, `PutObject`, and `DeleteObject` on `<key>.tflock`, optional workspace state access, optional DynamoDB lock actions, and optional KMS actions.
+- **Warnings and verdict.** High, medium, and info findings cover disabled encryption, ignored KMS keys, partition and Region mismatches for role and KMS ARNs, DynamoDB deprecation, ignored tables in native mode, and state keys without a `.tfstate` suffix. The workspace shows a verdict banner, counts, the findings list, and tabbed output.
+- **Sharing, chaining, and MCP.** Inputs round-trip through a compressed URL hash. The IAM JSON tab can be sent to the JSON Formatter. A `terraform_s3_backend` MCP adapter exposes the same pure logic with a 64 KB input cap.
+
+## The lesson: two backend settings silently disagree
+
+The first version treated `encrypt` and `kms_key_id` as independent fields and rendered whatever the user typed. That produces a block that looks encrypted in review but is not using the KMS key: the S3 backend only applies `kms_key_id` while `encrypt = true`, and without it the value is ignored. The AWS Prescriptive Guidance backend chapter says the same in one sentence. A generator that copies the input verbatim hides that trap.
+
+The fix was to make the conflict visible instead of papering over it. When `encrypt` is false and a KMS key is supplied, the tool raises two high-severity findings (`ENCRYPTION_DISABLED` and `KMS_IGNORED`), drops `kms_key_id` from the emitted HCL and the IAM policy, and sets the verdict to risk. Dropping it was a deliberate choice: emitting it would tell the reader their key is in use when Terraform ignores it. The unit tests pin that behavior, including that the KMS statement disappears from the IAM policy and that the bootstrap script falls back to SSE-S3.
+
+A second detail came from reading the S3 backend permissions notes carefully. Terraform never deletes the state file, so `s3:DeleteObject` belongs on `<key>.tflock` only, not on the state key. Earlier policies I had written granted delete on both. Splitting the statements also means a plan-only CI role can be scoped to the lock object. The generator now emits three statements for the default native workspace: list, read-write state, and lock management, with the lock object's `DeleteObject` isolated in its own statement.
+
+One more accuracy check changed copy rather than code. `workspace_key_prefix` defaults to `env:` when omitted, so non-default workspaces live at `<prefix>/<workspace>/<key>`. The field hint and the guides say that explicitly so teams who use workspaces do not ship an IAM policy that only allows the bare key.
+
+## Verification
+
+I ran Biome, `pnpm typecheck`, Vitest logic and MCP tests, a production build, the SEO verifier, the cadence gate, and the Playwright smoke suite for this tool at desktop and 375px widths. The Playwright check loaded the example and confirmed `#tool-output` was non-empty with no console errors. I did not visually inspect the rendered page in a browser.
+
+## Progress
+
+Every tool in this series ships with companion guides and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+Companion guides:
+
+- [Setting Up a Secure Terraform S3 Remote State Backend with State Locking](/blog/terraform-s3-backend-state-locking-setup/)
+- [Terraform S3 Native State Locking (use_lockfile) vs DynamoDB in 2026](/blog/terraform-s3-native-lockfile-vs-dynamodb/)
+- [Migrate Local terraform.tfstate to S3 Without Losing Resources](/blog/migrate-local-terraform-state-to-s3/)

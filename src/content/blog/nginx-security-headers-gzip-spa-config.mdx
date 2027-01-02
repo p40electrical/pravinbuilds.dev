@@ -1,0 +1,195 @@
+---
+title: "Adding Security Headers and Gzip/Brotli Compression to Your Nginx SPA Config"
+description: "Production Nginx header checklist for SPAs: security headers, HSTS, CSP, gzip_types, and why add_header in a location drops inherited headers."
+pubDate: 2026-12-26
+author: kabir-nair
+relatedTools: ["nginx-spa-config-generator", "cache-control-parser", "cors-preflight-tester"]
+tags: ["nginx", "security-headers", "gzip", "brotli", "csp", "hsts", "spa"]
+howToSteps:
+  - "Put the security headers in /etc/nginx/snippets/security-headers.conf with the always parameter on each add_header."
+  - "Include that snippet in every location that sets its own add_header, such as the hashed asset cache and index.html locations."
+  - "Enable HTTPS first, then add Strict-Transport-Security; add a Content-Security-Policy only after checking the browser console."
+  - "Turn on gzip with gzip_vary and a gzip_types list that leaves out text/html."
+  - "Add Brotli only with the ngx_brotli module or a distro package such as libnginx-mod-brotli, then verify headers with curl -sI."
+faqs:
+  - question: "Why do security headers vanish on some routes after I add Cache-Control in a location?"
+    answer: "Nginx inherits add_header directives from the parent level only if the current level defines no add_header of its own. A location /assets/ block with Cache-Control therefore drops every server-level header there. Repeat the headers with an include in each location that adds a header, and put always on each one so they also appear on 4xx and 5xx responses."
+  - question: "Is it safe to turn on HSTS immediately?"
+    answer: "No. Strict-Transport-Security tells browsers to refuse plain HTTP for max-age seconds, and includeSubDomains extends that to every subdomain. Turn it on only after HTTPS works for every name on the certificate, start with a short max-age during rollout if unsure, and remove includeSubDomains if other subdomains still serve HTTP."
+  - question: "What Content-Security-Policy works for a Vite React app?"
+    answer: "A Vite production build emits external module scripts, so script-src 'self' works. Most React apps use inline style props or CSS-in-JS, which need style-src 'self' 'unsafe-inline'; tighten later with hashes. Start with default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' and add third-party origins only where the console reports a violation."
+  - question: "Should gzip_types include text/html, and does Nginx support Brotli out of the box?"
+    answer: "Leave text/html out of gzip_types: Nginx always compresses HTML when gzip is on and rejects text/html in the list. Brotli is not in stock Nginx packages; it needs the ngx_brotli module or a distribution package such as libnginx-mod-brotli. Keep gzip enabled as the fallback and add Brotli only when the module is installed."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Security headers and compression are two small blocks of Nginx config with one shared trap: both use `add_header`, and `add_header` does not behave the way most people expect once a `location` block adds its own header.
+
+> Nginx inherits `add_header` directives from the server level only when the location adds none of its own, so put security headers in a snippet and include it in every location that sets `Cache-Control`. Enable `gzip on;`, list compressible types without `text/html`, and add HSTS only after HTTPS works. Brotli needs the `ngx_brotli` module.
+
+<ToolCallout slug="nginx-spa-config-generator" />
+
+## The production header checklist
+
+<div className="overflow-x-auto">
+
+| Header | Value | What it does | Watch out for |
+| --- | --- | --- | --- |
+| `X-Content-Type-Options` | `nosniff` | Stops browsers from guessing a MIME type and running a text file as a script | Safe on every site |
+| `X-Frame-Options` | `SAMEORIGIN` | Blocks your pages from loading inside another site's frames | Use `DENY` if nothing embeds your app; conflicts with `frame-ancestors` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Sends the full URL only to your own origin, and the origin to other hosts | `no-referrer` breaks some analytics attribution |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), payment=()` | Turns off browser features the app does not use | Keep any feature the app needs, for example `clipboard-write=(self)` |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Forces HTTPS for a year in supporting browsers | Only after HTTPS works everywhere; remove `includeSubDomains` if other subdomains are HTTP |
+| `Content-Security-Policy` | Site-specific | Restricts which scripts, styles, images, and connections the page may load | Test in the console first; inline scripts need hashes or nonces |
+
+</div>
+
+Put the first four (and HSTS when TLS is on) in one snippet:
+
+```nginx
+# /etc/nginx/snippets/security-headers.conf
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+```
+
+The `always` parameter matters. Without it, Nginx adds the header only on 200, 201, 204, 206, 301, 302, 303, 304, 307, and 308 responses. A 401 or 500 response would arrive without `nosniff` or HSTS.
+
+## The `add_header` inheritance rule that breaks SPAs
+
+Nginx documents this behaviour for `add_header`: these directives are inherited from the previous configuration level if and only if there are no `add_header` directives defined on the current level.
+
+A typical SPA cache config trips it immediately:
+
+```nginx
+server {
+    include /etc/nginx/snippets/security-headers.conf;
+
+    location ^~ /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+}
+```
+
+Every `/assets/` response now has `Cache-Control` but none of the server-level security headers. Nginx sees one `add_header` in the location and stops inheriting the rest.
+
+The fix is to include the snippet in the location as well. The location's own set replaces the inherited set, and the values match:
+
+```nginx
+    location ^~ /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location = /index.html {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        try_files $uri $uri/ /index.html;
+    }
+```
+
+The same rule applies to `add_header` inside an `if` block and to `expires`, which itself sets `Expires` and `Cache-Control` and therefore counts as a cache header but does not suppress inheritance. Audit every location after adding any header directive.
+
+## Does the header apply? Check the response, not the file
+
+```bash
+curl -sI https://app.example.com/ | grep -iE 'content-type-options|frame-options|strict-transport|content-security'
+
+curl -sI https://app.example.com/assets/index-abc123.js | grep -iE 'cache-control|content-type-options'
+```
+
+Run both. The first shows the shell, the second shows whether a location-level cache rule dropped the security headers. For 404 and 500 responses, use a URL that returns those statuses and check that the headers are still present because of `always`.
+
+## Compression: a production gzip block
+
+```nginx
+gzip on;
+gzip_vary on;
+gzip_comp_level 6;
+gzip_min_length 1024;
+gzip_proxied any;
+gzip_types text/plain text/css application/javascript application/json application/xml application/manifest+json image/svg+xml;
+```
+
+<div className="overflow-x-auto">
+
+| Directive | Value | Reason |
+| --- | --- | --- |
+| `gzip` | `on` | Turns compression on; Nginx defaults to off |
+| `gzip_vary` | `on` | Adds `Vary: Accept-Encoding` so caches store compressed and uncompressed copies separately |
+| `gzip_comp_level` | `6` | Middle of 1–9; level 9 spends far more CPU for tiny savings |
+| `gzip_min_length` | `1024` | Skips small responses where the header overhead is not worth it |
+| `gzip_proxied` | `any` | Compresses responses for requests that came through a proxy or CDN |
+| `gzip_types` | list above | Compresses text-based assets; `text/html` is always included implicitly |
+
+</div>
+
+Three details that trip people up:
+
+- **Never add `text/html` to `gzip_types`.** Nginx rejects it as a duplicate of the always-compressed HTML type.
+- **Fonts and images are already compressed.** `woff2`, `png`, `jpg`, and `webp` do not shrink with gzip; listing them wastes CPU.
+- **`gzip_static on;` serves precompressed files.** If your build writes `app.js.gz` next to `app.js`, this directive serves the `.gz` file without compressing on each request. Vite needs a build plugin to produce those files; Nginx alone does not create them.
+
+## Brotli: a module, not a setting
+
+Brotli is not built into Nginx packages from nginx.org. It arrives through the `ngx_brotli` module or a distribution package such as `libnginx-mod-brotli`. If the module is not installed, a `brotli on;` directive stops Nginx from starting with `unknown directive "brotli"`.
+
+Check before adding it:
+
+```bash
+nginx -V 2>&1 | tr ' ' '\n' | grep -i brotli
+```
+
+With the module installed, add Brotli and keep gzip for older clients:
+
+```nginx
+brotli on;
+brotli_comp_level 5;
+brotli_min_length 1024;
+brotli_types text/plain text/css application/javascript application/json application/xml application/manifest+json image/svg+xml;
+```
+
+Browsers prefer Brotli when they send `Accept-Encoding: br, gzip`, and fall back to gzip when they do not. `brotli_vary on` has the same purpose as `gzip_vary`.
+
+## CSP for a Vite React SPA, without breaking the page
+
+A Vite production build writes external module scripts into `assets/`, so `script-src 'self'` works for the bundle itself. The friction is usually styles and connections:
+
+- **Inline styles.** React's `style={{...}}` attribute and CSS-in-JS libraries generate inline styles, which need `style-src 'unsafe-inline'`. Strict CSP supporters can move to hashes or nonces later.
+- **API calls.** If the app calls the same origin through an `/api/` proxy, `connect-src 'self'` covers it. A direct call to another origin, such as a hosted Supabase or Stripe endpoint, must be listed.
+- **WebSockets.** Modern browsers treat same-origin `wss://` connections as covered by `'self'`; a different origin needs to be listed explicitly.
+- **Frames.** `frame-ancestors 'self'` matches `X-Frame-Options: SAMEORIGIN`. Do not set `frame-ancestors 'none'` while `X-Frame-Options` says `SAMEORIGIN`.
+
+Load the app with the header on, open the browser console, and fix each reported violation before you remove `'unsafe-inline'` or add an origin. A CSP that blocks your own bundle is worse than no CSP.
+
+## Why one generator keeps the header set consistent
+
+The [Nginx SPA Config Generator](/tools/nginx-spa-config-generator/) writes the security-headers snippet once and includes it in the hashed asset location, the `index.html` location, the SPA fallback, and the API location, so the inheritance rule cannot silently drop a header. It also emits the gzip block, optional HSTS and CSP lines, and the matching `curl` checks, locally in your browser.
+
+To confirm how the cache headers on the shell and the hashed bundles interact with a CDN, paste them into the [Cache-Control parser](/tools/cache-control-parser/) or read [Best Cache-Control Headers for Hashed Assets, HTML, and JSON APIs](/blog/best-cache-control-headers-for-spa-html-json/).
+
+## Frequently asked questions
+
+### Why do security headers vanish on some routes after I add Cache-Control in a location?
+
+Nginx inherits `add_header` directives only when the current level defines none. A location that adds `Cache-Control` replaces the whole inherited set. Include the security-headers snippet in that location, and use `always` so the headers also appear on 4xx and 5xx responses.
+
+### Is HSTS safe to enable immediately?
+
+Only after HTTPS works for every name on the certificate. HSTS tells browsers to refuse plain HTTP for the `max-age` period, and `includeSubDomains` extends it to every subdomain. Remove `includeSubDomains` if any subdomain still serves HTTP during the rollout.
+
+### What Content-Security-Policy works for a Vite React app?
+
+Start with `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'`. Add third-party origins only when the console reports a violation, and tighten `'unsafe-inline'` later with hashes.
+
+### Should gzip_types include text/html, and does Nginx support Brotli out of the box?
+
+No to both. Nginx always compresses HTML when gzip is on and rejects `text/html` in `gzip_types`. Brotli requires the `ngx_brotli` module or a distribution package such as `libnginx-mod-brotli`; without it, a `brotli on;` line prevents Nginx from starting.
