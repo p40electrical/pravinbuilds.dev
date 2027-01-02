@@ -1,0 +1,43 @@
+---
+title: "Env File Diff"
+description: "Ship log for the .env file diff: dotenv parsing with line-accurate errors, missing and blank key detection, and a report that never prints secret values."
+pubDate: 2026-12-28
+author: kabir-nair
+relatedTools: ["env-file-diff", "docker-run-to-compose", "ci-log-exfil-auditor"]
+---
+
+The .env file diff is live: [Compare .env Files for Missing Keys](/tools/env-file-diff/).
+
+Release managers kept asking the same question in different words: production works, staging works, the new deploy failed, and the candidate `.env` is missing one key or has a blank value that passed a presence check. A JSON diff does not read dotenv syntax, and pasting secrets into a hosted formatter is not an option.
+
+## What shipped
+
+- **Dotenv parsing with line and column errors.** The parser handles comments, blank lines, `export` prefixes, single and double quoted values with escapes, inline comments after whitespace, BOM, and CRLF. The first malformed line stops the parse with the exact line and column, shown under the file that failed.
+- **Four blocking checks and two advisory ones.** Missing keys in the target, blank target values, placeholder values, and duplicate keys are reported alongside value drift and extra target keys. Duplicate keys keep the last assignment, like dotenv loaders, and list every line where the key appears.
+- **A READY verdict.** The target is READY only when every reference key is present with a non-empty, non-placeholder value. Value drift and extra keys stay informational because environments differ and extra local keys are normal.
+- **Three outputs.** A text report for a release ticket, a JSON report for automation (also exposed through an MCP adapter), and a template of missing keys. None of them contains a value.
+- **No-upload UI.** Both editors, the ignore list, and the output live behind `ph-no-capture`, the report recomputes as you type, the ignore list accepts key names and `*` globs, and the share link is limited to inputs under 12,000 characters combined.
+
+The unit tests cover the sample release check, quoting and comment parsing, malformed lines with expected columns, duplicates, placeholder patterns, glob ignores, Unicode values, empty files, and the key-count cap.
+
+## The lesson: a diff of secrets should compare values and still never print them
+
+The first draft printed differing values side by side, like every other diff tool. It took one review comment to kill that: the report is meant to be pasted into a release ticket, and printing `DATABASE_URL` from both files would copy production credentials into an issue tracker. A presence check does not need the values.
+
+So the diff compares values in memory and writes only key names, statuses, and line numbers. The output is less detailed on purpose. If a reviewer needs to see the value, the file is already open on their machine.
+
+A smaller parsing lesson followed the same theme. Dotenv syntax is deceptively loose: `FOO="a # b" # comment` keeps the hash inside the quotes and drops the one after them, `FOO=abc#def` keeps the hash because no whitespace precedes it, and `export FOO=1` is valid. Getting those three right mattered because the tool's promise is deterministic line reporting, and a value parsed incorrectly shows up as false drift in the report.
+
+## Limits stated on the page
+
+The tool does not read secret managers, validate value formats, or prove a secret is correct. It also does not treat a blank reference value as required. Those limits sit under the output so nobody mistakes READY for a full deployment test.
+
+## Verification
+
+Biome, `pnpm typecheck`, Vitest for the tool and MCP adapter, the production Astro build with Pagefind, the SEO verifier, the cadence gate with `SEO_BASE_REF=origin/main`, and the Playwright smoke suite for this tool were run. The rendered page was not inspected visually in a browser.
+
+## Progress
+
+Every tool ships with companion guides and a build log. Display numbers are assigned at build time, so parallel work never collides.
+
+The three companion guides cover the [pre-deploy parity checklist](/blog/prevent-production-outage-missing-env-keys-before-deploy/), [keeping .env.example synced in git](/blog/keep-env-example-synced-in-git/), and [comparing secrets offline without cloud uploads](/blog/compare-env-files-offline-without-cloud-uploads/).
