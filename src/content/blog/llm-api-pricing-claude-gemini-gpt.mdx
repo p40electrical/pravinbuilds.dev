@@ -1,0 +1,164 @@
+---
+title: "LLM API Pricing: Comparing Claude, Gemini, and GPT Token Costs"
+description: "Compare Claude, Gemini, and GPT token costs: cache write premiums, hit discounts, 272k/200k/100k cliffs, and a 500k-token worked example."
+pubDate: 2026-12-28
+author: ananya-iyer
+relatedTools: ["llm-token-cost-calculator", "claude-5-6-api-cost-cache-calculator", "llm-image-token-calculator", "json-formatter"]
+tags: ["llm-api-pricing", "claude", "gemini", "gpt", "token-costs", "prompt-caching"]
+howToSteps:
+  - "Open the LLM Token Cost Calculator and pick a scenario preset or choose one of 15 OpenAI GPT, Anthropic Claude, and Google Gemini models."
+  - "Enter cached prefix tokens, fresh input tokens per request, output tokens per request, monthly requests, cache hit rate, retention window, and whether you use Batch pricing."
+  - "Optional: paste a prompt, JSON payload, or code sample into the text-to-token estimator to estimate tokens with about 4 chars/token for prose, 3 for JSON, 3.5 for code, and 1 token per CJK character."
+  - "Review the selected model's monthly cost split, cache break-even, long-context cliff alert, and sorted cross-provider comparison, then copy the report or JSON or enter custom rate overrides."
+faqs:
+  - question: "Which is cheaper per token: Claude, Gemini, or GPT?"
+    answer: "It depends on workload size and caching. At 500,000 prompt tokens plus 2,000 output tokens over 100 monthly requests with caching off, GPT-4o mini is cheapest at $7.62/month, GPT-6 Luna is $10.15/month and Gemini 3.1 Flash-Lite is $12.80/month, while Claude Haiku 5.5's 100k cliff pushes it to $25.50/month and GPT-6.3 Astra's 272k long-context tier makes it the most expensive at $812.00/month. For small prompts with 90% cache hits on a 40,000-token prefix, GPT-6 Luna and Claude Haiku 5.5 tie at $20.60/month for 10,000 requests, with Sonnet 5.6 and GPT-6.2 Sol at $376.00/month."
+  - question: "How does prompt caching pricing differ across Claude, GPT, and Gemini?"
+    answer: "Claude and GPT-6.3 Astra, 6.2 Sol, and 6 Luna charge a cache-write premium (1.25x base input for 5-minute Claude or 30-minute GPT-6 caches, 2x for 1-hour or 12-hour caches) and bill cache hits at 0.025x-0.1x input. GPT-5.6 Sol, GPT-4o, and GPT-4o mini use automatic caching with no write fee, and Gemini uses implicit caching with no write fee. Models with a 1.25x write premium pay back after one cache read (two requests total); 2x extended writes need two reads (three requests)."
+  - question: "Which models have long-context price cliffs, and at what prompt length?"
+    answer: "OpenAI GPT-6.3 Astra, 6.2 Sol, 6 Luna, and GPT-5.6 Sol move to roughly 2x input and 1.5x-1.65x output rates above 272,000 prompt tokens; Gemini 3.1 Pro Preview moves from $2/$12 to $4/$18 per MTok above 200,000 tokens; and Claude Haiku 5.5 moves to 5x rates ($0.50 input, $2.50 output, $0.05 cache hits) above 100,000 tokens. The threshold is evaluated per request using all prompt tokens, including cached prefix and fresh input, and applies only when the prompt is strictly above the threshold."
+  - question: "How accurate is the built-in text-to-token estimator?"
+    answer: "It is a deterministic budgeting heuristic, not a model tokenizer: about 4 characters per token for English prose, 3 for JSON, 3.5 for source code, and 1 token per CJK character, with valid JSON detected automatically and every estimate shown as a +/-15% range. Identifiers, punctuation, digits, and non-English scripts can shift real tokenizer counts beyond that band, so measure with your provider's tokenizer for final billing checks. The calculator itself reads published list prices checked 2026-12-28 and supports custom rate overrides."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Claude, Gemini, and GPT API pricing is not one dollars-per-million-tokens number: every request is multiplied by base input and output rates, prompt-cache write and hit rates, and a long-context tier once the prompt crosses 272,000 tokens (OpenAI GPT-6 and GPT-5.6 Sol), 200,000 tokens (Gemini 3.1 Pro Preview), or 100,000 tokens on Claude Haiku 5.5. On a 500,000-token prompt with 2,000 output tokens and 100 requests per month, the cheapest of the 15 models below costs $7.62 per month and the most expensive bills $812.00 per month.
+
+<ToolCallout slug="llm-token-cost-calculator" />
+
+The [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/) runs the same workload across GPT, Claude, and Gemini models in your browser, models cache break-even and long-context cliffs, and estimates token counts from pasted prose, JSON, or code.
+
+*Source note: rates reflect the official [Anthropic API pricing](https://platform.claude.com/docs/en/about-claude/pricing), [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing), and [OpenAI API pricing](https://platform.openai.com/docs/pricing) pages checked 2026-12-28. USD estimates exclude taxes, negotiated discounts, tool fees such as web search, and Gemini explicit cache storage ($4.50 per MTok-hour). Always confirm current rates before committing a production budget.*
+
+## LLM API pricing at a glance
+
+The table lists published standard-tier list prices in USD per 1M tokens. "Cache hit" is the discounted rate for cached prefix tokens; "Write" is the premium charged on cache misses for the short and extended retention windows. A dash means the provider discounts hits automatically without a write fee.
+
+| Model | Input ($/MTok) | Output ($/MTok) | Cache hit | Cache write (short / extended) | Long-context tier |
+| --- | ---: | ---: | ---: | ---: | --- |
+| GPT-6.3 Astra | $8.00 | $40.00 | $0.40 | $10.00 / $20.00 | >272k: $16 / $60, hit $0.80 |
+| GPT-6.2 Sol | $2.00 | $10.00 | $0.10 | $2.50 / $5.00 | >272k: $4 / $15, hit $0.20 |
+| GPT-6 Luna | $0.10 | $0.50 | $0.01 | $0.125 / $0.25 | >272k: $0.20 / $0.75, hit $0.02 |
+| GPT-5.6 Sol | $5.00 | $30.00 | $0.50 | Automatic (none) | >272k: $10 / $45, hit $1.00 |
+| GPT-4o | $2.50 | $10.00 | $1.25 | Automatic (none) | Flat rates |
+| GPT-4o mini | $0.15 | $0.60 | $0.075 | Automatic (none) | Flat rates |
+| Claude Fable 5.2 | $8.00 | $40.00 | $0.20 | $10.00 / $16.00 | Flat rates |
+| Claude Opus 5.6 | $4.00 | $20.00 | $0.20 | $5.00 / $8.00 | Flat rates |
+| Claude Sonnet 5.6 | $2.00 | $10.00 | $0.10 | $2.50 / $4.00 | Flat rates |
+| Claude Haiku 5.5 | $0.10 | $0.50 | $0.01 | $0.125 / $0.20 | >100k: 5x all rates ($0.50 / $2.50, hit $0.05) |
+| Gemini 4 Carbon | $4.00 | $20.00 | $0.20 | Implicit (none) | Flat rates |
+| Gemini 4 Neon | $3.00 | $15.00 | $0.15 | Implicit (none) | Flat rates |
+| Gemini Helium | $1.50 | $7.50 | $0.075 | Implicit (none) | Flat rates |
+| Gemini 3.1 Pro Preview | $2.00 | $12.00 | $0.20 | Implicit (none) | >200k: $4 / $18, hit $0.40 |
+| Gemini 3.1 Flash-Lite | $0.25 | $1.50 | $0.025 | Implicit (none) | Flat rates |
+
+A few pricing details are easy to miss when reading list prices side by side:
+
+- **OpenAI has two cache mechanics in this table.** GPT-6.3 Astra, GPT-6.2 Sol, and GPT-6 Luna charge 1.25x base input for a 30-minute cache write and 2x for a 12-hour write, with hit rates of 0.05x-0.1x. GPT-5.6 Sol, GPT-4o, and GPT-4o mini have no write premium; GPT-5.6 Sol still saves 90% on cache hits, while GPT-4o and GPT-4o mini save 50%.
+- **Anthropic's hit discount is model-specific.** Claude Fable 5.2 bills cache reads at 0.025x input, Opus 5.6 and Sonnet 5.6 at 0.05x, and Haiku 5.5 at 0.10x. Writes are uniformly 1.25x base input for 5-minute caches and 2x for 1-hour caches.
+- **Google's implicit caching has no write fee in this model.** Gemini 4 Carbon, 4 Neon, and Helium bill hits at 5% of input; Gemini 3.1 Pro Preview and 3.1 Flash-Lite bill hits at 10%. Gemini 4 Carbon and 4 Neon also publish 50% Batch/Flex pricing and higher-priority tiers that are not part of the standard-rate comparison, and Gemini 3.1 Pro Preview's explicit cache storage fee ($4.50 per MTok-hour) is excluded.
+- **Google's list price can be promotional.** The Gemini pricing page also carries a newer Flash tier with promotional rates that expires at the end of 2026. That model is not in the 15-model table for that reason; when a vendor changes rates, enter custom overrides in the calculator instead of trusting a stale table.
+
+## Prompt caching math: write premiums vs automatic hits
+
+Prompt caching works because chat APIs are stateless: every request resends the system prompt, tool schemas, and any shared context. When a provider recognizes a repeated prefix, those tokens bill as cache reads instead of full input. The complication is that providers split into two camps:
+
+| Provider set | Cache write multiplier | Cache hit multiplier | Minimum requests to beat uncached |
+| --- | ---: | ---: | --- |
+| Claude 5m / GPT-6 30m cache | 1.25x base input | 0.025x-0.1x | 1 write + 1 read (2 requests) |
+| Claude 1h / GPT-6 12h cache | 2.00x base input | 0.025x-0.1x | 1 write + 2 reads (3 requests) |
+| GPT-5.6 Sol automatic | 1.00x (no premium) | 0.1x | First hit saves 90% |
+| GPT-4o / GPT-4o mini automatic | 1.00x (no premium) | 0.5x | First hit saves 50% |
+| Gemini implicit | 1.00x (no premium) | 0.05x-0.1x | First hit saves 90%-95% |
+
+Using a 1-hour cache when turns are 20 seconds apart costs more than a 5-minute cache because the 2x write premium buys no extra hits. Conversely, if turns are 7 minutes apart, a 5-minute cache expires between every request and bills the 1.25x write on every call, while the 1-hour cache stays warm. The [Claude 5.6 cache break-even guide](/blog/claude-5-6-agent-loop-cost-prompt-cache-100k-cliff/) works through the staggered-gap case in detail.
+
+## Worked example: a 500,000-token prompt across all 15 models
+
+Consider a long-context workload: 400,000 tokens of cached prefix plus 100,000 fresh input tokens equals a 500,000-token prompt, with 2,000 output tokens per request, 100 requests per month, caching off, and standard (non-Batch) pricing. Caching is turned off to isolate base rates and cliffs; with caching on, the cache-hit discount would reduce the bill, but the 500,000-token total still determines the pricing tier.
+
+| # | Model | Prompt tier | Per request | Monthly (100 req) |
+| ---: | --- | --- | ---: | ---: |
+| 1 | GPT-4o mini | Standard | $0.0762 | $7.62 |
+| 2 | GPT-6 Luna | Long context (>272k) | $0.1015 | $10.15 |
+| 3 | Gemini 3.1 Flash-Lite | Standard | $0.1280 | $12.80 |
+| 4 | Claude Haiku 5.5 | 5x cliff (>100k) | $0.2550 | $25.50 |
+| 5 | Gemini Helium | Standard | $0.7650 | $76.50 |
+| 6 | Claude Sonnet 5.6 | Standard | $1.0200 | $102.00 |
+| 7 | GPT-4o | Standard | $1.2700 | $127.00 |
+| 8 | Gemini 4 Neon | Standard | $1.5300 | $153.00 |
+| 9 | GPT-6.2 Sol | Long context (>272k) | $2.0300 | $203.00 |
+| 10 | Gemini 3.1 Pro Preview | Long context (>200k) | $2.0360 | $203.60 |
+| 11 | Claude Opus 5.6 | Standard | $2.0400 | $204.00 |
+| 12 | Gemini 4 Carbon | Standard | $2.0400 | $204.00 |
+| 13 | Claude Fable 5.2 | Standard | $4.0800 | $408.00 |
+| 14 | GPT-5.6 Sol | Long context (>272k) | $5.0900 | $509.00 |
+| 15 | GPT-6.3 Astra | Long context (>272k) | $8.1200 | $812.00 |
+
+The cliffs reorder the field. GPT-6 Luna has the same $0.10 base input rate as Claude Haiku 5.5, but its 272k long-context tier pushes it only to $10.15/month because its long-context rate is 2x input; Haiku 5.5 jumps 5x on every token above 100,000 prompt tokens and lands at $25.50/month. Without its tier, GPT-6.3 Astra would cost $408.00/month at the same workload; crossing 272k adds $4.04 per request and $404.00 per month. Gemini 3.1 Pro Preview's 200k tier adds $101.20 per month ($102.40 standard equivalent to $203.60), and Haiku 5.5's cliff adds $20.40 per month ($5.10 standard equivalent to $25.50).
+
+## Worked example: a cached agentic coding loop
+
+Now price a typical coding-assistant loop: 40,000-token cached prefix (system prompt, tool schemas, repo instructions), 7,000 fresh input tokens per request, 1,000 output tokens, 10,000 requests per month, caching on, 90% cache-hit rate, and short retention.
+
+| Model | Monthly cost | Savings vs its own uncached baseline |
+| --- | ---: | ---: |
+| GPT-6 Luna | $20.60 | 60.4% |
+| Claude Haiku 5.5 | $20.60 | 60.4% |
+| GPT-4o mini | $49.50 | 35.3% |
+| Gemini 3.1 Flash-Lite | $51.50 | 61.1% |
+| Gemini Helium | $267.00 | 65.8% |
+| GPT-6.2 Sol | $376.00 | 63.8% |
+| Claude Sonnet 5.6 | $376.00 | 63.8% |
+| Gemini 3.1 Pro Preview | $412.00 | 61.1% |
+| Gemini 4 Neon | $534.00 | 65.8% |
+| Gemini 4 Carbon | $712.00 | 65.8% |
+| Claude Opus 5.6 | $752.00 | 63.8% |
+| GPT-4o | $825.00 | 35.3% |
+| GPT-5.6 Sol | $1,030.00 | 61.1% |
+| Claude Fable 5.2 | $1,432.00 | 65.6% |
+| GPT-6.3 Astra | $1,504.00 | 63.8% |
+
+On Claude Sonnet 5.6, the cached bill is $376.00/month compared with $1,040.00 uncached, saving $664.00/month (63.8%). At a 100% hit rate the bill would be $280.00/month (73.1% saved), which is the theoretical ceiling because the first request in each cache window still pays the write rate. This is also why "pick the cheapest input rate" is incomplete advice: GPT-4o's 50% hit discount and Gemini's implicit caching change the ranking once cache hit rates differ.
+
+## Edge cases that change the bill
+
+1. **The cliff threshold is strict and per request.** A prompt of exactly 272,000 tokens on GPT-6.3 Astra bills at standard rates; 272,001 triggers $16/$60 pricing for the entire request. The same boundary applies at 200,000 tokens for Gemini 3.1 Pro Preview and 100,000 tokens for Claude Haiku 5.5. The calculator also flags prompts within the last 10% of a threshold as "near threshold" without applying long-context rates.
+2. **Cached tokens still count toward prompt length.** A 400,000-token cached prefix plus 100,000 fresh tokens is a 500,000-token request for tier selection, even if most of those tokens bill at the cache-hit rate. Splitting a prompt into cached and fresh fields on the calculator does not lower the tier threshold.
+3. **One-off prompts penalize write-premium caching.** On a 1.25x write cache with 0% hits, the prefix bills at 1.25x input and costs 25% more than caching off. With the 2x extended window and 0% hits, it costs 100% more. Automatic and implicit caching models have no write penalty; a 0% hit rate simply means no discount.
+4. **Batch pricing is a flat 50% multiplier here.** OpenAI and Anthropic publish 50% Batch discounts, and Gemini 4 Carbon and 4 Neon publish 50% Batch/Flex rates. The calculator applies the same 50% multiplier across all 15 models for comparison; check vendor docs for batch eligibility and completion windows per model.
+5. **Custom overrides only move the selected model.** Use them for negotiated enterprise rates, regional pricing, or a vendor price change. Long-context tiers and cache-write multipliers are preserved proportionally, while the other 14 comparison rows stay at list prices.
+
+## How to compare Claude, Gemini, and GPT on your own workload
+
+1. Open the [LLM Token Cost Calculator](/tools/llm-token-cost-calculator/) and start from a preset if one matches: an agentic coding loop, a 500k-token prompt, a JSON extraction batch, or a support chat with 1-hour caching.
+2. If you know your text but not your token count, paste a representative prompt, JSON payload, or code sample into the text-to-token estimator and click **Use as fresh input**. It reports characters, words, lines, UTF-8 bytes, detected content type, and a +/-15% token range.
+3. Split input into cached prefix tokens and fresh tokens per request, enter output tokens and monthly request volume, then choose whether caching is on, your hit rate, retention window, and Batch pricing.
+4. Read the monthly cost split, cache break-even, cliff status, and sorted 15-model table. If your provider quotes a rate that differs from list price, enter custom overrides for the selected model.
+5. Copy the text report for a budget review, or switch to the JSON tab, copy the payload, and validate or format it in the [JSON Formatter](/tools/json-formatter/).
+
+## Frequently asked questions
+
+### Which is cheaper per token: Claude, Gemini, or GPT?
+
+There is no single winner: it depends on prompt size, output volume, and cache hit rate. At 500,000 prompt tokens plus 2,000 output tokens with caching off, GPT-4o mini ($7.62/month) beats GPT-6 Luna ($10.15) and Gemini 3.1 Flash-Lite ($12.80), while GPT-6.3 Astra ($812.00) and GPT-5.6 Sol ($509.00) are the most expensive because of long-context tiers. For a smaller 47,000-token prompt with 90% cache hits, GPT-6 Luna and Claude Haiku 5.5 tie at $20.60/month.
+
+### How does prompt caching pricing differ across Claude, GPT, and Gemini?
+
+Claude and GPT-6.3 Astra, 6.2 Sol, and 6 Luna charge a cache-write premium (1.25x base input for 5-minute Claude or 30-minute GPT-6 caches, 2x for 1-hour or 12-hour caches) and discount cache reads to 0.025x-0.1x input. GPT-5.6 Sol, GPT-4o, GPT-4o mini, and all listed Gemini models charge no write fee: misses bill base input and hits bill the cached rate. That makes their break-even point the first cache read, while 2x extended writes need two reads (three requests) to beat uncached pricing.
+
+### Which models have long-context price cliffs, and at what prompt length?
+
+OpenAI GPT-6.3 Astra, GPT-6.2 Sol, GPT-6 Luna, and GPT-5.6 Sol move to higher rates above 272,000 prompt tokens (16/60, 4/15, 0.20/0.75, and 10/45 USD per MTok input/output respectively). Gemini 3.1 Pro Preview moves from $2/$12 to $4/$18 above 200,000 tokens, and Claude Haiku 5.5 jumps 5x above 100,000 tokens. Thresholds apply per request to all prompt tokens, and only when the prompt is strictly above the threshold.
+
+### How accurate is the built-in text-to-token estimator?
+
+It is a deterministic heuristic, not a vendor tokenizer: roughly 4 characters per token for English prose, 3 for JSON, 3.5 for source code, and 1 token per CJK character, with a +/-15% range shown on every estimate. Validate final billing assumptions with your provider's tokenizer, then enter real token counts into the workload fields; pricing itself comes from list rates checked 2026-12-28 plus any custom overrides you enter.
+
+## Related tools in this cluster
+
+- Model Claude-only agent loops turn by turn with 5-minute versus 1-hour break-even and the Haiku 5.5 cliff in the [Claude 5.6 API Cost & Cache Calculator](/tools/claude-5-6-api-cost-cache-calculator/).
+- Estimate image tokens and multimodal budgets across Claude, GPT, and Gemini in the [LLM Image Token Calculator](/tools/llm-image-token-calculator/).
+- Trim oversized prompts before they cross a long-context threshold with the [Prompt Bloat Checker](/tools/prompt-bloat-checker/).
+- Read the build log for the cross-provider calculator in the [LLM Token Cost Calculator journey entry](/journey/llm-token-cost-calculator/).
