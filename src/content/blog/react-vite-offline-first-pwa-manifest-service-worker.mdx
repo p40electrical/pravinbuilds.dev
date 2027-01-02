@@ -1,0 +1,171 @@
+---
+title: "Turning a React + Vite Utility Tool into an Offline-First Installable PWA"
+description: "A manifest and service worker quickstart for React and Vite: precache the app shell, register the worker, and verify offline mode without losing installability."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["pwa-manifest-generator", "web-install-snippet-gen", "cache-control-parser"]
+tags: ["pwa", "react", "vite", "service-worker"]
+howToSteps:
+  - "Generate manifest.webmanifest and icon files, then link the manifest from index.html."
+  - "Install vite-plugin-pwa and configure precaching with injectRegister auto and navigateFallback to index.html."
+  - "Build the app, serve dist over HTTPS or localhost, and verify the service worker registers and controls the page."
+  - "Switch DevTools to Offline, reload, and confirm the app shell loads and client-side tools still work."
+faqs:
+  - question: "How do I add a PWA manifest to a Vite React app?"
+    answer: "Put manifest.webmanifest and the icon files in the public/ folder so Vite copies them to dist unchanged, link it from index.html with rel=\"manifest\", and add theme-color and apple-touch-icon tags. If you use vite-plugin-pwa, declare the same manifest fields in the plugin config instead so the plugin injects the link and precaches the icons."
+  - question: "Does vite-plugin-pwa generate a service worker automatically?"
+    answer: "Yes. With registerType autoUpdate and Workbox generateSW, the plugin emits a service worker that precaches the built assets, adds a navigation fallback to index.html for client-side routes, and updates when a new build is detected. No hand-written fetch handler is needed for a static single-page app."
+  - question: "Why does offline mode show a blank page after deploy?"
+    answer: "Usually the navigation fallback is missing or the service worker cached an old index.html that references hashed chunks no longer in the cache. Set navigateFallback to index.html, keep the default precache glob covering assets, and wait for the new worker to activate before testing. Hard-reload once with the service worker cleared to confirm."
+  - question: "Can a single-page app work offline if it calls an API?"
+    answer: "Yes, if the interface degrades cleanly. Cache the app shell and static assets so the page loads and client-side tools run without a network; for API data, show a clear offline message or cached last-known data instead of a failed spinner."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+To make a React + Vite app offline-first, add a manifest with 192px and 512px icons, link it from `index.html`, and register a service worker that precaches the built shell. With `vite-plugin-pwa`, one config block generates the worker, injects the manifest link, and adds a navigation fallback to `index.html`. The [PWA Manifest Generator](/tools/pwa-manifest-generator/) builds the manifest and head tags first.
+
+<ToolCallout slug="pwa-manifest-generator" />
+
+## Step 1: Add the manifest and icons
+
+Create the manifest once, either as `public/manifest.webmanifest` or inside the Vite plugin config. Keep the fields minimal and correct:
+
+```json
+{
+  "id": "/",
+  "name": "Acme Notes",
+  "short_name": "Acme Notes",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0F766E",
+  "background_color": "#FAFAFA",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
+```
+
+In `index.html`, link the manifest and the iOS tags:
+
+```html
+<link rel="manifest" href="/manifest.webmanifest" />
+<meta name="theme-color" content="#0F766E" />
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="Acme Notes" />
+```
+
+Do not put hashed asset URLs in the manifest icons. Icons belong in `public/icons/` so their paths are stable across builds and match the manifest entries exactly.
+
+## Step 2: Configure the service worker
+
+Install the plugin:
+
+```bash
+pnpm add -D vite-plugin-pwa
+```
+
+Add it to `vite.config.ts`:
+
+```ts
+import react from "@vitejs/plugin-react";
+import { VitePWA } from "vite-plugin-pwa";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    react(),
+    VitePWA({
+      registerType: "autoUpdate",
+      includeAssets: ["icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png"],
+      manifest: {
+        id: "/",
+        name: "Acme Notes",
+        short_name: "Acme Notes",
+        start_url: "/",
+        scope: "/",
+        display: "standalone",
+        theme_color: "#0F766E",
+        background_color: "#FAFAFA",
+        icons: [
+          { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          {
+            src: "/icons/icon-maskable-512.png",
+            sizes: "512x512",
+            type: "image/png",
+            purpose: "maskable",
+          },
+        ],
+      },
+      workbox: {
+        globPatterns: ["**/*.{js,css,html,svg,png,woff2,webmanifest}"],
+        navigateFallback: "index.html",
+        cleanupOutdatedCaches: true,
+        clientsClaim: true,
+        skipWaiting: true,
+      },
+    }),
+  ],
+});
+```
+
+Set `manifest` in the plugin and remove the hand-written `public/manifest.webmanifest` so there are not two competing manifests. If you keep the static file instead, drop the `manifest` option and the plugin still precaches it through `globPatterns`.
+
+Register the worker in `src/main.tsx`:
+
+```ts
+import { registerSW } from "virtual:pwa-register";
+
+registerSW({
+  onNeedRefresh() {
+    // Optional: show a "New version available" button that calls updateSW(true).
+  },
+  onOfflineReady() {
+    console.info("App shell cached for offline use.");
+  },
+});
+```
+
+Add `/// <reference types="vite-plugin-pwa/client" />` in `src/vite-env.d.ts` so TypeScript knows `virtual:pwa-register`.
+
+## How the pieces fit
+
+| Piece | What it does | Where it lives |
+| --- | --- | --- |
+| Manifest | Tells the browser the app name, icons, colors, and display mode | Generated or linked from `index.html` |
+| Precache | Stores the built HTML, JS, CSS, and fonts on first load | Workbox `globPatterns` in `dist` |
+| Navigation fallback | Serves `index.html` for deep links while offline | `navigateFallback: "index.html"` |
+| Update flow | Fetches the new worker, activates, and cleans old caches | `registerType: "autoUpdate"` or a manual prompt |
+| Client-side tool logic | Runs the utility with no network at all | Bundled JS chunks in the precache |
+
+A React tool that computes in the browser, such as a formatter or converter, becomes fully usable offline as soon as the shell and its chunks are precached. It does not need an API cache. A tool that fetches remote data needs a different rule: serve the shell offline, then show an honest "offline" state for the network part instead of a spinner that never resolves.
+
+## Step 3: Verify offline behavior
+
+1. Run `pnpm build && pnpm preview` and open `http://localhost:4173/`. Service workers run on `localhost` without HTTPS; production needs HTTPS.
+2. Open DevTools → Application → Service Workers. Confirm a worker is activated and running and that "Offline" shows it controls the page after one reload.
+3. Open Application → Manifest. Check that Chrome lists no installability errors and shows the 192px and 512px icons.
+4. Go to Network, tick **Offline**, and reload. The app shell must render and a client-side tool must still produce output.
+5. For a deep link such as `/tools/foo/`, confirm offline navigation falls back to `index.html` and the React router renders the route.
+6. Deploy a new build, reload once, and confirm the old caches disappear under Application → Cache Storage.
+
+## Edge cases that cause a blank offline screen
+
+- **The worker precached an old `index.html` with stale hashed chunks.** Hashed filenames change every build. `skipWaiting` plus `clientsClaim` plus `cleanupOutdatedCaches` reduces this, but users with an open tab may need one reload after a deploy.
+- **`navigateFallback` points at a path that does not exist in the precache.** Use `index.html`, the file Vite emits at the root of `dist`.
+- **Huge media files in `globPatterns`.** Precache only the shell, fonts, and icons. Put large optional assets on a runtime cache rule so first install stays small.
+- **A CDN font or script in `index.html`.** Offline mode fails at the external request. Self-host fonts and scripts, as this site does.
+- **A `start_url` that redirects.** The installed app opens slower and can lose its scope; keep `start_url: "/"` or a direct route that returns 200.
+
+## Install button next
+
+The manifest makes the app installable. To add your own install button with `beforeinstallprompt` and `navigator.install()`, generate the handler with the [Web Install Snippet Generator](/tools/web-install-snippet-gen/). The manifest field and icon-size rules are in the [manifest.json checklist](/blog/complete-pwa-manifest-install-prompt-checklist/), and the Apple-specific tags are in the [iOS Safari guide](/blog/ios-safari-pwa-icons-splash-screens-meta-tags/).
+
+Sources: [Vite PWA plugin](https://vite-pwa-org.netlify.app/), [Workbox generateSW](https://developer.chrome.com/docs/workbox/modules/workbox-build), and [MDN: Service Worker API](https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API).

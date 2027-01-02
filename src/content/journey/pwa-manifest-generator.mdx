@@ -1,0 +1,42 @@
+---
+title: "PWA Manifest Generator"
+description: "Build log: a local generator for manifest.webmanifest, iOS Safari head tags, icon file plans, and live installability checks."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["pwa-manifest-generator", "web-install-snippet-gen", "json-formatter"]
+---
+
+The PWA Manifest Generator is live: [PWA Manifest Generator](/tools/pwa-manifest-generator/).
+
+The seed was "generate PWA manifest.json and icon meta tags." A manifest is small JSON, so the risk is building a text template that produces plausible JSON but misses the rules browsers actually enforce. The tool instead validates the fields that break installability and generates the Chromium manifest and the iOS Safari head tags from the same form, so names, icon paths, and colors cannot drift apart.
+
+## What shipped
+
+The tool is a pure `logic.ts` module, a React workspace, an MCP adapter, and no new dependencies.
+
+- **Manifest generation.** Outputs `manifest.webmanifest` with `id`, `name`, `short_name`, `description`, `start_url`, `scope`, `display`, `orientation`, `theme_color`, `background_color`, `lang`, categories, and icons. JSON is deterministic and two-space indented.
+- **Icon plan.** Lists the exact files to create: `icon-192.png`, `icon-512.png`, an optional `icon-maskable-512.png` with `purpose: "maskable"`, and `apple-touch-icon.png` at 180x180. The Apple icon is linked in HTML but kept out of manifest icons, because mixing it in only adds a third "any" entry.
+- **iOS Safari head tags.** Emits `apple-touch-icon`, `mobile-web-app-capable`, `apple-mobile-web-app-capable`, `apple-mobile-web-app-status-bar-style` (default, black, or black-translucent), and `apple-mobile-web-app-title`. All attribute values are HTML-escaped.
+- **Validation and warnings.** Rejects missing names, paths that do not start with `/`, protocol-relative URLs, `start_url` outside `scope`, invalid hex colors, bad language tags, bad icon folders, and oversized labels. Warns on short names over 12 characters, `display: browser`, missing description, missing maskable icon, and missing Apple tags.
+- **Four output modes.** `manifest.webmanifest`, HTML head tags, an installability checklist, or a bundle with the manifest, head tags, and icon file list. Copy takes the selected mode, and Share stores the full form in the URL hash.
+- **MCP and API ready.** An isolated `mcp.ts` adapter exposes the same generator with a 32 KB input cap and field-level errors.
+
+## Lesson: the validation the browser does is not the validation people expect
+
+The first version checked that the JSON was syntactically valid and that `name` existed. That is what a template generator usually does. It misses the failure that actually stops installs: `start_url` outside `scope`, and it misses the silent ones like a `short_name` that gets clipped on a home screen.
+
+The scope rule needed care. A string prefix check is wrong: scope `/app` should not accept `start_url` `/apple/`. The logic normalizes the scope to end with `/` unless it is the root, then checks that `start_url` equals the scope or starts with it. The root scope `/` accepts every site-relative path, so the rule only runs when the scope is narrower.
+
+The second lesson was output context. The HTML head tags include the app name inside `content="..."`, so a name with quotes or `<` must be HTML-escaped or it breaks the tag. The manifest JSON goes through `JSON.stringify` and needs no HTML escaping. The generator keeps those two paths separate, and a test feeds a name containing quotes and angle brackets and asserts the tag stays intact while the JSON keeps the original name.
+
+One honest limit: the tool cannot see your icon files. It lists the paths, sizes, and purposes, and the checklist says plainly that the PNGs must exist at those paths with exact pixel dimensions. A manifest with valid JSON and missing images still fails installability.
+
+## Verification
+
+The change was checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests, the MCP registry tests, `pnpm build`, the SEO verifier, the cadence gate, and the filtered Playwright smoke test for `pwa-manifest-generator`. The logic tests cover the default manifest, icon lists, iOS tag escaping, disabled Apple and maskable options, scope violations, bad paths and colors, empty and Unicode inputs, every output mode, and oversized payloads. The browser smoke test loaded the example and confirmed the output field was populated with no console errors. I did not visually inspect the rendered page.
+
+## Companion guides
+
+- [Complete PWA manifest.json Checklist to Trigger the Install Prompt in 2026](/blog/complete-pwa-manifest-install-prompt-checklist/)
+- [Fixing iOS Safari PWA Icons, Splash Screens, and Status Bar Meta Tags](/blog/ios-safari-pwa-icons-splash-screens-meta-tags/)
+- [Turning a React + Vite Utility Tool into an Offline-First Installable PWA](/blog/react-vite-offline-first-pwa-manifest-service-worker/)

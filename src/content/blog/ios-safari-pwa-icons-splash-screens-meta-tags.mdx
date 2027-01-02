@@ -1,0 +1,120 @@
+---
+title: "Fixing iOS Safari PWA Icons, Splash Screens, and Status Bar Meta Tags"
+description: "The exact Apple touch icon, status bar, and startup image head tags iOS Safari uses, why manifest icons are ignored, and fixes for black or blank screens."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["pwa-manifest-generator", "web-install-snippet-gen"]
+tags: ["pwa", "ios", "safari", "apple-touch-icon"]
+howToSteps:
+  - "Add a 180x180 PNG at <link rel=\"apple-touch-icon\" sizes=\"180x180\"> without transparency."
+  - "Add mobile-web-app-capable and apple-mobile-web-app-capable with content yes."
+  - "Pick an apple-mobile-web-app-status-bar-style and set apple-mobile-web-app-title."
+  - "Add apple-touch-startup-image links with exact device media queries, or accept the background_color splash."
+faqs:
+  - question: "Why is my PWA icon blank on the iOS home screen?"
+    answer: "iOS ignores manifest icons and uses <link rel=\"apple-touch-icon\">. The file must be a PNG at the declared size, usually 180x180, served over HTTPS with a 200 status. Transparent backgrounds turn black on iOS, so fill the icon with a solid color and keep the URL site-relative, for example /icons/apple-touch-icon.png."
+  - question: "What status bar style should an iOS PWA use?"
+    answer: "Use default for dark text on a light bar, black for light text on a dark bar, or black-translucent to let content extend under the status bar. black-translucent requires your layout to add top safe-area padding with env(safe-area-inset-top) or the first row of content sits under the clock."
+  - question: "Does iOS Safari support manifest.json?"
+    answer: "iOS Safari reads parts of the manifest for web apps added to the home screen, such as name, short_name, and theme_color, but it ignores manifest icons and the display field. Keep the manifest for Chromium and Android, and keep the Apple head tags for iOS."
+  - question: "How do I add an iOS splash screen?"
+    answer: "Add <link rel=\"apple-touch-startup-image\"> tags with media queries that match each device width, height, and pixel ratio, and point them at portrait or landscape PNGs at the exact device resolution. Without these tags, iOS shows a plain screen filled with the manifest background_color or the page background."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+iOS Safari ignores manifest icons and uses HTML head tags instead. Add `<link rel="apple-touch-icon" sizes="180x180">` with an opaque PNG, set `apple-mobile-web-app-capable` and `mobile-web-app-capable` to `yes`, choose `apple-mobile-web-app-status-bar-style`, and set `apple-mobile-web-app-title`. The [PWA Manifest Generator](/tools/pwa-manifest-generator/) emits these tags alongside the manifest.
+
+<ToolCallout slug="pwa-manifest-generator" />
+
+## The exact Apple head tags
+
+These tags belong in `<head>` on every page, with paths matching where your files live:
+
+```html
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="Acme Notes" />
+```
+
+What each one does on iOS:
+
+| Tag | Purpose | Common mistake |
+| --- | --- | --- |
+| `apple-touch-icon` | Home screen icon | Reusing the favicon (32px) or leaving transparency, which turns black |
+| `mobile-web-app-capable` | Standard standalone-mode hint | Skipped; iOS still reads the Apple-prefixed tag |
+| `apple-mobile-web-app-capable` | Opens the app without Safari UI when launched from the home screen | Omitting it, so the home screen shortcut opens in Safari |
+| `apple-mobile-web-app-status-bar-style` | Bar color and layout: `default`, `black`, or `black-translucent` | Using `black-translucent` without safe-area padding |
+| `apple-mobile-web-app-title` | Short label under the icon | Using the long full name, which truncates |
+
+Recent iOS versions also respect `mobile-web-app-capable`; keep both meta tags so old and new Safari builds behave the same.
+
+## Why manifest icons do not show on iOS
+
+A manifest can declare 192px and 512px icons with `purpose: "any"` and `purpose: "maskable"`, and iOS still will not use them for the home screen. Apple's implementation reads the `apple-touch-icon` link instead and applies its own rounded mask. That means:
+
+- Provide a **180×180** PNG, opaque, no alpha channel. iOS fills transparent pixels with black.
+- Put the important artwork in the **center**, because Apple rounds corners. A full-bleed icon with a background color masks cleanly.
+- Keep the `<link>` `href` as an absolute path from the site root, such as `/icons/apple-touch-icon.png`, so it resolves the same from nested routes.
+- Do not rely on `sizes="any"` or multiple sizes. One 180×180 tag is enough for modern iPhones; an SVG or ICO does not replace it.
+
+This is the most common "my PWA looks broken on iPhone" bug: Chromium shows the new icon, the Android launcher shows the maskable icon, and the iPhone shows a screenshot thumbnail or a blank tile because the `apple-touch-icon` tag is missing.
+
+## Status bar style without the content overlap bug
+
+`apple-mobile-web-app-status-bar-style` accepts three values:
+
+- **`default`** — dark text on a light bar. Safest for light UIs; content starts below the bar.
+- **`black`** — light text on a black bar. Good for dark headers.
+- **`black-translucent`** — the page extends under the status bar. The clock and battery sit on top of your content, so the top of your layout must reserve space:
+
+```css
+.app-header {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+```
+
+Without that padding, the first row of buttons lands behind the clock. Test by scrolling a fixed header under the status bar.
+
+Also set `<meta name="theme-color" content="#0F766E" />` and the manifest `theme_color` to the same value so Android's title bar and iOS's status bar area match.
+
+## Adding iOS splash screens with startup images
+
+Without startup images, launching from the home screen shows a plain screen in the manifest `background_color`. You can control it further with `apple-touch-startup-image` tags. Each tag pairs a media query with a PNG at the exact device size:
+
+```html
+<link
+  rel="apple-touch-startup-image"
+  media="screen and (device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait)"
+  href="/splash/iphone-14-pro-portrait.png"
+/>
+```
+
+That example targets a 1179×2556 pixel panel. Other recent iPhones include 1179×2556 (iPhone 15/16 Pro portrait), 1290×2796 (Pro Max and Plus sizes), 1206×2622 (iPhone 16 Pro), and 1320×2868 (iPhone 16 Pro Max). Device sizes change every release, so treat the list as a pattern, not a fixed set: measure the actual device with Safari Web Inspector and add a tag per size, or accept the `background_color` splash and skip the images. A startup image whose media query does not match the device is simply ignored.
+
+Keep splash images close to your app's background color and avoid text that would clip on different aspect ratios.
+
+## Edge cases that break iOS home screen apps
+
+1. **Not served over HTTPS.** Add-to-home-screen still works on HTTP in some cases, but the installed app opens as a plain bookmark and standalone meta tags are unreliable.
+2. **No viewport meta tag.** Without `<meta name="viewport" content="width=device-width, initial-scale=1" />`, the installed app renders at a desktop width and feels zoomed out.
+3. **Cached old icon.** iOS caches the touch icon aggressively. Delete the home screen shortcut, clear Website Data in Settings → Safari, and add it again after changing the file.
+4. **Different icon on inner routes.** A link in `<head>` only helps pages that render it. Put the tags in the shared layout, not on the home page alone.
+5. **Name mismatch.** `apple-mobile-web-app-title` should be the short name, not the full manifest name, or iOS truncates it.
+
+## iOS versus Chromium install checklist
+
+| Requirement | Chromium / Android | iOS Safari |
+| --- | --- | --- |
+| Manifest JSON | Required for install prompt | Read for name and theme, not for display or icons |
+| Icons | 192×192 and 512×512 in manifest | `apple-touch-icon` 180×180 in HTML head |
+| Maskable icon | Recommended with `purpose: maskable` | Not used |
+| Standalone mode | `display: standalone` in manifest | `apple-mobile-web-app-capable` and `mobile-web-app-capable` |
+| Splash screen | `background_color` plus 512px icon | `background_color`, optionally `apple-touch-startup-image` |
+| Status bar | `theme_color` | `apple-mobile-web-app-status-bar-style` and `theme-color` |
+
+The [PWA Manifest Generator](/tools/pwa-manifest-generator/) builds the manifest and the iOS head tags from one form, lists the icon files to create, and flags missing maskable and Apple tags before you ship. It runs in your browser and encodes only your settings in a share link. For the install button on both platforms, see the [Web Install Snippet Generator](/tools/web-install-snippet-gen/) and the [manifest.json install checklist](/blog/complete-pwa-manifest-install-prompt-checklist/).
+
+Sources: [Apple: Configuring web applications](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariWebContent/ConfiguringWebApplications/ConfiguringWebApplications.html), [MDN: apple-mobile-web-app-capable](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/meta/name), and [web.dev: PWA splash screens](https://web.dev/articles/splash-screen).
