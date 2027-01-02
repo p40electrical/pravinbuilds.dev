@@ -1,0 +1,111 @@
+---
+title: "Why Modern CSS Design Systems Are Switching from HSL and HEX to OKLCH"
+description: "Why CSS design systems moved from HSL and HEX to OKLCH: perceptual lightness, predictable hover shades, wide-gamut P3 colors, and how to convert palettes."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["hex-to-oklch"]
+tags: ["css", "oklch", "design-systems"]
+faqs:
+  - question: "Is OKLCH better than HSL for design tokens?"
+    answer: "Yes for lightness-based systems. OKLCH lightness tracks perceived brightness across hues, so a 10% lightness step looks similar on blue and yellow. HSL lightness does not: at 50% lightness, yellow is near white while blue is dark. OKLCH also keeps token math predictable when you generate hover, border, and tint states."
+  - question: "Does OKLCH support colors outside sRGB?"
+    answer: "OKLCH is not tied to a gamut. It can describe Display P3 and Rec. 2020 colors with higher chroma values than sRGB allows, such as oklch(70% 0.25 30). Converting an sRGB HEX value to OKLCH always stays inside sRGB, but you can widen chroma later for P3 screens and let browsers gamut-map where needed."
+  - question: "What do the L, C, and H values mean in oklch()?"
+    answer: "L is perceptual lightness from 0 to 1 (or 0% to 100%), C is chroma where 0 is gray and higher values are more vivid, and H is the hue angle in degrees. For example, #ff0000 is oklch(62.80% 0.2577 29.23), while #0000ff is oklch(45.20% 0.3132 264.05)."
+  - question: "Does converting HEX to OKLCH lose color accuracy?"
+    answer: "No. The conversion is deterministic math, and this site rounds only for display: lightness to two decimal places as a percentage, chroma to four decimals, and hue to two decimals. Alpha from 8-digit HEX or rgb() slash syntax is preserved. Keep the original HEX when you need exact byte-level equality."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+OKLCH describes color with perceptual lightness (L), chroma (C), and hue (H), so equal lightness steps look evenly spaced to the human eye. HSL is not perceptual: 50% lightness produces bright yellow but dark blue. Modern design systems switch to OKLCH for predictable shades, wide-gamut P3 colors, and cleaner theme math.
+
+> **Direct answer:** OKLCH is a perceptual color space defined by lightness, chroma, and hue. Unlike HSL, equal L values look similarly bright across every hue, which makes tint and shade ramps predictable. It also describes wide-gamut Display P3 colors, while remaining simple to use in CSS as `oklch()` with native alpha.
+
+<ToolCallout slug="hex-to-oklch" />
+
+The converter above converts your pasted HEX, RGB, and HSL values with pure math inside your browser tab. Nothing is uploaded, and it emits CSS custom properties, an OKLCH list, or JSON, plus optional `@supports` HEX fallbacks and 50-950 shade ramps.
+
+## Why HSL lightness fails as a design token
+
+HSL is a convenience transform of sRGB, not a perceptual model. Its lightness channel is the midpoint between the maximum and minimum RGB channels, so two colors at `hsl(… 100% 50%)` can have wildly different perceived brightness. Running the same inputs through the converter shows the gap:
+
+| Color | HSL | OKLCH | Perceived lightness |
+| --- | --- | --- | --- |
+| Yellow | `hsl(60 100% 50%)` | `oklch(96.80% 0.2110 109.77)` | Very bright |
+| Blue | `hsl(240 100% 50%)` | `oklch(45.20% 0.3132 264.05)` | Quite dark |
+| Red | `hsl(0 100% 50%)` | `oklch(62.80% 0.2577 29.23)` | Mid-light |
+| Gray | `hsl(0 0% 50%)` | `oklch(59.99% 0.0000 0.00)` | Mid |
+
+Yellow and blue sit at the same HSL lightness but differ by more than 50 OKLCH lightness points. A design system that builds hover and border states by adding a fixed HSL lightness offset will make yellow states barely visible and blue states muddy. In OKLCH, adding `0.06` to L moves every hue by a similar perceived amount.
+
+## HSL vs HEX vs OKLCH for design systems
+
+| Property | HEX | HSL | OKLCH |
+| --- | --- | --- | --- |
+| Model | sRGB bytes | Cylindrical sRGB transform | Perceptual OKLab cylinder |
+| Lightness uniformity | None (raw channels) | Poor across hues | Designed for perception |
+| Gamut | sRGB only | sRGB only | Describes sRGB, P3, and Rec. 2020 |
+| Alpha syntax | 4 or 8 digit only | `hsl() / alpha` | `oklch() / alpha` |
+| Shade generation | Manual palette tools | Uneven across hues | Predictable L steps |
+| CSS browser support | Universal | Universal | Chrome 111+, Safari 15.4+, Firefox 113+ |
+
+HEX remains the safest fallback and the format design tools export. HSL remains useful for quick hue rotations. OKLCH is the better source of truth for generated tokens: store tokens once in OKLCH, emit HEX fallbacks for older browsers via `@supports`, and derive interactions with lightness math.
+
+## Perceptual lightness and the shade problem
+
+The 50-950 ramp in the converter uses fixed OKLCH lightness targets: 0.97, 0.93, 0.86, 0.78, 0.70, 0.62, 0.54, 0.46, 0.38, 0.30, and 0.22. Each step keeps the base hue. Chroma stays at the base value where the target lightness can hold it in sRGB, and shrinks with a binary search at the extremes. For the teal `#0f766e`, which converts to `oklch(51.09% 0.0861 186.39)`, the ramp concentrates its chroma loss at the two ends:
+
+| Step | OKLCH | Chroma |
+| --- | --- | --- |
+| 50 | `oklch(97.00% 0.0422 186.39)` | Clamped for sRGB |
+| 100 | `oklch(93.00% 0.0861 186.39)` | Full base chroma |
+| 500 | `oklch(62.00% 0.0861 186.39)` | Full base chroma |
+| 900 | `oklch(30.00% 0.0525 186.39)` | Clamped for sRGB |
+| 950 | `oklch(22.00% 0.0386 186.39)` | Clamped for sRGB |
+
+Compare that with scaling HSL lightness: the middle steps would look evenly numbered in CSS but unevenly spaced to the eye, and near-white or near-black steps would suddenly clip to pure white or black. The fixed OKLCH targets avoid both problems.
+
+## Gamut perks: sRGB input, P3 headroom
+
+Every HEX and RGB value is an sRGB color, so converting it to OKLCH always lands inside sRGB. The benefit appears when you widen chroma for modern displays: `oklch(70% 0.25 30)` is a saturated orange-red that exists in Display P3 but not in sRGB. Browsers with P3 displays render it directly, and browsers on sRGB screens gamut-map it instead of dropping the declaration.
+
+That does not mean every OKLCH value is safe on every screen. If you generate shades at very high or very low lightness, keep chroma in check or clamp it to sRGB as the converter does. That way every token still has a valid HEX fallback, and the P3 and sRGB versions stay visually close.
+
+## When to keep HEX and how to convert safely
+
+Keep HEX when a downstream tool cannot parse `oklch()`, when you compare tokens byte-for-byte, or when you must support browsers older than Safari 15.4. Otherwise convert your palette once, review the output, and commit the generated CSS. The [HEX & RGB to OKLCH Converter](/tools/hex-to-oklch/) handles batch palettes with `name | color` labels, comments, duplicate-name suffixes, and line-numbered errors.
+
+Two edge cases matter in practice:
+
+1. **Near-neutral colors.** `#808080` converts to `oklch(59.99% 0.0000 0.00)`. Tiny floating-point chroma values are treated as zero and the hue is reported as `0.00` so generated output stays deterministic.
+2. **Alpha.** 4-digit and 8-digit HEX plus `rgb()` slash alpha become an OKLCH alpha channel, for example `#0f766e80` becomes `oklch(51.09% 0.0861 186.39 / 0.502)`.
+
+## Practical checklist for a design system migration
+
+- [ ] Convert the existing HEX palette in one batch and keep the HEX values as fallbacks.
+- [ ] Generate interaction and ramp tokens from L, C, and H instead of hand-picking hex values.
+- [ ] Wrap OKLCH custom-property blocks in `@supports` so older browsers keep the HEX token. See [Safe HEX Fallbacks for OKLCH Colors in Legacy Browsers](/blog/oklch-css-browser-support-hex-fallback/).
+- [ ] Use relative color syntax or fixed lightness targets for hover, border, and tint rules. See [Generating Consistent Hover, Border, and Tint Shades Using OKLCH Lightness](/blog/generate-color-shades-with-oklch-css/).
+- [ ] Check contrast after conversion, especially for muted text and borders.
+
+## Related tooling
+
+The palette converter lives in the [Frontend, CSS & UI tool hub](/tools/category/frontend/). If you also migrate code adjacent to your design tokens, the [Date to Temporal Converter](/tools/date-to-temporal-converter/) uses the same browser-local, line-numbered pattern.
+
+## Frequently asked questions
+
+### Is OKLCH better than HSL for design tokens?
+
+Yes for lightness-based systems. OKLCH lightness tracks perceived brightness across hues, so a 10% lightness step looks similar on blue and yellow. HSL lightness does not: at 50% lightness, yellow is near white while blue is dark. OKLCH also keeps token math predictable when you generate hover, border, and tint states.
+
+### Does OKLCH support colors outside sRGB?
+
+OKLCH is not tied to a gamut. It can describe Display P3 and Rec. 2020 colors with higher chroma values than sRGB allows, such as `oklch(70% 0.25 30)`. Converting an sRGB HEX value to OKLCH always stays inside sRGB, but you can widen chroma later for P3 screens and let browsers gamut-map where needed.
+
+### What do the L, C, and H values mean in oklch()?
+
+L is perceptual lightness from 0 to 1 (or 0% to 100%), C is chroma where 0 is gray and higher values are more vivid, and H is the hue angle in degrees. For example, `#ff0000` is `oklch(62.80% 0.2577 29.23)`, while `#0000ff` is `oklch(45.20% 0.3132 264.05)`.
+
+### Does converting HEX to OKLCH lose color accuracy?
+
+No. The conversion is deterministic math, and this site rounds only for display: lightness to two decimal places as a percentage, chroma to four decimals, and hue to two decimals. Alpha from 8-digit HEX or `rgb()` slash syntax is preserved. Keep the original HEX when you need exact byte-level equality.

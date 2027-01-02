@@ -1,0 +1,58 @@
+---
+title: "HEX & RGB to OKLCH Converter: Batch Palettes, @supports Fallbacks, and Shade Ramps"
+description: "Build log for the HEX to OKLCH converter: pure OKLab math, batch palette parsing, @supports HEX fallbacks, 50-950 shade ramps, and an MCP adapter."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["hex-to-oklch", "date-to-temporal-converter", "web-install-snippet-gen"]
+---
+
+The HEX & RGB to OKLCH Converter is live: [HEX & RGB to OKLCH Converter](/tools/hex-to-oklch/).
+
+Design systems engineers needed more than a single-color converter. They paste a whole brand palette from a Figma export or a Tailwind config, want CSS custom properties named after the tokens, need a HEX fallback block that actually works in older browsers, and often want a 50-950 ramp without opening a separate palette builder. This tool does all of that on one page with no upload.
+
+## What shipped
+
+- **Pure OKLab/OKLCH math in `logic.ts`.** Linearizes sRGB channels, applies the LMS cube-root transform, rotates to L, a, b, then computes chroma and hue. No React, DOM, or network imports, so the same module runs in Vitest, the browser island, and the MCP adapter.
+- **Batch palette parser.** One color per line with optional `name | color` labels, `//` and `;` comments, automatic `color-N` names, duplicate-name suffixes, and CSS-safe name sanitizing. Supports `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`/`rgba()` (comma or space syntax, percentage channels, slash alpha), and `hsl()`/`hsla()` (deg, rad, grad, turn). Malformed lines report their exact line number while valid colors above them still convert.
+- **Three output formats.** CSS custom properties (`:root` block with `--name: oklch(...)`), a plain `name: oklch(...)` list, and JSON with numeric L, C, H, alpha, hex, and optional shade arrays.
+- **Real fallback output.** The "HEX fallback via @supports" toggle emits a HEX `:root` block plus an `@supports (color: oklch(0.5 0.1 180))` block holding the OKLCH values.
+- **50-950 shade ramp.** Eleven fixed lightness steps from 0.97 to 0.22 that keep the base hue, keep chroma when it fits sRGB, and binary-search chroma down when the target lightness is out of gamut, so every step still has a valid HEX fallback.
+- **Share state and preview.** Every color renders as a swatch card with its variable name, HEX value, and OKLCH string. Share stores input and options in a compressed URL hash that never reaches a server.
+- **MCP adapter.** `hex_to_oklch` is `remote-and-stdio` with a 16 KB cap, 500-color limit, JSON Schema for `input`, `format`, `hexFallback`, and `shades`, and line-tagged failures.
+
+## The lesson: custom properties do not fall back the way normal properties do
+
+The first fallback implementation printed a HEX line followed by an OKLCH line for each variable:
+
+```css
+:root {
+  --brand: #0f766e;
+  --brand: oklch(51.09% 0.0861 186.39);
+}
+```
+
+That pattern works for `color: #0f766e; color: oklch(...);` because a browser drops an unsupported declaration at parse time. It does not work for custom properties. Custom properties accept almost any token sequence, so a browser without `oklch()` support still stores the second value, and the failure moves to every `var(--brand)` use site where the color becomes invalid at computed-value time.
+
+The tool now emits the HEX fallback and OKLCH blocks separately:
+
+```css
+:root {
+  --brand: #0f766e;
+}
+
+@supports (color: oklch(0.5 0.1 180)) {
+  :root {
+    --brand: oklch(51.09% 0.0861 186.39);
+  }
+}
+```
+
+A second refinement came from testing grays. `atan2` noise on near-neutral colors produced arbitrary hue angles such as 89.88 and 264.05 for `#808080`, so any chroma below `0.0001` now reports hue `0.00`. The shade ramp also caught a gamut issue: keeping full chroma at lightness 0.97 or 0.22 leaves sRGB immediately, which is why the binary search reduces chroma only where needed instead of scaling it uniformly for every step.
+
+## Verification
+
+Checked with Biome, `pnpm typecheck`, Vitest logic and MCP tests (reference conversions for red and white, round-trip accuracy within 0.01 channel, alpha hex and rgb/hsl parsing, line-numbered batch issues, Unicode labels, 500-color cap, 16 KB byte cap, gamut-clamped shades, deterministic output), the MCP boundary and registry tests, `pnpm build`, `pnpm test:seo`, the cadence gate, and filtered Playwright smoke tests for `/tools/hex-to-oklch/`.
+
+## Progress
+
+Build log for the HEX & RGB to OKLCH Converter. Companion guides shipped with it: [Why Modern CSS Design Systems Are Switching from HSL and HEX to OKLCH](/blog/oklch-vs-hsl-hex-design-systems/), [Generating Consistent Hover, Border, and Tint Shades Using OKLCH Lightness](/blog/generate-color-shades-with-oklch-css/), and [Safe HEX Fallbacks for OKLCH Colors in Legacy Browsers](/blog/oklch-css-browser-support-hex-fallback/).

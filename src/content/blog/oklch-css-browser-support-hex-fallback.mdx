@@ -1,0 +1,147 @@
+---
+title: "Safe HEX Fallbacks for OKLCH Colors in Legacy Browsers"
+description: "How to ship OKLCH CSS with safe HEX fallbacks: @supports patterns for custom properties, browser support dates, and pitfalls with duplicate declarations."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["hex-to-oklch"]
+tags: ["css", "oklch", "browser-support", "compatibility"]
+faqs:
+  - question: "Can I write --brand: #hex; --brand: oklch(...); for fallback?"
+    answer: "No. Custom properties accept almost any token sequence, so an older browser that does not understand oklch() still stores the second declaration and silently replaces the HEX value. The failure appears later where var(--brand) is used in a color property. Put the HEX values in one :root block and the OKLCH values in an @supports (color: oklch(0.5 0.1 180)) block instead."
+  - question: "Which browsers need a HEX fallback for oklch()?"
+    answer: "oklch() is supported in Chrome and Edge 111+ (March 2023), Safari 15.4+ (March 2022), and Firefox 113+ (May 2023). Older iOS Safari versions, older embedded webviews, and some email or PDF renderers still need HEX. Relative color syntax needs Chrome 122+, Firefox 128+, and Safari 18+ for spec-correct behavior (Chrome 119 and Safari 16.4 shipped earlier drafts), so interaction states may need the fallback even when plain oklch() works."
+  - question: "Does the @supports fallback add runtime cost?"
+    answer: "No. @supports is evaluated once at style resolution, not on every paint. Browsers that support oklch() apply the second :root block and override the HEX values with identical colors. Browsers that do not support it skip the block entirely and keep the HEX declarations."
+  - question: "How do I test the fallback without an old browser?"
+    answer: "In DevTools, temporarily edit the @supports condition to something false, such as (color: definitely-not-a-color), or disable the supported declaration rule. Confirm computed colors fall back to the HEX values. On real devices, test an older iOS Safari webview and a Chromium browser below version 111."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Use a HEX declaration first for plain CSS properties, but for custom properties keep the HEX values in one `:root` block and wrap the `oklch()` block in `@supports (color: oklch(0.5 0.1 180))`. Older browsers then keep the HEX token instead of storing an unsupported `oklch()` value that fails where `var()` is used.
+
+> **Direct answer:** Ship OKLCH with a two-block pattern: one `:root` block with HEX custom properties, then `@supports (color: oklch(0.5 0.1 180)) { :root { ... } }` with the OKLCH values. For direct properties such as `color`, a plain duplicated declaration also works, because browsers drop unsupported values at parse time. Avoid duplicate custom-property declarations in the same block.
+
+<ToolCallout slug="hex-to-oklch" />
+
+The converter above emits this exact fallback pattern when you enable "HEX fallback via @supports". It also converts the HEX values with pure math inside your browser tab; nothing is uploaded.
+
+## Browser support for OKLCH in 2027
+
+| Feature | Chrome / Edge | Safari | Firefox |
+| --- | --- | --- | --- |
+| `oklch()` colors | 111 (Mar 2023) | 15.4 (Mar 2022) | 113 (May 2023) |
+| `oklch()` alpha (`/ 0.5`) | 111 | 15.4 | 113 |
+| Relative color syntax (`from`) | 122 (Feb 2024) | 18 (Sep 2024) | 128 (Jul 2024) |
+| Display P3 in `color(display-p3 ...)` | 111 | 15 | 113 |
+
+By 2027, current evergreen browsers all support `oklch()`. The fallback still matters for three groups: older iOS Safari versions that linger on older devices, embedded webviews in apps that delay Chromium updates, and non-browser consumers such as email clients and PDF generators that parse CSS custom properties imperfectly.
+
+## The pitfall: duplicate declarations on custom properties
+
+The familiar CSS fallback looks like this:
+
+```css
+.button {
+  color: #0f766e;
+  color: oklch(51.09% 0.0861 186.39);
+}
+```
+
+That works for normal properties: a browser that cannot parse the second line discards it during parsing and keeps the first. Now move the color into a custom property:
+
+```css
+/* Warning: this does not fall back in browsers without oklch() */
+:root {
+  --brand: #0f766e;
+  --brand: oklch(51.09% 0.0861 186.39);
+}
+```
+
+Custom properties accept almost any token sequence, so the older browser keeps the second declaration as well. The color only becomes invalid later, where `color: var(--brand)` is evaluated, and the element falls back to inherited or initial color. The HEX line never protects anything.
+
+## The @supports fallback pattern
+
+Keep the declarations in separate blocks so the browser evaluates the OKLCH version only when it can use it:
+
+```css
+:root {
+  --brand: #0f766e;
+  --brand-accent: #14b8a6;
+}
+
+@supports (color: oklch(0.5 0.1 180)) {
+  :root {
+    --brand: oklch(51.09% 0.0861 186.39);
+    --brand-accent: oklch(70.38% 0.1230 182.50);
+  }
+}
+```
+
+A browser that understands `oklch()` applies the second block and overrides the HEX tokens. A browser that does not skips it and keeps the HEX declarations. Because the selector and specificity are identical, source order decides, so the `@supports` block must come after the HEX block.
+
+This is the same output the converter produces when the fallback toggle is on. For a range of shades, every step gets its own HEX and OKLCH pair:
+
+```css
+:root {
+  --brand-50: #d6fff9;
+  --brand-500: #3d978e;
+  --brand-950: #00201d;
+}
+
+@supports (color: oklch(0.5 0.1 180)) {
+  :root {
+    --brand-50: oklch(97.00% 0.0422 186.39);
+    --brand-500: oklch(62.00% 0.0861 186.39);
+    --brand-950: oklch(22.00% 0.0386 186.39);
+  }
+}
+```
+
+These are the real fallback values for teal `#0f766e`. Generate the matching values for your palette in the [HEX & RGB to OKLCH Converter](/tools/hex-to-oklch/).
+
+## Fallbacks for interaction states and relative color syntax
+
+Relative color syntax is one step newer than plain `oklch()`, so `oklch(from var(--brand) calc(l - 0.06) c h)` needs its own fallback. There are two clean options:
+
+1. **Precompute the states as tokens.** Emit `--brand-hover` and `--brand-border` as normal HEX/OKLCH pairs, then reference them. This is what the shade ramp does, and it needs no relative color syntax in the browser.
+2. **Use `var()` fallback values at the use site.** For example `background: var(--brand-hover, #115e59)`. This protects only when the custom property is undefined; if `--brand-hover` is defined with an unsupported relative color expression, the declaration is still invalid at computed-value time.
+
+Option 1 is more predictable for design systems because it keeps one source of truth in generated CSS and works with the `@supports` block. The formulas for those states are in [Generating Consistent Hover, Border, and Tint Shades Using OKLCH Lightness](/blog/generate-color-shades-with-oklch-css/).
+
+## Choosing between progressive enhancement and full fallback
+
+| Approach | Effort | Older browser result | Best for |
+| --- | --- | --- | --- |
+| OKLCH only | Lowest | Property ignored or inherited | Internal tools on modern browsers |
+| Duplicate declarations for direct properties | Low | HEX kept | One-off components |
+| `@supports` blocks for custom properties | Medium | HEX kept | Design token systems |
+| Generated HEX + OKLCH tokens | Medium | Exact HEX per token | Systems with legacy or email targets |
+
+If your design tokens are generated from HEX sources, treat HEX as the fallback layer and OKLCH as the enhancement layer. The converter's JSON output includes both values per token, which makes it straightforward to emit either layer from the same build step.
+
+## How to test the fallback
+
+- Temporarily change the condition to `@supports (color: definitely-not-a-color)` in DevTools and confirm computed colors resolve to HEX values.
+- Check a real old iOS Safari webview if your audience includes older iPhones.
+- Verify that the HEX block appears before the `@supports` block in the built CSS. Bundlers sometimes reorder rules if the blocks are split across files.
+- Confirm that no custom property declares the same name twice inside one block; that is the silent failure mode described above.
+
+For the wider migration context, read [Why Modern CSS Design Systems Are Switching from HSL and HEX to OKLCH](/blog/oklch-vs-hsl-hex-design-systems/) and browse more utilities in the [Frontend, CSS & UI hub](/tools/category/frontend/).
+
+## Frequently asked questions
+
+### Can I write --brand: #hex; --brand: oklch(...); for fallback?
+
+No. Custom properties accept almost any token sequence, so an older browser that does not understand `oklch()` still stores the second declaration and silently replaces the HEX value. The failure appears later where `var(--brand)` is used in a color property. Put the HEX values in one `:root` block and the OKLCH values in an `@supports (color: oklch(0.5 0.1 180))` block instead.
+
+### Which browsers need a HEX fallback for oklch()?
+
+`oklch()` is supported in Chrome and Edge 111+ (March 2023), Safari 15.4+ (March 2022), and Firefox 113+ (May 2023). Older iOS Safari versions, older embedded webviews, and some email or PDF renderers still need HEX. Relative color syntax needs Chrome 122+, Firefox 128+, and Safari 18+ for spec-correct behavior (Chrome 119 and Safari 16.4 shipped earlier drafts), so interaction states may need the fallback even when plain `oklch()` works.
+
+### Does the @supports fallback add runtime cost?
+
+No. `@supports` is evaluated once at style resolution, not on every paint. Browsers that support `oklch()` apply the second `:root` block and override the HEX values with identical colors. Browsers that do not support it skip the block entirely and keep the HEX declarations.
+
+### How do I test the fallback without an old browser?
+
+In DevTools, temporarily edit the `@supports` condition to something false, such as `(color: definitely-not-a-color)`, or disable the supported declaration rule. Confirm computed colors fall back to the HEX values. On real devices, test an older iOS Safari webview and a Chromium browser below version 111.
