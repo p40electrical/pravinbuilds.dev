@@ -1,0 +1,116 @@
+---
+title: "Making Complex CSS Bento Grids Collapse Gracefully on Mobile Screens"
+description: "Mobile responsive CSS bento grid patterns: breakpoint reflow, span clamping, grid-template-areas none, DOM order, and touch-safe card heights."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["css-bento-generator", "i18n-concat-linter", "web-install-snippet-gen"]
+tags: ["css-grid", "responsive-design", "bento-grid", "mobile", "breakpoints"]
+howToSteps:
+  - "List cards in DOM order from most important to least important, because mobile auto-placement follows source order."
+  - "Add a tablet breakpoint that resets grid-template-areas to none and clamps each card span to the tablet column count."
+  - "Add a mobile breakpoint below the tablet breakpoint that switches to one column or two columns and clears row placement."
+  - "Verify at 375px that no card overflows, minimum heights stay tappable, and the order of cards still tells the story."
+faqs:
+  - question: "How do I make a CSS bento grid responsive on mobile?"
+    answer: "Below the mobile breakpoint, clear grid-template-areas by setting it to none, set grid-template-columns to 1fr or repeat(2, minmax(0, 1fr)), reset grid-auto-rows to auto, and set each card's grid-area or grid-column and grid-row back to auto. Cards then flow in DOM order. A tablet step between desktop and mobile can clamp each card span to 2 or 3 columns instead of stacking."
+  - question: "Why does my bento grid overflow horizontally on a 375px screen?"
+    answer: "Fixed line placement such as grid-column: 5 / span 2 creates implicit columns beyond the declared track list, and 1fr tracks can refuse to shrink below a card's min-content width. Reset card placement below the breakpoint, use minmax(0, 1fr) for every track, add min-width: 0 on cards, and keep the grid container inside a wrapper with a max-width instead of a fixed width."
+  - question: "Should bento cards stack to one column or reflow to two on mobile?"
+    answer: "Stack to one column for hero, signup, pricing, and any card with a table or screenshot, because those need the full 375px width. Reflow to two columns when the cards are short: logos, stats, badges, and small icon tiles read well in pairs. Mixing that inside one section is usually a mistake; pick one mobile behavior per bento section."
+  - question: "In what order should bento cards appear when they stack on mobile?"
+    answer: "DOM order. CSS Grid auto-placement after the reflow puts cards in the order they appear in the HTML, so write the markup as the mobile reading order: the main value proposition first, then proof, then secondary features. Do not rely on grid-row to reorder cards on desktop; instead place cards with grid-area or grid-column so the DOM stays in mobile order."
+  - question: "Does the generator send my breakpoint settings anywhere?"
+    answer: "No. The CSS Grid Bento Layout Generator computes the media queries, area map, and preview inside your browser tab. Share links encode the layout and breakpoint values in the URL hash after the # symbol, which browsers do not upload."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A complex CSS bento grid collapses gracefully when each breakpoint clears `grid-template-areas`, resets card placement to `auto`, clamps spans to the new column count, and lets cards flow in DOM order. The [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) writes those mobile and tablet media queries alongside the desktop grid, validates the layout in your browser, and keeps the whole configuration in a shareable URL hash.
+
+<ToolCallout slug="css-bento-generator" />
+
+## Why desktop bento grids break on phones
+
+A desktop bento encodes position in two places: named areas from `grid-template-areas` and, in the line-placement version, explicit `grid-column` and `grid-row` starts. Both keep applying below a breakpoint unless you override them.
+
+- A card at `grid-column: 5 / span 2` on a six-column grid creates implicit columns 7 and 8 when the container drops to one column, which widens the grid and causes horizontal scrolling.
+- `grid-template-areas` stays in effect after `grid-template-columns: 1fr`, so the area names no longer match the track count and cards land in the wrong row.
+- A card with `row-start: 3` between two stacked cards leaves an empty implicit row above it.
+- `1fr` tracks refuse to shrink below their content's min-content width, so one long word keeps a card wide.
+
+## Breakpoint reflow patterns that work
+
+| Pattern | CSS at the mobile breakpoint | Best for | Trade-off |
+| --- | --- | --- | --- |
+| Stack to one column | `grid-template-columns: 1fr; grid-template-areas: none;` and cards `grid-area: auto; grid-column: 1 / -1; grid-row: auto;` | Hero, pricing, screenshots, tables | Long page on phones |
+| Reflow to two columns | `grid-template-columns: repeat(2, minmax(0, 1fr));` plus per-card `grid-column: span min(span, 2);` | Logos, stats, badges, small tiles | Cards must stay short |
+| Tablet clamp to N columns | `grid-template-columns: repeat(3, minmax(0, 1fr));` plus per-card `grid-column: span min(span, 3);` | Layouts that jump from 6 desktop columns to 1 mobile column | One extra media query |
+| No mobile rule | Desktop placement kept | Nothing — avoid for public pages | Overflow and overlap on phones |
+
+The generator uses the first three: tablet columns are an option of 0, 2, or 3, mobile reflow is one column, two columns, or none, and every card span is clamped with `min(cardSpan, breakpointColumns)`.
+
+## The generated two-breakpoint CSS
+
+For the 6x4 SaaS hero preset with a 3-column tablet step at 900px and a one-column mobile step at 640px, the responsive part of the area output looks like this:
+
+```css
+@media (max-width: 900px) {
+  .bento {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-template-areas: none;
+    grid-auto-rows: minmax(120px, auto);
+  }
+
+  .bento > * {
+    grid-area: auto;
+  }
+
+  .bento-hero {
+    grid-column: span 3;
+  }
+
+  .bento-signup {
+    grid-column: span 2;
+  }
+}
+
+@media (max-width: 640px) {
+  .bento {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    grid-template-areas: none;
+    grid-auto-rows: auto;
+  }
+
+  .bento > * {
+    grid-area: auto;
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+}
+```
+
+Three details make this safe. The tablet block comes before the mobile block, so at 375px both media queries match and the mobile rules win by source order. `grid-template-rows: none` drops the desktop row template so auto-placed cards do not fill four oversized desktop rows first. `min(hero span, 3)` clamps the 4-column hero to 3 tablet columns instead of pushing implicit tracks.
+
+## Three edge cases in mobile reflow
+
+### 1. DOM order is the mobile order
+
+After `grid-area: auto`, cards appear in source order. If the HTML lists the FAQ card first because it sat at the bottom right on desktop, it becomes the first thing on a phone. Write the markup in the order you want on mobile, and place cards on desktop with the area map or line numbers. This is also why the generator emits all card placement in CSS rather than using `order`.
+
+### 2. Two-column reflow with wide cards
+
+A 4-column hero in a 2-column mobile grid must span both columns, or it leaves a blank half-row next to it. The generator clamps spans with `min(span, 2)` so any card wider than one column takes the full row in the two-column layout. Cards that were 1 column wide stay paired.
+
+### 3. Fixed heights, touch targets, and media cards
+
+`grid-auto-rows: auto` on mobile lets each card set its own height. Keep a minimum height for tappable cards (44px is the common touch target floor) and avoid fixed heights on cards that contain images or quotes. If a card contains a dark screenshot, check that it is not cropped into an unreadable strip on a 375px screen.
+
+## Check your breakpoints in the generator
+
+1. Open the [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) and load a preset or paste your own cell list.
+2. Set **Tablet columns** to 2 or 3, **Mobile reflow** to one column or two columns, and adjust the breakpoint values.
+3. Copy **CSS (grid-template-areas)** or **Tailwind classes**; both include the clamped spans and reset rules.
+
+The tool reports overlaps and out-of-bounds spans with exact line and column numbers, runs entirely in your browser tab, and keeps the breakpoint settings in the URL hash. For the desktop grid and type choices, read the [pure CSS Grid tutorial](/blog/responsive-bento-grid-pure-css-tutorial/) and the [bento grid design tips](/blog/bento-grid-design-tips-for-saas/).

@@ -1,0 +1,138 @@
+---
+title: "Building Responsive Bento Grid Landing Pages with Pure CSS Grid"
+description: "Build a responsive bento grid with pure CSS Grid: a minimal grid-template-areas example, span clamping, and mobile breakpoint reflow rules."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["css-bento-generator", "web-install-snippet-gen", "i18n-concat-linter"]
+tags: ["css-grid", "bento-grid", "responsive-design", "landing-page", "grid-template-areas"]
+howToSteps:
+  - "Sketch the bento on a 4- or 6-column grid and write each card as name: colStart, colSpan, rowStart, rowSpan."
+  - "Generate the grid-template-areas map with the CSS Grid Bento Layout Generator so overlaps and out-of-bounds spans fail before you paste the CSS."
+  - "Paste the container and card rules, then keep the generated media query that clears grid-template-areas and clamps card spans below the mobile breakpoint."
+  - "Style the cards with your own spacing and surface tokens, and check that section wrappers use a container so 375px screens never overflow."
+faqs:
+  - question: "How do I build a responsive bento grid with pure CSS Grid?"
+    answer: "Define a container with display: grid, grid-template-columns: repeat(6, minmax(0, 1fr)), and a grid-template-areas map where each card name repeats across the tracks it occupies. Place each card with grid-area: name. Below a mobile breakpoint, set grid-template-areas: none and reset card placement to auto so the cards stack in DOM order. No JavaScript is needed."
+  - question: "Why use grid-template-areas instead of grid-column and grid-row spans?"
+    answer: "grid-template-areas puts the whole layout in one ASCII map inside the CSS, so you can see the shape, rename a card in one place, and catch gaps by eye. Use line placement when cards are generated from data or you need dense packing. Both produce the same tracks; the area map is easier to maintain for a fixed 4 to 12 card landing page."
+  - question: "Why does minmax(0, 1fr) prevent bento cards from overflowing?"
+    answer: "1fr alone is minmax(auto, 1fr), so a grid item whose min-content is wider than its track, such as a long unbroken word or a wide table, pushes the track wider and causes horizontal overflow. minmax(0, 1fr) lets the track shrink to zero and cards clip or wrap instead of breaking the page. Adding min-width: 0 on the cards covers the same case on flex children inside a card."
+  - question: "What grid size should a SaaS landing page bento use?"
+    answer: "Six columns by four rows fits a hero, signup, metrics, and three proof cards without awkward gaps, because 6 divides into halves, thirds, and sixths. Four columns by three rows works for a feature mosaic with two tall cards and four half-width tiles. Keep at least two cards with a different span so the layout does not read as an even card grid."
+  - question: "Does the generator send my layout to a server?"
+    answer: "No. The CSS Grid Bento Layout Generator validates the cells, builds the area map, CSS, HTML, and Tailwind output, and renders the preview inside your browser tab. Share links keep the layout in the URL hash after the # symbol, which browsers do not upload."
+---
+
+import ToolCallout from "@/components/ToolCallout.astro";
+
+A responsive bento grid is a CSS Grid container with named `grid-template-areas`, a fixed column count, and one media query that clears the area map and lets cards stack or reflow on small screens. The [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) builds that CSS, the HTML markup, and Tailwind classes in your browser from a plain list of cell coordinates, validates overlaps before you paste, and runs entirely in your browser tab.
+
+<ToolCallout slug="css-bento-generator" />
+
+## The minimal grid-template-areas example
+
+A six-column, four-row bento with a hero card, a signup card, a metrics card, and three proof cards needs one container rule and one rule per card:
+
+```css
+.bento {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: repeat(4, minmax(120px, auto));
+  grid-template-areas:
+    "hero   hero   hero   hero   signup     signup"
+    "hero   hero   hero   hero   metrics    metrics"
+    "features features integrations integrations testimonial testimonial"
+    "features features integrations integrations testimonial testimonial";
+  gap: 16px;
+}
+
+.bento > * { min-width: 0; }
+
+.bento-hero         { grid-area: hero; }
+.bento-signup       { grid-area: signup; }
+.bento-metrics      { grid-area: metrics; }
+.bento-features     { grid-area: features; }
+.bento-integrations { grid-area: integrations; }
+.bento-testimonial  { grid-area: testimonial; }
+```
+
+```html
+<section class="bento" aria-label="Bento grid">
+  <article class="bento-card bento-hero">
+    <h2>Hero</h2>
+    <p>Replace with your headline, visual, or metric.</p>
+  </article>
+  <!-- remaining cards -->
+</section>
+```
+
+The equivalent line-placement form writes the same layout without an area map:
+
+```css
+.bento-hero {
+  grid-column: 1 / span 4;
+  grid-row: 1 / span 2;
+}
+```
+
+Both are valid CSS Grid. The area map is easier to read and rename; line placement survives a card count that comes from a data array. The generator emits both so you can pick per project.
+
+## grid-template-areas vs line placement vs auto-fit
+
+| Approach | Best for | Mobile behavior by default | Rename a card | Handles dynamic card count |
+| --- | --- | --- | --- | --- |
+| `grid-template-areas` + `grid-area` | Fixed 4–12 card bento | Keeps desktop areas; needs a media query | One map line + one selector | No — every area needs a name |
+| `grid-column` / `grid-row` spans | Generated cards, dense packing | Fixed spans can force extra columns | One selector | Yes |
+| `repeat(auto-fit, minmax(240px, 1fr))` | Even card grids | Reflows with no media query | No names needed | Yes |
+| `grid-template-areas` + `grid-template-columns: none` on mobile | Bento that must keep its desktop shape | Cards flow in DOM order | Same as areas | No |
+
+Use `auto-fit` when every card is the same size. A bento is defined by unequal spans, so it needs explicit tracks or named areas. For a full comparison of card composition and spacing rules, see [bento grid design tips for SaaS](/blog/bento-grid-design-tips-for-saas/).
+
+## Three edge cases that break bento grids
+
+### 1. Implicit rows appear when a span exceeds the declared rows
+
+If a card says `rowStart: 4, rowSpan: 2` on a 4-row grid, CSS Grid silently creates a fifth implicit row sized by `grid-auto-rows`. The area map from `grid-template-areas` cannot express that row, so the card jumps or creates a gap. The generator rejects any span whose end line is past the declared row or column count and reports the exact line in the cell list:
+
+```text
+Line 2, column 7: rows 4 to 5 fall outside the 4-row grid.
+```
+
+### 2. Empty cells turn into holes in the area map
+
+A `.` token in `grid-template-areas` leaves an empty track. One empty cell at the end of a row is harmless; an empty cell between two cards reads as a broken card unless you intend a spacer. The generator counts covered cells against `columns * rows`, warns when cells stay empty, and shows the holes in the live preview.
+
+### 3. An unbroken string pushes a card wider than its track
+
+`repeat(6, 1fr)` means `minmax(auto, 1fr)`. A long URL, code sample, or word with no break opportunity sets the track's min-content size and pushes the whole grid wider than the viewport. Use `minmax(0, 1fr)` on every track, put `min-width: 0` on the cards, and add `overflow-wrap: anywhere` to headings or values that can be very long.
+
+## Where the breakpoint rule comes from
+
+The desktop grid alone is not responsive. Below the mobile breakpoint the area map must be cleared before cards can stack:
+
+```css
+@media (max-width: 640px) {
+  .bento {
+    grid-template-columns: 1fr;
+    grid-template-rows: none;
+    grid-template-areas: none;
+    grid-auto-rows: auto;
+  }
+
+  .bento > * {
+    grid-area: auto;
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+}
+```
+
+The `grid-template-areas: none` line is the part most hand-written bento grids forget. Without it, a card with `grid-area: hero` still points at an area that no longer fits one column. The [mobile bento breakpoint guide](/blog/mobile-responsive-css-bento-grid/) covers two-column reflow and tablet steps in more detail.
+
+## Build the layout in the generator
+
+1. Open the [CSS Grid Bento Layout Generator](/tools/css-bento-generator/) and click **Load Example** for the 6x4 SaaS hero layout.
+2. Edit the cell list, one card per line as `name: colStart, colSpan, rowStart, rowSpan`, and watch the live preview and the area map update.
+3. Pick **CSS (grid-template-areas)**, **CSS (line placement)**, **HTML + CSS**, or **Tailwind classes**, set the mobile and tablet breakpoints, and copy the output.
+
+The tool runs in the browser, keeps the layout in the URL hash for sharing, and reports the exact line and column for any invalid, duplicate, or overlapping cell before you paste it into your project.
