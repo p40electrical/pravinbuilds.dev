@@ -1,0 +1,144 @@
+---
+title: "Generating Consistent Hover, Border, and Tint Shades Using OKLCH Lightness"
+description: "Generate hover, border, tint, and 50-950 shade ramps in OKLCH with relative color syntax formulas and fixed lightness targets that stay in sRGB."
+pubDate: 2027-01-02
+author: ananya-iyer
+relatedTools: ["hex-to-oklch"]
+tags: ["css", "oklch", "design-systems", "tutorial"]
+faqs:
+  - question: "What is the OKLCH relative color syntax formula for a darker hover state?"
+    answer: "Use oklch(from var(--brand) calc(l - 0.06) c h). The from keyword reads the origin color into l, c, and h channels, calc(l - 0.06) lowers perceptual lightness by 6 points, and c h keep the original chroma and hue. For a tint, raise lightness and lower chroma with oklch(from var(--brand) calc(l + 0.1) calc(c * 0.6) h)."
+  - question: "Why does chroma need clamping when generating light or dark shades?"
+    answer: "Every hue has a different maximum chroma at a given lightness inside the sRGB gamut. A teal that looks fine at lightness 0.62 will fall outside sRGB at lightness 0.97 if chroma stays unchanged. Browsers gamut-map out-of-gamut OKLCH values, but clamping chroma first keeps HEX fallbacks and sRGB screens predictable."
+  - question: "Which browsers support oklch(from ...) relative color syntax?"
+    answer: "Relative color syntax ships in Chrome and Edge 122+, Firefox 128+, and Safari 18+ (Chrome 119 and Safari 16.4 shipped earlier draft behavior). Older browsers ignore the declaration, so pair it with a fallback: plain oklch() tokens wrapped in @supports, or static HEX values for legacy browsers."
+  - question: "Should a 50-950 ramp keep hue and chroma fixed at every step?"
+    answer: "Keep hue fixed and keep chroma fixed wherever the target lightness can hold it in sRGB. Reduce chroma only at the light and dark ends, where the gamut is narrower. That preserves the base color's identity in the midtones while keeping the near-white and near-black steps from clipping."
+---
+import ToolCallout from "@/components/ToolCallout.astro";
+
+Generate consistent shades in OKLCH by changing only the lightness channel (L) while keeping chroma (C) and hue (H) fixed. Use relative color syntax such as `oklch(from var(--brand) calc(l - 0.06) c h)` for hover and border states, or fixed lightness steps from 97% to 22% for a 50-950 ramp clipped to the sRGB gamut.
+
+> **Direct answer:** OKLCH shade generation changes the lightness channel (L) and leaves hue (H) alone. In CSS, relative color syntax writes that directly: `oklch(from var(--brand) calc(l - 0.06) c h)` for hover, `calc(l + 0.12) calc(c * 0.6) h` for tint, and `calc(l + 0.2)` for borders. For full ramps, use fixed lightness targets and clamp chroma to sRGB at the extremes.
+
+<ToolCallout slug="hex-to-oklch" />
+
+The converter above runs the same math in your browser tab. Paste a palette, toggle "50-950 shade ramp", and copy the generated CSS or JSON. Nothing is uploaded.
+
+## Why lightness-only changes stay readable
+
+Hue determines which color you see. Lightness determines how bright it reads against the page. Chroma controls vividness. When a hover state keeps hue fixed and moves only lightness, the user still recognizes the same brand color, just pressed or highlighted. Moving hue or scaling all three channels at once makes buttons drift toward a different color family.
+
+For a button with brand color `#0f766e`, the converter gives `oklch(51.09% 0.0861 186.39)`. These are the derived states you can express with relative color syntax:
+
+| State | CSS formula | Resulting L | Purpose |
+| --- | --- | --- | --- |
+| Base | `oklch(from var(--brand) l c h)` | 0.511 | Default fill |
+| Hover | `oklch(from var(--brand) calc(l - 0.06) c h)` | 0.451 | Darken on pointer |
+| Active | `oklch(from var(--brand) calc(l - 0.11) c h)` | 0.401 | Pressed state |
+| Border | `oklch(from var(--brand) calc(l + 0.2) calc(c * 0.7) h)` | 0.711 | Subtle outline |
+| Tint | `oklch(from var(--brand) calc(l + 0.12) calc(c * 0.6) h)` | 0.631 | Background wash |
+
+Note the `c * 0.6` and `c * 0.7` factors on tints and borders. Raising lightness while keeping full chroma produces neon-looking washes on sRGB screens. Lowering chroma alongside lightness keeps tints calm and borders soft.
+
+## The relative color syntax formula in CSS
+
+Relative color syntax takes an origin color after `from` and exposes its channels as `l`, `c`, and `h` inside `oklch()`. For OKLCH, `l` is a number from 0 to 1, `c` is a number, and `h` is an angle in degrees. That means `calc(l - 0.08)` is an 8-point lightness change, not a percentage of the current value:
+
+```css
+:root {
+  --brand: #0f766e;
+  --brand-hover: oklch(from var(--brand) calc(l - 0.06) c h);
+  --brand-active: oklch(from var(--brand) calc(l - 0.11) c h);
+  --brand-tint: oklch(from var(--brand) calc(l + 0.12) calc(c * 0.6) h);
+  --brand-border: oklch(from var(--brand) calc(l + 0.2) calc(c * 0.7) h);
+}
+
+@supports (color: oklch(0.5 0.1 180)) {
+  :root {
+    --brand: oklch(51.09% 0.0861 186.39);
+  }
+}
+
+.button:hover {
+  background: var(--brand-hover, #115e59);
+}
+
+.card {
+  border: 1px solid var(--brand-border, #5eead4);
+  background: var(--brand-tint, #ccfbf1);
+}
+```
+
+The `var(--token, fallback)` fallback values are ordinary HEX colors for browsers that fail to resolve the relative color. Keep the `--brand` token itself inside `@supports` so older browsers do not store an unsupported `oklch()` token; that pitfall is covered in [Safe HEX Fallbacks for OKLCH Colors in Legacy Browsers](/blog/oklch-css-browser-support-hex-fallback/).
+
+## Building a full 50-950 ramp with fixed targets
+
+Relative color syntax is ideal for one-off interaction states. For a full ramp, fixed lightness targets give every color in the system the same rhythm. The converter uses eleven steps:
+
+```text
+50 → L 0.97    200 → L 0.86   500 → L 0.62   800 → L 0.38
+100 → L 0.93   300 → L 0.78   600 → L 0.54   900 → L 0.30
+               400 → L 0.70   700 → L 0.46   950 → L 0.22
+```
+
+For teal `#0f766e` (`oklch(51.09% 0.0861 186.39)`), the tool outputs:
+
+```css
+:root {
+  --brand-50: oklch(97.00% 0.0422 186.39);
+  --brand-100: oklch(93.00% 0.0861 186.39);
+  --brand-200: oklch(86.00% 0.0861 186.39);
+  --brand-300: oklch(78.00% 0.0861 186.39);
+  --brand-400: oklch(70.00% 0.0861 186.39);
+  --brand-500: oklch(62.00% 0.0861 186.39);
+  --brand-600: oklch(54.00% 0.0861 186.39);
+  --brand-700: oklch(46.00% 0.0805 186.39);
+  --brand-800: oklch(38.00% 0.0665 186.39);
+  --brand-900: oklch(30.00% 0.0525 186.39);
+  --brand-950: oklch(22.00% 0.0386 186.39);
+}
+```
+
+Notice that steps 100 through 600 keep the full base chroma `0.0861` and the exact hue `186.39`. Step 50 drops to `0.0422`, step 700 to `0.0805`, and step 950 to `0.0386`. Those reductions come from a binary search against the sRGB gamut, not from a fixed percentage rule, because the maximum in-gamut chroma depends on the hue and lightness together. Blue at lightness 0.97 can hold far less chroma than yellow at the same lightness.
+
+## Why clamping beats uniform chroma scaling
+
+A common shortcut is to multiply chroma by the lightness step, such as `c * (l / baseL)`. That darkens or washes out midtones that could have stayed fully saturated. The opposite shortcut, keeping chroma fixed everywhere, pushes the first and last steps out of sRGB.
+
+| Strategy | Midtone chroma | First/last steps in sRGB | HEX fallback validity |
+| --- | --- | --- | --- |
+| Keep chroma fixed everywhere | Full | No, clipped by browser | Hex values clip |
+| Scale chroma with lightness | Reduced | Yes | Valid |
+| Clamp chroma to gamut per step | Full | Yes | Valid |
+
+The converter's approach gives you the saturated midtones of a hand-tuned palette and still produces a valid 8-digit hex for every shade, which is what the optional `@supports` fallback block uses.
+
+## Edge cases to check before shipping
+
+1. **Gray bases.** A base like `#808080` has near-zero chroma and hue `0.00`. The ramp becomes eleven neutral grays, which is the correct result.
+2. **Alpha bases.** An alpha value on the base color is carried into every shade, so `#0f766e80` produces ramp tokens with the same transparency.
+3. **Very saturated bases.** If the base chroma exceeds what a target lightness can hold, the clamp shrinks chroma only at the steps that need it.
+4. **Contrast.** Shade ramps do not guarantee readable text. Check button labels and muted text against the final tokens, especially steps 100-300 for dark text and 700-900 for light text.
+
+## Try it with your palette
+
+Paste `name | hex` lines into the [HEX & RGB to OKLCH Converter](/tools/hex-to-oklch/), enable the shade ramp, and copy the CSS variables. For the theory behind the conversion, read [Why Modern CSS Design Systems Are Switching from HSL and HEX to OKLCH](/blog/oklch-vs-hsl-hex-design-systems/). More color and CSS utilities live in the [Frontend, CSS & UI hub](/tools/category/frontend/).
+
+## Frequently asked questions
+
+### What is the OKLCH relative color syntax formula for a darker hover state?
+
+Use `oklch(from var(--brand) calc(l - 0.06) c h)`. The `from` keyword reads the origin color into `l`, `c`, and `h` channels, `calc(l - 0.06)` lowers perceptual lightness by 6 points, and `c h` keep the original chroma and hue. For a tint, raise lightness and lower chroma with `oklch(from var(--brand) calc(l + 0.1) calc(c * 0.6) h)`.
+
+### Why does chroma need clamping when generating light or dark shades?
+
+Every hue has a different maximum chroma at a given lightness inside the sRGB gamut. A teal that looks fine at lightness 0.62 will fall outside sRGB at lightness 0.97 if chroma stays unchanged. Browsers gamut-map out-of-gamut OKLCH values, but clamping chroma first keeps HEX fallbacks and sRGB screens predictable.
+
+### Which browsers support oklch(from ...) relative color syntax?
+
+Relative color syntax ships in Chrome and Edge 122+, Firefox 128+, and Safari 18+ (Chrome 119 and Safari 16.4 shipped earlier draft behavior). Older browsers ignore the declaration, so pair it with a fallback: plain `oklch()` tokens wrapped in `@supports`, or static HEX values for legacy browsers.
+
+### Should a 50-950 ramp keep hue and chroma fixed at every step?
+
+Keep hue fixed and keep chroma fixed wherever the target lightness can hold it in sRGB. Reduce chroma only at the light and dark ends, where the gamut is narrower. That preserves the base color's identity in the midtones while keeping the near-white and near-black steps from clipping.
